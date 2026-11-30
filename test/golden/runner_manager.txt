@@ -11,3 +11,4 @@ PASS mark all seen only when something is unseen
 PASS first visit names the first run
 PASS empty state: example heading, Use example action opens a draft
 PASS manager block mirrors unacknowledged failures
+PASS a backdrop press closes dialogs but never answers the stop confirm

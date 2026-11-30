@@ -16,5 +16,4 @@ linux open	/usr/bin/xdg-open | /d
 linux shell (zsh)	/usr/bin/zsh
 linux shell (fish, no bash)	/bin/sh
 linux shell (fish, bash)	/bin/bash
-interactive dash	false
 missed copy	your computer was asleep

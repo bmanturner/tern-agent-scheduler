@@ -58,6 +58,69 @@ export type RuntimeInfo = {
 	jit: boolean,
 }
 
+--- Locale's reading direction.
+export type TextDir = "ltr" | "rtl"
+
+--- CLDR cardinal or ordinal plural category.
+export type PluralCategory = "zero" | "one" | "two" | "few" | "many" | "other"
+
+export type I18nNumberOptions = {
+	locale: string?,
+	decimals: number?,
+	percent: boolean?,
+	bytes: boolean?,
+}
+
+export type I18nAgoOptions = {
+	locale: string?,
+	form: ("compact" | "prose")?,
+	now: number?,
+}
+
+export type I18nListOptions = {
+	locale: string?,
+	style: ("and" | "or" | "unit")?,
+}
+
+export type I18nPluralOptions = {
+	locale: string?,
+	ordinal: boolean?,
+}
+
+--- The `"locale"` event, delivered before rendering again.
+export type LocaleEvent = {
+	locale: string,
+	prev: string,
+	dir: TextDir,
+}
+
+export type I18nArgs = { [string]: string | number | boolean }
+export type I18nMessages = { [string]: string | I18nMessages }
+
+--- Per-VM translations and locale-sensitive formatting.
+export type I18nApi = {
+	--- The current language tag.
+	locale: () -> string,
+	dir: () -> TextDir,
+	--- The current locale, its parents, and English.
+	fallback_chain: () -> { string },
+	--- Sorted language tags loaded in this VM.
+	locales: () -> { string },
+	--- `args.locale` overrides the locale; `args.default` replaces a missing key.
+	t: (key: string, args: I18nArgs?) -> string,
+	has: (key: string, locale: string?) -> boolean,
+	--- Merges message tables by locale; returns the number of entries.
+	load: (catalogs: { [string]: I18nMessages }) -> number,
+	--- Loads catalogs from a plugin-relative directory; returns the number of locales.
+	load_dir: (rel_path: string?) -> number,
+	plural: (n: number, opts: I18nPluralOptions?) -> PluralCategory,
+	number: (n: number, opts: I18nNumberOptions?) -> string,
+	ago: (unix_secs: number, opts: I18nAgoOptions?) -> string,
+	list: (items: { string }, opts: I18nListOptions?) -> string,
+	--- Looks up a message in a built-in catalog, or returns nil.
+	host_t: (domain: string, key: string, args: I18nArgs?) -> string?,
+}
+
 --- An async result; plugins register `next`, Carly's lua calls use `await`.
 export type Awaitable<T> = {
 	--- Operation kind for diagnostics.
@@ -180,6 +243,11 @@ export type Node = {
 	--- Props; any node also takes `key`, `tone`, `role` and `collapsed`. A `list` keeps its selected row in view only with `max = {lines = N}`.
 	--- A container with `transition = "layout"` (`transitionMs`, default 200) glides its descendants that carry a
 	--- `motionKey` (unique within it, kept across parents) to their new places on each update.
+	--- A container with `drag = act` lets the user drag its children to another index (a mouse drag; on a touch
+	--- screen, touch and hold, then drag); the release sends `{ev = "action", id = <container>, act, item = <child
+	--- id>, value = <new 0-based index>}` and nothing reaches the block while the child moves. A node with
+	--- `drop = act` takes a child of another `drag` container dropped on it: `{ev = "action", id = <node>, act,
+	--- item = <child id>, value = "before" | "after"}`.
 	p: { [string]: any }?,
 	--- Children.
 	c: { Node }?,
@@ -442,12 +510,21 @@ export type Columns = {
 --- action/select/activate/change/toggle/focus/edit/undo, and `send` (`id`, `text`: a prompt Tern submits into editor
 --- `id`) once they list the "send" feature; lens events are not filtered. An action name containing
 --- `=` is split into `act` and `value`; `mods` lists `shift`/`ctrl`/`alt`/`meta`, present only when a modifier was
---- held. `change` comes from a clicked `tern.ui.el` checkbox/radio (`id`, `name`, `value`, `checked`).
+--- held. `change` comes from a clicked `tern.ui.el` checkbox/radio (`id`, `name`, `value`, `checked`). A drag in a
+--- `drag` container or onto a `drop` node arrives as one `action` on the release (see `Node.p`).
 export type UiEvent = {
 	--- Event name.
 	ev: string,
 	--- The node the event came from.
 	id: string?,
+	--- `action`: the action's name, up to its first `=`.
+	act: string?,
+	--- What was picked inside `id`: a list item, a table row, or the child a `drag` container moved or a `drop`
+	--- node took (that child's id).
+	item: string?,
+	--- The rest of an action name after `=`, a control's new value, a `drag` move's new 0-based index, or
+	--- `"before"`/`"after"` for a drop.
+	value: any,
 	--- `change`: the control's `name`, when it has one.
 	name: string?,
 	--- `change`: whether the control is now checked.
@@ -611,6 +688,7 @@ export type ReopenEvent = {
 --- Native pane kinds; agent and plugin blocks are programs with terminal surfaces.
 export type PaneKind = "terminal" | "agent" | "plugin" | "browser" | "file" | "git"
 	| "database" | "notebook" | "board" | "canvas" | "procs" | "screen" | "profile" | "carly"
+	| "workplane"
 
 --- A pane from host listing or window inspection; native blocks have no shell-state fields.
 export type PaneInfo = {
@@ -1051,9 +1129,11 @@ declare extern type SettingsCx with
 	function keybinds(self): {[string]: string | {string}}
 	--- Binds a shortcut or sequence to an action id or priority-ordered action ids.
 	function bind(self, chord: string, actions: string | {string}): ()
-	--- Leaves this shortcut to the program by writing an empty settings.keybinds override.
-	--- To restore defaults instead, replace keybinds with a table omitting that shortcut.
+	--- Leaves this shortcut to the program by writing an empty settings.keybinds override;
+	--- reset(chord) restores its defaults instead.
 	function unbind(self, chord: string): ()
+	--- Drops this shortcut's override, however spelled, so its default bindings run again.
+	function reset(self, chord: string): ()
 end
 
 --- An opaque VM-local connection id returned by cx.db:open; not a pane id.
@@ -1398,7 +1478,8 @@ export type LinkRequest = {
 	mods: { cmd: boolean, alt: boolean, shift: boolean, ctrl: boolean },
 }
 
---- Window only: a route's answer, with one of `block`, `url`, `path` or `handled` set; returning nil runs the built-in.
+--- Window only: a route's answer, with one of `block`, `url`, `path` or `handled` set; returning nil runs the built-in, as
+--- does a route that raises or overruns its 50 ms budget (an error toast says so).
 export type RouteDecision = {
 	--- Opens a plugin block of this kind (`"plugin.kind"`) instead, on the file's host (`route.open`) or the clicked
 	--- pane's (`route.link`); when no Ready plugin there defines it, an error toast names the kind and host.
@@ -1411,7 +1492,7 @@ export type RouteDecision = {
 	path: string?,
 	--- Where the rewritten path opens.
 	how: How?,
-	--- True when the plugin handled it; nothing else runs.
+	--- True when the plugin handled it; nothing else runs (`tern open` succeeds without a block for that file).
 	handled: boolean?,
 }
 
@@ -1757,6 +1838,8 @@ export type BlockTypeInfo = {
 	icon: string,
 	--- Whether the palette offers creation.
 	palette: boolean,
+	--- Whether the block has its tab to itself.
+	fullscreen: boolean,
 }
 
 --- A one-based inclusive span of lines touched by a document edit.
@@ -2014,9 +2097,9 @@ declare extern type LayoutCx with
 	function unpark(self, pane: number, reveal: Reveal?): (boolean, string?)
 	--- Gives the tab's tiled blocks equal shares.
 	function even(self, tab: number): ()
-	--- Names a tab; nil or blank restores its pane's label.
+	--- Names a tab; nil or blank restores its pane's label. Raises for an unknown tab.
 	function name_tab(self, tab: number, name: string?): ()
-	--- Sets a tab's color; nil clears it.
+	--- Sets a tab's color; nil clears it. Raises for an unknown tab.
 	function color_tab(self, tab: number, color: TabColor?): ()
 	--- Reorders a tab at a one-based position within its session.
 	function order_tab(self, tab: number, position: number): ()
@@ -2275,6 +2358,8 @@ declare tern: {
 	plugin: PluginInfo,
 	--- The machine and VM.
 	runtime: RuntimeInfo,
+	--- Plugin translations and locale-sensitive formatting.
+	i18n: I18nApi,
 
 	--- Logging to Tern's log (target `tern::plugin`); arguments are joined with tabs via `tostring` (global `print` is `info`).
 	--- The default filter drops info/debug: set e.g. `STENCIL_LOG=warn,stencil=info,tern::plugin=debug`.
@@ -2502,6 +2587,7 @@ declare tern: {
 	--- Host: `spawn(spec: SpawnSpec) -> SpawnSpec?` and `reopen(ev: ReopenEvent) -> string?` (sync filters; a string
 	--- replaces `ev.command`) and `(ev, cx: EffectCx)` for `command_started`,
 	--- `command_finished`, `cwd`, `title`, `pane_exited`, `widget_action` (WidgetActionEvent).
+	--- Both deliver `locale(ev: LocaleEvent)` when their locale changes; window handlers also receive `cx`.
 	--- Window: `window_start(cx: WindowCx)` and `(ev, cx: WindowCx)`
 	--- for `focus`, `pane_created`, `pane_closed`, `tab_created`, `tab_closed`, `command_started`, `command_finished`, `cwd`,
 	--- `title`, `agent_finished`, `agent_state` (AgentStateEvent), `float_moved` (FloatMovedEvent), `session_ended`
@@ -2510,7 +2596,9 @@ declare tern: {
 	--- `widget_action(ev: WidgetActionEvent, cx) -> boolean?` (truthy takes the click; none toasts).
 	--- `window_start` runs once per plugin per window. The `spawn` and `reopen` waits (50 ms) count from when the
 	--- request is queued.
-	on: (name: string, fn: (...any) -> ...any) -> (),
+	on: ((name: "locale", fn: (ev: LocaleEvent, cx: WindowCx) -> ()) -> ())
+		& ((name: "locale", fn: (ev: LocaleEvent) -> ()) -> ())
+		& ((name: string, fn: (...any) -> ...any) -> ()),
 
 	--- Window only: adds a palette command, also bindable as action `plugin.<plugin>.<id>`.
 	command: (def: CommandDef) -> (),
