@@ -2,6 +2,19 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.12.1 (2026-11-30)
+
+Built and tested on Tern 0.9.40. **Update Tern to 0.9.40:** on an older Tern, Settings › Setup flags the Tern version.
+
+### Changed
+
+- Help, Conditions, "Run it now and watch?" and "Run anyway?" close when you click outside them. Stopping a run still needs an answer.
+
+### Fixed
+
+- Script and AI checks run with the same `PATH` as your terminal, so a check can use tools installed with bun, mise, nvm and the like.
+- Agent Scheduler finds `omp` on that same `PATH`, without starting an interactive shell.
+
 ## 0.12.0 (2026-11-20)
 
 Built and tested on Tern 0.9.29.

@@ -98,6 +98,14 @@ settle_until(function()
 	return #fake.calls_of("new") == 1
 end, 60000)
 assert(omp_calls() == 1, "one model call")
+local ask_spawns = 0
+for _, c in ipairs(fake.calls) do
+	if c.key == "omp_print" then
+		ask_spawns += 1
+		assert(c.opts.env == nil, "the AI check keeps the PATH Tern gives it")
+	end
+end
+assert(ask_spawns > 0, "the AI check was spawned")
 local argv1 = omp_argvs[1]
 local joined = fake.join(argv1)
 assert(argv1[1] == fake.omp_bin and argv1[2] == "-p", "omp -p: " .. joined)

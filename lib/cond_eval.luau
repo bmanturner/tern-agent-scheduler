@@ -72,7 +72,7 @@ local children: { [any]: boolean } = {}
 -- "\n", and at most `max_bytes` of them; the child is killed after `timeout_ms`.
 local function spawn_collect(
 	argv: { string },
-	opts: { cwd: string?, env: { [string]: string }?, timeout_ms: number, max_bytes: number?, keep: ((string) -> boolean)? },
+	opts: { cwd: string?, timeout_ms: number, max_bytes: number?, keep: ((string) -> boolean)? },
 	cb: (any) -> ()
 )
 	local parts: { string } = {}
@@ -81,7 +81,6 @@ local function spawn_collect(
 	local ok, err = pcall(function()
 		child = T().process.spawn(argv, {
 			cwd = opts.cwd,
-			env = opts.env,
 			split = "lines",
 			stdout = function(line: string)
 				if full or (opts.keep ~= nil and not opts.keep(line)) then
@@ -342,21 +341,6 @@ function cond_eval.ack_matches(ack: string, text: string): boolean
 	return ack == cond_eval.ack(text)
 end
 
-local function check_path(): string
-	local dirs: { string } = {}
-	local omp = bins.found().omp
-	if omp ~= nil then
-		local d = omp:match("^(.*)/[^/]*$")
-		if d ~= nil and d ~= "" then
-			table.insert(dirs, d)
-		end
-	end
-	for _, d in { home() .. "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin" } do
-		table.insert(dirs, d)
-	end
-	return table.concat(dirs, ":")
-end
-
 -- ---------- evaluation ----------
 
 local function hhmm(m: number): string
@@ -568,7 +552,7 @@ local function eval_check(job: Job, c: { [string]: any }, base: Mark?, opts: { [
 			end
 			spawn_collect(
 				{ abs, store.path(in_rel) },
-				{ cwd = job.cwd, env = { PATH = check_path() }, timeout_ms = CHECK_TIMEOUT_MS, max_bytes = SCRIPT_MAX },
+				{ cwd = job.cwd, timeout_ms = CHECK_TIMEOUT_MS, max_bytes = SCRIPT_MAX },
 				function(r: any)
 					pcall(store.remove, in_rel)
 					if r.timed_out == true then
@@ -745,7 +729,6 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 		}
 		spawn_collect(argv, {
 			cwd = job.cwd,
-			env = { PATH = check_path() },
 			timeout_ms = ASK_TIMEOUT_MS,
 			keep = function(line: string): boolean
 				return string.find(line, '"agent_end"', 1, true) ~= nil

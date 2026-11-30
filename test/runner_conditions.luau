@@ -209,6 +209,14 @@ assert(input.job == kj.id and input.trigger == "manual" and input.cwd == "/home/
 for p in pairs(fake.files) do
 	assert(not p:find("/d/tmp/check-", 1, true), "leftover check input " .. p)
 end
+local script_spawns = 0
+for _, c in ipairs(fake.calls) do
+	if c.key == "has-work.sh" then
+		script_spawns += 1
+		assert(c.opts.env == nil, "a script check keeps the PATH Tern gives it")
+	end
+end
+assert(script_spawns > 0, "the script check was spawned")
 print("PASS check says no => skipped with its reason")
 
 -- 9/10. check errors: one alert per incident, then paused after three

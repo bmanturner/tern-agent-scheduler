@@ -26,7 +26,7 @@ A due run starts only while the job is under that many runs or that much spend t
 
 ## Your own check
 
-Your script runs in the job's folder with a 30 s limit, and gets the path to a JSON file that describes the run as its argument:
+Your script runs in the job's folder with a 30 s limit and the same `PATH` as your terminal, and gets the path to a JSON file that describes the run as its argument:
 
 | Your script | Means |
 | --- | --- |

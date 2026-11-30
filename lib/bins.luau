@@ -113,7 +113,7 @@ local function omp_version(r: any): string?
 	return line
 end
 
--- Candidates tried before the login-shell lookup, and those tried after it.
+-- Candidates tried before the PATH lookup, and those tried after it.
 local function omp_candidates(settings: any): ({ string }, { string })
 	local h = home()
 	local before: { string } = {}
@@ -149,27 +149,8 @@ local function omp_candidates(settings: any): ({ string }, { string })
 	return before, after
 end
 
--- Login shell argv for `command -v omp`: the user's own shell, interactive when it is zsh/bash so rc
--- files that extend PATH (bun, nvm, mise) are read.
-local function lookup_argv(): { string }
-	local sh = platform.login_shell()
-	if platform.interactive_ok(sh) then
-		return { sh, "-l", "-i", "-c", "command -v omp" }
-	end
-	return { sh, "-l", "-c", "command -v omp" }
-end
-
--- rc files may print banners; the answer is the last line that is an absolute path.
-local function last_path_line(stdout: string): string?
-	local found_line: string? = nil
-	for line in stdout:gmatch("[^\r\n]+") do
-		local t = line:match("^%s*(/.-)%s*$")
-		if t ~= nil and t ~= "" then
-			found_line = t
-		end
-	end
-	return found_line
-end
+-- `command -v omp` on the PATH Tern gives a plugin's processes: the one the user's login shell builds.
+local LOOKUP_ARGV = { "/bin/sh", "-c", "command -v omp" }
 
 local function finish(b: Bins?, err: string?)
 	resolving = false
@@ -212,9 +193,9 @@ local function resolve_fresh(settings: any)
 				return with_omp(p1, v1)
 			end
 			local okl = pcall(function()
-				(tern :: any).process.run(lookup_argv(), { timeout_ms = 5000 }, function(r: any)
+				(tern :: any).process.run(LOOKUP_ARGV, { timeout_ms = 5000 }, function(r: any)
 					local rest: { string } = {}
-					local looked = r.status == 0 and last_path_line(tostring(r.stdout)) or nil
+					local looked = r.status == 0 and tostring(r.stdout):match("^%s*(/.-)%s*$") or nil
 					if looked ~= nil then
 						table.insert(rest, looked)
 					end

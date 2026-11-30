@@ -68,7 +68,7 @@ function platform.tern_paths(): { string }
 	return { h .. "/.local/bin/tern", h .. "/.local/opt/tern/tern", "/usr/local/bin/tern", "/usr/bin/tern" }
 end
 
--- Common omp locations outside Tern's manager, before the login-shell lookup.
+-- Common omp locations outside Tern's manager, before the PATH lookup.
 function platform.omp_paths_before(): { string }
 	if platform.is_mac() then
 		return { "/opt/homebrew/bin/omp" }
@@ -89,12 +89,6 @@ function platform.login_shell(): string
 		return "/bin/zsh"
 	end
 	return if exists("/bin/bash") then "/bin/bash" else "/bin/sh"
-end
-
--- True when `shell` reads rc files with `-i` (zsh, bash); plain sh/dash would print errors instead.
-function platform.interactive_ok(shell: string): boolean
-	local base = shell:match("([^/]+)$")
-	return base == "zsh" or base == "bash"
 end
 
 -- argv for one desktop notification, or nil when this system has no way to show one. Text and title

@@ -204,3 +204,16 @@ local _, hot2 = __mods.snapshot.last()
 assert(hot2.failed_unseen == 0, "acknowledged runs are no longer counted")
 assert(#calls == 2 and calls[2].s == nil, "status cleared once acknowledged")
 print("PASS manager block mirrors unacknowledged failures")
+
+-- A press on the backdrop closes a dialog as its quiet button does; the stop confirm needs an answer.
+local Sheets = __mods.mgr_sheets
+for _, sheet in { { kind = "help" }, { kind = "conditions", checking = true }, { kind = "first_run" }, { kind = "run_anyway", text = "outside its hours" } } do
+ local dstate = { mode = "list", sheet = sheet }
+ local outside = (Sheets.layer(dstate).p.actions or {}).outside
+ assert(type(outside) == "string", sheet.kind .. " has a backdrop action")
+ Sheets.event(dstate, { ev = "action", id = "layer.dialog", act = outside })
+ assert(dstate.sheet == nil, sheet.kind .. " closes on a backdrop press")
+end
+local confirm = { mode = "list", sheet = { kind = "confirm_stop", run_id = "r_none" } }
+assert(Sheets.layer(confirm).p.actions == nil, "the stop confirm has no backdrop action")
+print("PASS a backdrop press closes dialogs but never answers the stop confirm")

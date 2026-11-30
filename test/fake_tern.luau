@@ -33,7 +33,7 @@ fake.live_panes = {} -- pane ids (strings) reported by tern.pane.list()
 -- Open windows' keys; the first is the "first window" commands without --window act on. Sessions carry `window`.
 fake.windows = { "" }
 fake.installed = {
-	[fake.tern_bin] = "tern 0.9.29 (test)\n",
+	[fake.tern_bin] = "tern 0.9.40 (test)\n",
 	[fake.omp_bin] = "omp/18.9.1\n",
 }
 fake.children = {} -- every child tern.process.spawn returned, oldest first
@@ -704,7 +704,7 @@ local function respond(argv, opts)
 		end
 		local n = tonumber(argv[3]) or #f
 		return ok(#f > n and f:sub(-n) or f)
-	elseif key == "zsh" then
+	elseif key == "sh" and argv[2] == "-c" and argv[3] == "command -v omp" then
 		return ok(fake.omp_bin .. "\n")
 	end
 	return ok() -- osascript, open, git, …

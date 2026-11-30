@@ -324,10 +324,19 @@ end
 
 -- Small dialogs ------------------------------------------------------------------------------------------
 
--- A modal dialog; `foot` (keyed `foot`) is drawn in the overlay's footer bar.
-local function dialog(head: string, size: string, icon: string, body: { Node }, foot: Node, meta: string?): Node
+-- A modal dialog; `foot` (keyed `foot`) is drawn in the overlay's footer bar. A press on the backdrop sends `outside`.
+local function dialog(head: string, size: string, icon: string, body: { Node }, foot: Node, meta: string?, outside: string?): Node
 	table.insert(body, C.with(foot, { key = "foot" }))
-	return ui.node("overlay", { key = "dialog", head = head, meta = meta, icon = icon, size = size, modal = true, foot = "layer.dialog.foot" }, body)
+	return ui.node("overlay", {
+		key = "dialog",
+		head = head,
+		meta = meta,
+		icon = icon,
+		size = size,
+		modal = true,
+		foot = "layer.dialog.foot",
+		actions = if outside ~= nil then { outside = outside } else nil,
+	}, body)
 end
 
 -- Footer buttons, right-aligned; pass the quiet one first and the action last.
@@ -370,7 +379,7 @@ local function first_run_node(_state: State, _sheet: Sheet): Node
 	}, foot_row({
 		C.action_button("Not now", { "esc" }, "quiet", "first_no", "no"),
 		C.action_button("Run now", { "enter" }, "primary", "first_yes", "yes"),
-	}))
+	}), nil, "first_no")
 end
 
 local function run_anyway_node(_state: State, sheet: Sheet): Node
@@ -380,7 +389,7 @@ local function run_anyway_node(_state: State, sheet: Sheet): Node
 	}, foot_row({
 		C.action_button("Cancel", { "esc" }, "quiet", "anyway_no", "no"),
 		C.action_button("Run anyway", { "enter" }, "primary", "anyway_yes", "yes"),
-	}))
+	}), nil, "anyway_no")
 end
 
 local RESULT_GLYPH: { [string]: { string } } = {
@@ -426,7 +435,7 @@ local function conditions_node(_state: State, sheet: Sheet): Node
 	if sheet.job_id ~= nil and #seen > 0 then
 		table.insert(acts, C.action_button("Forget what it has seen", { "f" }, "default", "cond_forget", "forget"))
 	end
-	return dialog("Conditions", "md", "list-checks", body, foot_row(acts), name)
+	return dialog("Conditions", "md", "list-checks", body, foot_row(acts), name, "cond_close")
 end
 
 local function help_group(key: string, title: string, rows: { HelpRow }): Node
@@ -462,7 +471,7 @@ local function help_node(_state: State, _sheet: Sheet): Node
 	}, C.with(ui.row({
 		C.text({ ui.span("Most of these are also buttons under the list.", "muted") }, "note"),
 		C.action_button("Close", { "esc" }, "quiet", "help_close", "close"),
-	}), { role = "tas.help-foot" }))
+	}), { role = "tas.help-foot" }), nil, "help_close")
 end
 
 -- Setup ----------------------------------------------------------------------------------------------------

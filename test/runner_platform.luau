@@ -40,7 +40,6 @@ env.SHELL = "/usr/bin/fish"
 show("linux shell (fish, no bash)", platform.login_shell())
 fake.files["/bin/bash"] = "x"
 show("linux shell (fish, bash)", platform.login_shell())
-show("interactive dash", platform.interactive_ok("/bin/dash"))
 
 -- the wording follows the platform
 tern.runtime = { os = "linux" }

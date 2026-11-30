@@ -100,7 +100,7 @@ local s5, why5 = session_tail.summarize("RESULT: FAILED")
 assert(why5 == "the agent reported failure" and s5 == why5, "bare FAILED")
 print("PASS F17 summaries cleaned")
 
--- F18/F68: omp_path first, then ~/.bun/bin, and an interactive login-shell lookup that ignores rc noise
+-- F18/F68: omp_path first, then ~/.bun/bin, and a `command -v omp` lookup on the PATH Tern gives
 local function resolve_with(settings)
 	local got, err
 	bins.resolve(settings, function(b, e)
@@ -110,7 +110,7 @@ local function resolve_with(settings)
 	return got, err
 end
 local custom_omp = "/home/u/custom/omp"
-fake.installed = { [fake.tern_bin] = "tern 0.9.29 (test)\n", [custom_omp] = "omp/18.9.1\n", ["/home/u/.bun/bin/omp"] = "omp/18.9.1\n" }
+fake.installed = { [fake.tern_bin] = "tern 0.9.40 (test)\n", [custom_omp] = "omp/18.9.1\n", ["/home/u/.bun/bin/omp"] = "omp/18.9.1\n" }
 local b1 = resolve_with({ omp_path = custom_omp })
 assert(b1 ~= nil and b1.omp == custom_omp, "omp_path setting wins")
 fake.installed[custom_omp] = nil
@@ -118,19 +118,22 @@ local b2 = resolve_with({})
 assert(b2 ~= nil and b2.omp == "/home/u/.bun/bin/omp", "~/.bun/bin/omp is a candidate: " .. tostring(b2 and b2.omp))
 fake.installed["/home/u/.bun/bin/omp"] = nil
 fake.installed["/home/u/nvm/bin/omp"] = "omp/18.9.1\n"
-fake.override.zsh = function()
-	return res("Last login: today\nwelcome to zsh\n/home/u/nvm/bin/omp\n")
+fake.override.sh = function(argv)
+	if argv[3] == "command -v omp" then
+		return res("/home/u/nvm/bin/omp\n")
+	end
+	return nil
 end
 fake.calls = {}
 local b3 = resolve_with({})
-assert(b3 ~= nil and b3.omp == "/home/u/nvm/bin/omp", "last absolute-path line of the lookup is used: " .. tostring(b3 and b3.omp))
-local lookup = fake.calls_of("zsh")[1]
-assert(lookup ~= nil and fake.join(lookup) == "/bin/zsh -l -i -c command -v omp", "interactive login lookup: " .. tostring(lookup and fake.join(lookup)))
-fake.override.zsh = nil
+assert(b3 ~= nil and b3.omp == "/home/u/nvm/bin/omp", "the lookup's answer is used: " .. tostring(b3 and b3.omp))
+local lookup = fake.calls_of("sh")[1]
+assert(lookup ~= nil and fake.join(lookup) == "/bin/sh -c command -v omp", "omp lookup: " .. tostring(lookup and fake.join(lookup)))
+fake.override.sh = nil
 print("PASS F18/F68 omp lookup")
 
 -- F15: a forced re-resolve keeps the known paths while probes run
-fake.installed = { [fake.tern_bin] = "tern 0.9.29 (test)\n", [fake.omp_bin] = "omp/18.9.1\n" }
+fake.installed = { [fake.tern_bin] = "tern 0.9.40 (test)\n", [fake.omp_bin] = "omp/18.9.1\n" }
 resolve_with({})
 bins.resolve({}, function() end, true)
 assert(bins.found().tern == fake.tern_bin and bins.found().omp == fake.omp_bin, "paths kept while re-resolving")
