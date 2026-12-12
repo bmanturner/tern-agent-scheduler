@@ -2,6 +2,15 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.12.2 (2026-12-12)
+
+Built and tested on Tern 0.9.53. **Update Tern to 0.9.53:** on an older Tern, Settings › Setup flags the Tern version.
+
+### Changed
+
+- Help's two key columns are the same width.
+- Run results show `math`, `latex` and `tikz` code blocks as typeset math and drawings (Tern 0.9.53 renders them).
+
 ## 0.12.1 (2026-11-30)
 
 Built and tested on Tern 0.9.40. **Update Tern to 0.9.40:** on an older Tern, Settings › Setup flags the Tern version.

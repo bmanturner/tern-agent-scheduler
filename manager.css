@@ -117,9 +117,9 @@
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(3) { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(2) { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon']:hover { background: var(--l1); }
-/* Help: three key groups in two columns that wrap to one when the layer is narrow (flex-wrap; the grid repeat(auto-fit) form isn't supported), content inset to the title's edge. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-cols { display: flex; flex-wrap: wrap; gap: 18px 32px; padding: 8px 9px 0; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-cols > * { flex: 1 1 260px; min-width: 0; }
+/* Help: three key groups in two equal columns that drop to one when the layer is narrow, content inset to the title's edge. */
+.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px 32px; padding: 8px 9px 0; }
+.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-cols > * { min-width: 0; }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-stack { display: flex; flex-direction: column; gap: 18px; }
 /* Group headings are small and muted (--t3, the kv key colour): the keys carry the weight. */
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group h3,
