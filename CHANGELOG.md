@@ -2,6 +2,14 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.12.3 (2026-12-20)
+
+Built and tested on Tern 1.0.0. **Update Tern to 1.0.0:** on an older Tern, Settings › Setup flags the Tern version.
+
+### Fixed
+
+- The Settings sheet, its key legend and the run detail card have their backgrounds again; Tern renamed the theme colors they used.
+
 ## 0.12.2 (2026-12-12)
 
 Built and tested on Tern 0.9.53. **Update Tern to 0.9.53:** on an older Tern, Settings › Setup flags the Tern version.

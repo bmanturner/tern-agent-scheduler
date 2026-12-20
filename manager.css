@@ -10,8 +10,8 @@
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] .pf-step .v { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 /* Essential policy values must remain readable even on the native narrow rail. */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='catch_up'] .pf-pick { white-space: normal; height: auto; }
-/* In a block the layer's prefs sheet overlays main (no aside), and --panel is translucent under window glass. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .sf-prefs { background: var(--pop-bg); backdrop-filter: blur(24px) saturate(1.4); box-shadow: -12px 0 32px -16px rgb(0 0 0 / 35%); }
+/* In a block the layer's prefs sheet overlays main (no aside), and --bg-3 is translucent under window glass. */
+.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .sf-prefs { background: var(--bg-6); backdrop-filter: blur(24px) saturate(1.4); box-shadow: -12px 0 32px -16px rgb(0 0 0 / 35%); }
 /* Settings is one page: the nav strip, search and eyebrow have nothing to navigate or number. Brand row and close stay. */
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-search,
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-groups,
@@ -69,14 +69,14 @@
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-nav { padding-left: 16px; padding-right: 16px; }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-brand { padding-left: 0; }
 /* Key legend pinned to the sheet bottom while rows scroll under it; muted 12px like the job form's key hints. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-extra { position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 30px 12px; background: var(--pop-bg); box-shadow: inset 0 1px 0 var(--l2); }
+.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-extra { position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 30px 12px; background: var(--bg-6); box-shadow: inset 0 1px 0 var(--l2); }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-role='tas.settings-keys'] { font-size: 12px; line-height: 1.4; color: var(--t3); }
 
 .sf-region[data-surface='plugin.tern-agent-scheduler.manager'] { --sf-sel: rgb(from var(--accent) r g b / 8%); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.split'] { align-items: flex-start; min-width: 0; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.timeline'],
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { flex: 1 1 0; min-width: 0; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { background: var(--card); border: 1px solid var(--l3); border-radius: var(--r-card); padding: 16px; box-shadow: 0 8px 24px -10px rgb(from var(--t1) r g b / 16%); }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { background: var(--bg-4); border: 1px solid var(--l3); border-radius: var(--r-card); padding: 16px; box-shadow: 0 8px 24px -10px rgb(from var(--t1) r g b / 16%); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail-title'] { font-size: 17px; font-weight: 650; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item { border-radius: var(--r-ctl); margin: 2px 0; padding-top: 7px; padding-bottom: 7px; border-left: 2px solid transparent; transition: border-color 600ms var(--out), background-color 180ms var(--out); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.new'] { border-left-color: var(--accent); }
@@ -95,7 +95,7 @@
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-rule'] { display: flex; align-items: center; position: relative; margin: 12px 0; min-height: 24px; }
 /* The now line is a plain 1px accent line; the old 8px glow was invisible (ΔRGB ≈ 6). */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-rule']::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--accent); }
-/* Pill text is --grad-ink (opaque #05070b, the documented "text that reads on the accent gradient"), not --panel, which is translucent under window glass (2.3:1). Expect ~9:1 on the dark theme's amber accent and ~5.4:1 on the light theme's blue. */
+/* Pill text is --grad-ink (opaque #05070b, the documented "text that reads on the accent gradient"), not --bg-3, which is translucent under window glass (2.3:1). Expect ~9:1 on the dark theme's amber accent and ~5.4:1 on the light theme's blue. */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-pill'] { position: relative; margin-left: 10px; padding: 3px 9px; border-radius: var(--r-chip); background: var(--accent); color: var(--grad-ink); font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 600; -stencil-text-effect: numeric; }
 /* The value column (schedule, "in 2d 21h") never shrinks or truncates (the kit caps it at 40%); the detail column shrinks and ellipsizes first, then the label. */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item .sf-item-value { flex: none; max-width: none; }
