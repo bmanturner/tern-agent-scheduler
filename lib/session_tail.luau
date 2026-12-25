@@ -13,6 +13,8 @@ export type Facts = {
 	cost: number?,
 	cost_approx: boolean,
 	completed_turn: boolean,
+	unsettled: boolean, -- the last turn ended in a model error, or a message that can start a new turn came after it
+	mark: string, -- changes whenever omp writes to the file
 	tools: number,
 	requests: number,
 	tool: { id: string?, name: string, detail: string? }?, -- last toolCall with no later toolResult
@@ -179,7 +181,7 @@ end
 
 -- Parses the tail text (pure; exposed for tests).
 function session_tail.parse(text: string, truncated: boolean, file: string): Facts
-	local facts: Facts = { session_file = file, cost_approx = truncated, completed_turn = false, tools = 0, requests = 0 }
+	local facts: Facts = { session_file = file, cost_approx = truncated, completed_turn = false, unsettled = false, mark = #text .. "|" .. text:sub(-200), tools = 0, requests = 0 }
 	local pending: { { id: string?, name: string, detail: string? } } = {}
 	local name = file:match("([^/]+)$") or file
 	facts.session_id = name:match("_([^_]+)%.jsonl$")
@@ -206,8 +208,11 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 		end
 		if m.type == "session" and type(m.id) == "string" then
 			facts.session_id = m.id
+		elseif m.type == "custom_message" then
+			facts.unsettled = true
 		elseif m.type == "message" and type(m.message) == "table" then
 			local msg = m.message
+			facts.unsettled = false
 			if msg.role == "assistant" then
 				facts.requests += 1
 				if type(msg.content) == "table" then
@@ -241,6 +246,7 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 					local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
 					model_error = clip(if why ~= "" then why else "the model request failed", const.SUMMARY_MAX)
 					last_is_final = false
+					facts.unsettled = true
 				end
 			else
 				if msg.role == "toolResult" then

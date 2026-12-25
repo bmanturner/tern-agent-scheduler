@@ -267,5 +267,61 @@ hold(run12.block, "idle", "RESULT: later", 9)
 assert(finished(run12).state == "finished", "idle hold still finishes it")
 print("PASS unknown finished value waits for the idle hold")
 
+-- 13. nobody watching: a model error omp may retry, or a message that may start another turn, needs a longer quiet
+-- spell than an answer; anything omp writes restarts it.
+do
+	local entries, file
+	local function add(e)
+		table.insert(entries, e)
+		fake.write(file, jsonl(entries))
+	end
+	local function unwatched(name)
+		entries = { { type = "session", id = "sess0001", cwd = "/home/u/proj" } }
+		session_text = jsonl(entries)
+		local r = start_run(jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time()))
+		file = "/d/" .. r.run_dir .. "/session/2026-10-12T10-00-05-000Z_sess0001.jsonl"
+		return r
+	end
+	local function answer(text)
+		return { type = "message", message = { role = "assistant", content = { { type = "text", text = text } } } }
+	end
+	local failed = { type = "message", message = { role = "assistant", content = {}, stopReason = "error", errorMessage = "429 Too Many Requests" } }
+
+	local r = unwatched("retries")
+	add(failed)
+	fake.advance(100000)
+	assert(r.state == "running", "a retry may take over a minute: " .. r.state)
+	add(failed)
+	fake.advance(150000)
+	assert(r.state == "running", "a second, identical error starts the wait over: " .. r.state)
+	add(answer("RESULT: recovered"))
+	fake.advance(60000)
+	assert(finished(r).state == "finished" and finished(r).summary == "recovered", "the retry's answer is the outcome")
+
+	r = unwatched("gives-up")
+	add(failed)
+	fake.advance(240000)
+	assert(finished(r).state == "failed" and finished(r).detail == "429 Too Many Requests", "an error nothing follows still fails the run")
+
+	r = unwatched("woken")
+	add(answer("Waiting for the background job."))
+	add({ type = "custom_message", customType = "async-result", content = "done" })
+	fake.advance(100000)
+	assert(r.state == "running", "the message may start another turn: " .. r.state)
+	fake.advance(140000)
+	assert(finished(r).state == "finished", "nothing came of it")
+
+	r = unwatched("busy-file")
+	add(answer("RESULT: ok"))
+	for _ = 1, 6 do
+		fake.advance(10000)
+		add({ type = "model_usage" })
+	end
+	assert(r.state == "running", "the file still grows: " .. r.state)
+	fake.advance(60000)
+	assert(finished(r).state == "finished", "quiet: finished")
+end
+print("PASS unobserved runs wait out retries and follow-up turns")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

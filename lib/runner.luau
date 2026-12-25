@@ -1661,7 +1661,8 @@ local function advance_runs(now: number)
 	end
 end
 
--- No window watching: the session tail shows a completed assistant turn that has not grown for 15 s (EN §7.3 T2).
+-- No window watching: the session tail shows a completed assistant turn and the file has not grown for TAIL_QUIET_S,
+-- or TAIL_UNSETTLED_S when omp may still go on by itself (EN §7.3 T2).
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
@@ -1676,10 +1677,9 @@ local function poll_unobserved(now: number)
 						return
 					end
 					if facts ~= nil and facts.completed_turn then
-						local sig = string.format("%s|%s|%d", tostring(facts.cost), tostring(facts.session_id), #(facts.last_message or ""))
-						if rt.tail_sig ~= sig then
-							rt.tail_sig, rt.tail_since = sig, wall()
-						elseif wall() - (rt.tail_since or wall()) >= 15 then
+						if rt.tail_sig ~= facts.mark then
+							rt.tail_sig, rt.tail_since = facts.mark, wall()
+						elseif wall() - (rt.tail_since or wall()) >= (if facts.unsettled then const.TAIL_UNSETTLED_S else const.TAIL_QUIET_S) then
 							finish_with(run, facts, true)
 						end
 					else
