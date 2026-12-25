@@ -251,5 +251,19 @@ fake.advance(6 * MIN)
 assert(open_run(b) == true and open(b), "no session to resume: the pane is shown")
 print("PASS open run replaces a pane past its deadline")
 
+-- 11. A pane beside the focused one is on screen too.
+set_cap(20)
+jobs.set_settings({ max_finished_panes = 1 })
+a = finished_run(job)
+focus_tab(a, true)
+fake.blocks[tonumber(a.block)].focused = false
+b = finished_run(job)
+fake.advance(31 * MIN)
+runner.changed()
+fake.advance(20000)
+assert(open(a), "visible without the focus: kept")
+focus_tab(a, false)
+print("PASS a visible pane without the focus stays")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

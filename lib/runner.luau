@@ -335,7 +335,7 @@ local function finished_pane(st: tern_state.State, blk: tern_state.Block): RunPa
 end
 
 local function in_view(blk: tern_state.Block): boolean
-	return blk.focused == true and blk.tab_shown and blk.session_shown
+	return blk.tab_shown and blk.session_shown
 end
 
 -- cb("unused") when closing a finished run's pane loses nothing: it isn't in view, its omp is idle and its session

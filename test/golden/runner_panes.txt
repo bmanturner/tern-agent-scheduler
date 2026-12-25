@@ -8,4 +8,5 @@ PASS restored panes count toward the cap
 PASS deleting a job closes its idle finished panes
 PASS after = close
 PASS open run replaces a pane past its deadline
+PASS a visible pane without the focus stays
 PASS no errors
