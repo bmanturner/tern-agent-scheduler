@@ -426,6 +426,34 @@ do
 	restart()
 	assert(fake.read(file) ~= nil and fake.dirs[session_dir(r)], "kept for the restored pane")
 
+	-- a daemon that has just started may list no pane, or not all of them yet
+	local other = { sessions = fake.sessions, blocks = fake.blocks }
+	fake.sessions, fake.blocks = {}, {}
+	restart()
+	assert(fake.read(file) ~= nil, "nothing listed: kept")
+	fake.advance(10 * MIN)
+	assert(fake.read(file) ~= nil and #jobs.removed() == 1, "still nothing listed: kept and watched")
+	fake.tern_new({ fake.tern_bin, "new", "session", "Other", "--", "omp", "--session-dir", "/tmp/other" }, "")
+	restart()
+	assert(fake.read(file) ~= nil, "only another pane listed so soon after loading: kept")
+	fake.sessions, fake.blocks = other.sessions, other.blocks
+	fake.advance(10 * MIN)
+	assert(fake.read(file) ~= nil and #jobs.removed() == 1, "its pane is back: kept")
+
+	-- a delete made while Tern was being read is decided by the next look
+	local late = jobs.create({ name = "late-delete", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	fake.advance(10 * MIN)
+	fake.latency = 30000
+	runner.changed()
+	fake.advance(3000)
+	assert(jobs.delete(late.id, os.time()))
+	fake.advance(28000)
+	fake.latency = 0
+	assert(#jobs.removed() == 2, "not decided on what was read before the delete")
+	runner.changed()
+	fake.advance(6 * MIN)
+	assert(#jobs.removed() == 1, "decided later")
+
 	-- the files of one deleted job go without losing track of the others
 	local state = tern.json.decode(fake.read("/d/state.json"))
 	for i = 1, 6 do
@@ -441,6 +469,7 @@ do
 		return write(path, text)
 	end
 	restart()
+	fake.advance(6 * MIN)
 	tern.fs.write = write
 	assert(#jobs.removed() == 1 and not forgot, "every save lists the job that is kept")
 	fake.remove_block(tonumber(r.block))

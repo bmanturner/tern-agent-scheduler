@@ -752,11 +752,17 @@ local function in_use(st: tern_state.State, job_id: string): boolean
 	return false
 end
 
--- Removes the files of the deleted jobs that have no pane left. True when some still have one: look again later.
-local function purge_removed(st: tern_state.State): boolean
+-- Removes the files of the deleted jobs that have no pane left. True when some are kept: look again later. `asked`:
+-- when `st` was asked for. A Tern that has just started may not list every pane yet, so nothing goes on the word of a
+-- state without any block, or soon after loading.
+local function purge_removed(st: tern_state.State, asked: number): boolean
+	local removed = jobs.removed()
+	if next(st.blocks) == nil or T().now() - S.loaded_mono < const.CAP_RECHECK_MS then
+		return #removed > 0
+	end
 	local left = false
-	for _, r in ipairs(jobs.removed()) do
-		if r.undo or (wall() - r.at < const.REMOVED_KEEP_S and in_use(st, r.id)) then
+	for _, r in ipairs(removed) do
+		if r.undo or r.at >= asked or (wall() - r.at < const.REMOVED_KEEP_S and in_use(st, r.id)) then
 			left = true
 		else
 			jobs.purge_removed(r.id)
@@ -767,7 +773,7 @@ end
 
 -- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unused first. The panes of a
 -- deleted job go regardless of the limit, as soon as they aren't in use.
-local function enforce_cap(st: tern_state.State)
+local function enforce_cap(st: tern_state.State, asked: number)
 	if S.cap_busy then
 		return -- cap_check_due stays set: a pump looks again once this pass is over
 	end
@@ -776,7 +782,7 @@ local function enforce_cap(st: tern_state.State)
 	if S.cap_recheck ~= nil and not due then
 		return
 	end
-	S.cap_recheck = if purge_removed(st) then T().now() + const.CAP_RECHECK_MS else nil
+	S.cap_recheck = if purge_removed(st, asked) then T().now() + const.CAP_RECHECK_MS else nil
 	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
 	local list: { RunPane } = {}
 	local deleted: { [RunPane]: boolean } = {}
@@ -915,7 +921,7 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 			S.tstate = st
 			local ok, err = pcall(function()
 				process_liveness(st, asked)
-				enforce_cap(st)
+				enforce_cap(st, asked)
 			end)
 			if not ok then
 				S.cap_check_due = false
