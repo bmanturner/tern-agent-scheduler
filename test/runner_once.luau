@@ -211,3 +211,34 @@ assert(runs(held)[1].state == "running", "launched after resume: " .. runs(held)
 runner.stop(runs(held)[1].run_id)
 fake.advance(5000)
 print("PASS a waiting run doesn't poll Tern")
+
+-- The claim reached the ledger but not state.json, and Tern restarted: the slot is claimed again. (Last: it replaces
+-- every module, as a new VM would.)
+do
+	local write = tern.fs.write
+	local lost = one_shot("half-claimed", "in 2m", { catch_up = "always" })
+	fake.advance(60000)
+	tern.fs.write = function(path, text)
+		if path:find("^/d/state%.json") then
+			error("disk full")
+		end
+		return write(path, text)
+	end
+	fake.advance(150000)
+	assert(#fake.calls_of("new") > 0 and fake.read("/d/ledger/" .. lost.id .. ".jsonl") ~= nil, "claimed in the ledger only")
+	local launches = #fake.calls_of("new")
+	tern.fs.write = write
+	fake.events, fake.handlers = {}, {}
+	for name in pairs(table.clone(__mods)) do
+		if name ~= "fake" then
+			rawset(__mods, name, nil)
+		end
+	end
+	__mods.cron.clock = __mods.fake
+	jobs, runner, ledger = __mods.jobs, __mods.runner, __mods.ledger
+	runner.load()
+	fake.advance(60000)
+	assert(#fake.calls_of("new") == launches + 1 and ledger.recent(lost.id, 5)[1].state == "running", "launched once: " .. ledger.recent(lost.id, 5)[1].state)
+	assert(jobs.state(lost.id).done == true and #ledger.recent(lost.id, 5) == 1, "one record")
+end
+print("PASS a claim missing from state.json is made again after a restart")

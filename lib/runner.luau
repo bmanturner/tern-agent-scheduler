@@ -1449,7 +1449,12 @@ local function due_scan(now: number)
 			end
 			if res.fire ~= nil then
 				local run_id = ids.run_id(job.id, res.fire.slot)
-				if S.runs[run_id] == nil and ledger.get(run_id) == nil then
+				local known = ledger.get(run_id)
+				if known ~= nil and known.state == "scheduled" and S.runs[run_id] == nil then
+					ledger.forget(known) -- claimed before a restart, but state.json never listed it: claim it again
+					known = nil
+				end
+				if known == nil then
 					local run = claim(job, run_id, res.fire.catchup and "catchup" or "schedule", res.fire.slot, now, nil)
 					if run == nil then
 						st.cursor, st.next_run = old_cursor, old_next

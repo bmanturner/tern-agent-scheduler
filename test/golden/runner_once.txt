@@ -6,3 +6,4 @@ PASS a claimed one-shot is held by Pause all
 PASS overdue one-shots wait for a free slot
 PASS a new time replaces a claimed one-shot
 PASS a waiting run doesn't poll Tern
+PASS a claim missing from state.json is made again after a restart
