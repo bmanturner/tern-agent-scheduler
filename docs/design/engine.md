@@ -721,7 +721,7 @@ Fires via `policy.decide` like any slot (kind `once`; `next_run = run_at`). Catc
 ### 6.7 Pause all / kill switch
 
 `paused_all` (settings + `hot`) is absolute:
-- The pump keeps running (heartbeat continues); `due_scan` consumes slots and records **one `skipped(paused_all)` record per job per tick** (count merged), advancing cursors. **No catch-up on resume**: the slots are already consumed ("Skipped: all jobs were paused.", ux §5.5).
+- The pump keeps running (heartbeat continues); `due_scan` consumes slots and records **one `skipped(paused_all)` record per job per tick** (count merged), advancing cursors. **No catch-up on resume**: the slots are already consumed ("Skipped: all jobs were paused.", ux §5.5). Except a one-shot, which has no other slot: it stays due (or its claimed run stays `scheduled`), and on resume the job's `catch_up` rule decides.
 - In-flight runs continue (ux §2.2: "Running runs continue"); *Stop all running* is a separate explicit action that closes (`tern close <block>`) every non-terminal run (`cancelled`, `reason_code=user_stop`).
 - **Run now is refused while paused-all** ("Resume all jobs to run"), even for a manually paused job: the kill switch must be absolute (Hermes `hermes pause`, PA §5.11).
 - A job paused individually (`enabled=false`): no slots, nothing recorded; on resume `armed_at = cursor = now`, so "runs missed while paused are skipped" (ux §5.7; Hermes: paused jobs never catch up).

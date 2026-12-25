@@ -87,3 +87,68 @@ tern.fs.write = write
 runner.stop(runs(kept)[1].run_id)
 fake.advance(5000)
 print("PASS a one-shot survives a claim that can't be written")
+
+-- F19: Pause all doesn't use up a one-shot: on resume its own catch-up rule decides.
+local always = one_shot("p-always", "in 10m", { catch_up = "always" })
+local within = one_shot("p-within", "in 10m", { catch_up = "within" })
+local late = one_shot("p-late", "in 10m", { catch_up = "within", catch_up_window_s = 900 })
+local skip = one_shot("p-skip", "in 10m", { catch_up = "skip" })
+local later = one_shot("p-later", "in 3h", { catch_up = "skip" })
+jobs.set_paused_all(true)
+runner.changed()
+fake.advance(3600000)
+for _, j in ipairs({ always, within, late, skip, later }) do
+	assert(#runs(j) == 0 and jobs.state(j.id).done ~= true, j.name .. " stays due while paused")
+end
+jobs.set_paused_all(false)
+runner.changed()
+fake.advance(60000)
+assert(runs(always)[1].state == "running" and runs(always)[1].trigger == "catchup", "always: runs late")
+assert(runs(within)[1].state == "running", "within: 50 min late is under 3 h")
+assert(runs(late)[1].state == "missed" and runs(late)[1].reason_code == "late", "within: over its 15 min limit")
+assert(runs(skip)[1].state == "missed", "skip: missed")
+assert(#runs(later) == 0 and jobs.state(later.id).done ~= true, "not due yet: untouched")
+for _, j in ipairs({ always, within, late, skip }) do
+	assert(jobs.state(j.id).done == true and #runs(j) == 1, j.name .. " handled once")
+end
+runner.stop(runs(always)[1].run_id)
+runner.stop(runs(within)[1].run_id)
+fake.advance(5000)
+print("PASS one-shots wait out Pause all, then follow their catch-up rule")
+
+-- F19: the same for a one-shot already claimed but not launched when Pause all comes.
+assert(jobs.set_settings({ max_concurrent = 1 }))
+local function claim_and_pause(name, catch_up)
+	assert(runner.run_now(busy.id))
+	fake.advance(10000)
+	local j = one_shot(name, "in 2m", { catch_up = catch_up })
+	fake.advance(200000)
+	assert(runs(j)[1].state == "scheduled", "claimed, waiting on the cap")
+	jobs.set_paused_all(true)
+	runner.changed()
+	fake.advance(1200000)
+	assert(runs(j)[1].state == "scheduled", "held while paused: " .. runs(j)[1].state)
+	return j
+end
+local function resume(free)
+	if free then
+		runner.stop(ledger.recent(busy.id, 1)[1].run_id)
+		fake.advance(3000)
+	end
+	jobs.set_paused_all(false)
+	runner.changed()
+	fake.advance(20000)
+end
+local held = claim_and_pause("h-always", "always")
+resume(false)
+assert(runs(held)[1].state == "scheduled", "the wait for a free slot starts over on resume: " .. runs(held)[1].state)
+runner.stop(ledger.recent(busy.id, 1)[1].run_id)
+fake.advance(20000)
+assert(runs(held)[1].state == "running", "launched after resume: " .. runs(held)[1].state)
+runner.stop(runs(held)[1].run_id)
+fake.advance(5000)
+held = claim_and_pause("h-skip", "skip")
+local news = #fake.calls_of("new")
+resume(true)
+assert(runs(held)[1].state == "missed" and #fake.calls_of("new") == news, "skip: missed, not launched: " .. runs(held)[1].state)
+print("PASS a claimed one-shot is held by Pause all")

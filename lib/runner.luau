@@ -48,6 +48,8 @@ type RT = {
 	live_sig: string?,
 	live_updated: number?,
 	cond_done: boolean?,
+	held: boolean?, -- a one-shot's claimed run, waiting for Pause all to end
+	cap_since: number?, -- when the wait for a free slot started (nil: when the run was created)
 	cond_context: { any }?,
 }
 
@@ -1078,7 +1080,7 @@ local function run_admission(run: Run, rt: RT, now: number)
 			ledger.transition(run, "scheduled", "waiting_cap", { cap_limit = limit }, now)
 			mark(run)
 		end
-		if now - (tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
+		if now - (rt.cap_since or tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
 			transition(run, "skipped", "cap", { cap_limit = limit })
 		end
 		return
@@ -1172,6 +1174,25 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 	end)
 end
 
+-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched.
+-- True when that happened.
+local function miss_if_late(run: Run, job: { [string]: any }, now: number): boolean
+	if run.trigger ~= "schedule" and run.trigger ~= "catchup" then
+		return false
+	end
+	local window = tonumber(job.catch_up_window_s) or tonumber(jobs.settings().catchup_window_s) or const.CATCHUP_DEFAULT_S
+	local slot = tonumber(run.slot) or now
+	-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
+	local mode = job.catch_up or "within"
+	if mode == "skip" then
+		window = const.ONTIME_S
+	end
+	if mode == "always" or now - slot <= window then
+		return false
+	end
+	return transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
+end
+
 local function advance_scheduled(now: number)
 	local list = sorted_runs()
 	-- overlap=queue: only the newest waiting slot of a job survives
@@ -1196,7 +1217,16 @@ local function advance_scheduled(now: number)
 				-- handled by drop_deleted
 			elseif jobs.settings().paused_all == true then
 				-- EN §6.7: Pause all is an absolute kill switch, including for runs already claimed
-				transition(run, "skipped", "paused_all", {})
+				if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then
+					rt.held = true -- its only slot: the catch-up rule decides once jobs resume
+				else
+					transition(run, "skipped", "paused_all", {})
+				end
+			elseif rt.held then
+				rt.held = nil
+				rt.cap_since = now
+				rt.cond_done = nil -- what the conditions said before the pause is stale
+				miss_if_late(run, job, now)
 			elseif job.enabled == false and run.trigger ~= "manual" and jobs.state(job.id).done ~= true then
 				-- Paused by the user (or for failures) while this run waited. A one-shot also turns
 				-- itself off (`done`) as soon as its run is claimed; that run must still go ahead.
@@ -1354,6 +1384,9 @@ local function due_scan(now: number)
 				touched = true
 			end
 			continue
+		end
+		if paused_all and job.schedule.kind == "once" then
+			continue -- its only slot stays due: the catch-up rule decides once jobs resume
 		end
 		if not paused_all and not health_ok then
 			continue -- EN §5.6 step 2: do not claim; the slot stays due
@@ -2472,7 +2505,6 @@ handlers = {
 local function restore_runs(now: number)
 	local list = jobs.inflight()
 	local kept: { string } = {}
-	local settings = jobs.settings()
 	for _, run in ipairs(ledger.load_inflight(list)) do
 		local id = tostring(run.run_id)
 		if const.INFLIGHT[tostring(run.state)] == true then
@@ -2491,20 +2523,10 @@ local function restore_runs(now: number)
 	for _, id in ipairs(kept) do
 		table.insert(list, id)
 	end
-	-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched
 	for _, run in ipairs(sorted_runs()) do
 		local job = jobs.get(tostring(run.job_id))
-		if run.state == "scheduled" and job ~= nil and (run.trigger == "schedule" or run.trigger == "catchup") then
-			local window = tonumber(job.catch_up_window_s) or tonumber(settings.catchup_window_s) or const.CATCHUP_DEFAULT_S
-			local slot = tonumber(run.slot) or now
-			-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
-			local mode = job.catch_up or "within"
-			if mode == "skip" then
-				window = const.ONTIME_S
-			end
-			if mode ~= "always" and now - slot > window then
-				transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
-			end
+		if run.state == "scheduled" and job ~= nil then
+			miss_if_late(run, job, now)
 		end
 	end
 end
