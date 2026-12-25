@@ -209,11 +209,17 @@ runner.changed()
 fake.advance(5000)
 assert(not open(a), "idle pane of the deleted job closed under the cap")
 assert(open(b), "the pane in use stays")
+local ledger_file, run_dir = "/d/ledger/" .. gone.id .. ".jsonl", "/d/runs/" .. gone.id
+fake.advance(31 * MIN)
+assert(open(b) and fake.read(ledger_file) ~= nil and fake.dirs[run_dir], "its record and session stay with the pane")
+fake.remove_block(tonumber(b.block))
+fake.advance(6 * MIN)
+assert(fake.read(ledger_file) == nil and not fake.dirs[run_dir], "and go once it is closed")
+assert(#jobs.removed() == 0, "nothing left to watch")
+inspects = #fake.calls_of("inspect")
+fake.advance(20 * MIN)
+assert(#fake.calls_of("inspect") == inspects, "nothing to do: no polling")
 set_cap(2)
-fake.advance(31 * MIN)
-d = finished_run(job)
-fake.advance(31 * MIN)
-assert(open(b) and open(c) and open(d), "a pane without a record takes no slot from others")
 print("PASS deleting a job closes its idle finished panes")
 
 -- 9. `after = close` works for a run alone in its tab, unless the user answered it meanwhile.
@@ -352,3 +358,56 @@ print("PASS a pane that waits for the user stays")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
+
+-- 14. A deleted job's pane outlives a restart of the plugin, but its files don't stay for ever. (Last: it replaces
+-- every module, as a new VM would.)
+do
+	local function restart()
+		fake.events, fake.handlers = {}, {}
+		for name in pairs(table.clone(__mods)) do
+			if name ~= "fake" then
+				rawset(__mods, name, nil)
+			end
+		end
+		__mods.cron.clock = __mods.fake
+		jobs, runner, ledger = __mods.jobs, __mods.runner, __mods.ledger
+		runner.load()
+		fake.advance(20000)
+	end
+	local function deleted_job(name)
+		local j = jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+		local r = finished_run(j)
+		fake.blocks[tonumber(r.block)].working = true
+		assert(jobs.delete(j.id, os.time()))
+		runner.changed()
+		return r, "/d/ledger/" .. j.id .. ".jsonl"
+	end
+	set_cap(20)
+	local r, file = deleted_job("restart")
+	fake.advance(1000)
+	restart()
+	assert(open(r) and fake.read(file) ~= nil, "omp works in it: kept")
+	for _, x in ipairs(ledger.recent(nil, 50)) do
+		assert(x.job_id ~= r.job_id, "still out of the history")
+	end
+	fake.blocks[tonumber(r.block)].working = false
+	fake.advance(6 * MIN)
+	assert(not open(r), "closed after the restart")
+	fake.advance(6 * MIN)
+	assert(fake.read(file) == nil and #jobs.removed() == 0, "files removed")
+
+	r, file = deleted_job("kept")
+	fake.advance(6 * 86400000)
+	assert(open(r) and fake.read(file) ~= nil, "still watched")
+	fake.advance(2 * 86400000)
+	assert(open(r) and fake.read(file) == nil and #jobs.removed() == 0, "a week later the files go")
+
+	r, file = deleted_job("undone")
+	assert(jobs.undo_delete(os.time()), "undone")
+	fake.blocks[tonumber(r.block)].working = false
+	fake.advance(10 * MIN)
+	restart()
+	assert(open(r) and jobs.get(r.job_id) ~= nil and #ledger.recent(r.job_id, 5) == 1, "undo keeps the job, its history and its pane")
+	assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
+end
+print("PASS a deleted job's pane is still closed later")

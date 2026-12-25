@@ -724,8 +724,28 @@ function close_block(run: Run, at: string?, cb: ((boolean) -> ())?)
 	end)
 end
 
+-- Removes the files of the deleted jobs that have no pane left. True when some still have one: look again later.
+local function purge_removed(st: tern_state.State): boolean
+	local with_pane: { [string]: boolean } = {}
+	for id, blk in pairs(st.blocks) do
+		local file = if st.panes[id] ~= nil then st.panes[id].session_file else nil
+		for _, key in { tern_state.marker(blk) or "", if file ~= nil then tern_state.session_run(file) or "" else "" } do
+			with_pane[key:match("^[^/]*")] = true
+		end
+	end
+	local left = false
+	for _, r in ipairs(jobs.removed()) do
+		if r.undo or (with_pane[r.id] and wall() - r.at < const.REMOVED_KEEP_S) then
+			left = true
+		else
+			jobs.purge_removed(r.id)
+		end
+	end
+	return left
+end
+
 -- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unused first. The panes of a
--- deleted job go regardless of the limit, while its session files still tell whether they are in use.
+-- deleted job go regardless of the limit, as soon as they aren't in use.
 local function enforce_cap(st: tern_state.State)
 	if S.cap_busy then
 		return -- cap_check_due stays set: a pump looks again once this pass is over
@@ -735,7 +755,7 @@ local function enforce_cap(st: tern_state.State)
 	if S.cap_recheck ~= nil and not due then
 		return
 	end
-	S.cap_recheck = nil
+	S.cap_recheck = if purge_removed(st) then T().now() + const.CAP_RECHECK_MS else nil
 	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
 	local list: { RunPane } = {}
 	local deleted: { [RunPane]: boolean } = {}
@@ -2636,6 +2656,7 @@ function runner.load()
 	end
 	local settings = jobs.settings()
 	restore_runs(now)
+	S.cap_check_due = #jobs.removed() > 0
 	load_gaps()
 	note_start_gap(now)
 	S.last_wall, S.last_mono = now, T().now()

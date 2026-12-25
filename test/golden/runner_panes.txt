@@ -12,3 +12,4 @@ PASS a visible pane without the focus stays
 PASS open run shows the tab that already has the chat
 PASS a pane that waits for the user stays
 PASS no errors
+PASS a deleted job's pane is still closed later

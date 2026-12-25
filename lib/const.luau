@@ -53,7 +53,8 @@ local const = {
 	MAX_FINISHED_PANES_MIN = 1,
 	MAX_FINISHED_PANES_MAX = 20,
 	PANE_QUIET_S = 1800, -- the cap leaves a finished pane alone while its session file changed this recently
-	CAP_RECHECK_MS = 300000, -- how often the cap looks again while the panes over it are all in use
+	CAP_RECHECK_MS = 300000, -- how often the cap looks again while the panes over it, or a deleted job's, are in use
+	REMOVED_KEEP_S = 604800, -- a deleted job's ledger and sessions stay at most this long for a pane that is still open
 	-- storage / intents
 	INTENT_RETRY_S = 60,
 	INTENT_MAX_BYTES = 16384,
