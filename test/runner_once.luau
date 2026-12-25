@@ -183,3 +183,18 @@ for _, j in ipairs(queue) do
 end
 assert(runs(short)[1].started ~= nil or runs(short)[1].state == "missed", "its own limit still applies: " .. runs(short)[1].state)
 print("PASS overdue one-shots wait for a free slot")
+
+-- A claimed one-shot that gets a new time while it waits runs at the new time only.
+assert(jobs.set_settings({ max_concurrent = 1 }))
+held = claim_and_pause("h-retimed", "always")
+local first = runs(held)[1].run_id
+assert(jobs.update(held.id, { when = "in 10m", new_time = true }, nil, os.time()))
+news = #fake.calls_of("new")
+resume(true)
+assert(#fake.calls_of("new") == news, "the old time doesn't launch")
+assert(ledger.get(first).state == "cancelled" and ledger.get(first).reason_code == "replaced", "old claim: " .. ledger.get(first).state)
+fake.advance(700000)
+assert(#fake.calls_of("new") == news + 1 and runs(held)[1].state == "running", "one launch, at the new time: " .. #fake.calls_of("new") - news .. " " .. runs(held)[1].state .. "/" .. tostring(runs(held)[1].reason_code))
+runner.stop(runs(held)[1].run_id)
+fake.advance(5000)
+print("PASS a new time replaces a claimed one-shot")

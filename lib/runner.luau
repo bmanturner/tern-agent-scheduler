@@ -1244,6 +1244,8 @@ local function advance_scheduled(now: number)
 				and not rt.cond_done
 			if job == nil then
 				-- handled by drop_deleted
+			elseif job.schedule.kind == "once" and run.slot ~= job.schedule.run_at and (run.trigger == "schedule" or run.trigger == "catchup") then
+				transition(run, "cancelled", "replaced", {}) -- given another time while this run waited
 			elseif jobs.settings().paused_all == true then
 				-- EN §6.7: Pause all is an absolute kill switch, including for runs already claimed
 				if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then

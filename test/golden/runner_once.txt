@@ -4,3 +4,4 @@ PASS a one-shot survives a claim that can't be written
 PASS one-shots wait out Pause all, then follow their catch-up rule
 PASS a claimed one-shot is held by Pause all
 PASS overdue one-shots wait for a free slot
+PASS a new time replaces a claimed one-shot
