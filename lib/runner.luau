@@ -499,6 +499,9 @@ local function apply_facts(run: Run, facts: session_tail.Facts?)
 	if facts.quiet == true then
 		run.quiet = true
 	end
+	if run.ended == nil then
+		run.ended = facts.answered_at -- what followed was the user's own chat
+	end
 end
 
 -- Summary from a window sample when no session file could be read.
@@ -1743,7 +1746,9 @@ local function poll_unobserved(now: number)
 					if S.runs[tostring(run.run_id)] == nil then
 						return
 					end
-					if facts ~= nil and facts.completed_turn then
+					if facts ~= nil and facts.replied then
+						finish_with(run, facts, true)
+					elseif facts ~= nil and facts.completed_turn then
 						if rt.tail_sig ~= facts.mark then
 							rt.tail_sig, rt.tail_since = facts.mark, wall()
 						elseif wall() - (rt.tail_since or wall()) >= (if facts.unsettled then const.TAIL_UNSETTLED_S else const.TAIL_QUIET_S) then

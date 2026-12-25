@@ -202,6 +202,7 @@ local gone = jobs.create({ name = "gone", prompt = "x", when = "manual", cwd = "
 a, b = finished_run(gone), finished_run(gone)
 fake.advance(4 * MIN)
 add_entry(a) -- omp's own, minutes after its last answer
+add_entry(a, { role = "user", attribution = "agent", content = {} })
 user_says(b)
 fake.advance(6 * MIN)
 assert(jobs.delete(gone.id, os.time()))

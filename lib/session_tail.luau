@@ -19,6 +19,8 @@ export type Facts = {
 	requests: number,
 	tool: { id: string?, name: string, detail: string? }?, -- last toolCall with no later toolResult
 	quiet: boolean?,
+	replied: boolean?, -- the user wrote after a completed answer; the facts stop at that answer
+	answered_at: number?, -- with `replied`: when that answer was complete (unix seconds)
 }
 
 local session_tail = {}
@@ -179,6 +181,11 @@ local function text_of(content: any): (string, boolean)
 	return table.concat(parts, "\n"), tool
 end
 
+-- True for what the user typed; omp marks the user messages it writes itself with another `attribution`.
+local function from_user(msg: any): boolean
+	return (msg.role == "user" and (msg.attribution == nil or msg.attribution == "user")) or msg.role == "bashExecution" or msg.role == "pythonExecution"
+end
+
 -- Parses the tail text (pure; exposed for tests).
 function session_tail.parse(text: string, truncated: boolean, file: string): Facts
 	local facts: Facts = { session_file = file, cost_approx = truncated, completed_turn = false, unsettled = false, mark = #text .. "|" .. text:sub(-200), tools = 0, requests = 0 }
@@ -189,6 +196,7 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 	local first = true
 	local last_text: string? = nil
 	local last_is_final = false
+	local last_at: number? = nil
 	local model_error: string? = nil
 	for line in text:gmatch("[^\n]+") do
 		if first then
@@ -213,6 +221,10 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 		elseif m.type == "message" and type(m.message) == "table" then
 			local msg = m.message
 			facts.unsettled = false
+			if last_is_final and from_user(msg) then
+				facts.replied, facts.answered_at = true, last_at
+				break
+			end
 			if msg.role == "assistant" then
 				facts.requests += 1
 				if type(msg.content) == "table" then
@@ -241,6 +253,8 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 					last_text = t
 				end
 				last_is_final = (not tool) and t ~= ""
+				local at = tonumber(msg.completedAt) or tonumber(msg.timestamp)
+				last_at = if at ~= nil then at // 1000 else nil
 				model_error = nil
 				if msg.stopReason == "error" or (msg.stopReason == "aborted" and t == "") then
 					local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
@@ -330,7 +344,7 @@ function session_tail.after(file: string, since: number, cb: ({ asked: boolean, 
 				local at = tonumber(msg.timestamp)
 				if at ~= nil and at / 1000 <= since then
 					reaches = true
-				elseif msg.role == "user" or msg.role == "bashExecution" or msg.role == "pythonExecution" then
+				elseif from_user(msg) then
 					asked = true
 				elseif msg.role == "assistant" then
 					calls = {}

@@ -334,5 +334,50 @@ do
 end
 print("PASS unobserved runs wait out retries and follow-up turns")
 
+-- 14. nobody watching: a message from the user after the answer ends the run with that answer.
+do
+	local entries, file
+	local function add(role, text, extra)
+		local m = { role = role, content = { { type = "text", text = text } }, timestamp = fake.wall() * 1000 }
+		for k, v in pairs(extra or {}) do
+			m[k] = v
+		end
+		table.insert(entries, { type = "message", message = m })
+		fake.write(file, jsonl(entries))
+		return fake.wall()
+	end
+	local function unwatched(name)
+		entries = { { type = "session", id = "sess0001", cwd = "/home/u/proj" } }
+		session_text = jsonl(entries)
+		local r = start_run(jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time()))
+		file = "/d/" .. r.run_dir .. "/session/2026-10-12T10-00-05-000Z_sess0001.jsonl"
+		add("user", "do it", { attribution = "user" }) -- the launch prompt
+		return r
+	end
+	local r = unwatched("user-replies")
+	fake.advance(30000)
+	local answered = add("assistant", "RESULT: FAILED - x", { usage = { cost = { total = 0.5 } } })
+	fake.advance(30000)
+	assert(r.state == "running", "the launch prompt is not a reply")
+	add("user", "try again", { attribution = "user" })
+	add("assistant", "RESULT: ok", { usage = { cost = { total = 2 } } })
+	fake.advance(20000)
+	local rec = finished(r)
+	assert(rec.state == "failed" and rec.summary == "x" and rec.cost == 0.5, "the run's own answer counts: " .. rec.state .. "/" .. tostring(rec.summary))
+	assert(rec.ended == answered, "ended with its answer")
+
+	r = unwatched("steered")
+	fake.advance(30000)
+	add("assistant", "RESULT: first")
+	table.insert(entries, { type = "custom_message", customType = "advisor", content = "check" })
+	add("user", "go on", { attribution = "agent" }) -- omp's own
+	fake.advance(20000)
+	assert(r.state == "running", "omp's own message is not a reply: " .. r.state)
+	add("assistant", "RESULT: second")
+	fake.advance(100000)
+	assert(finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
+end
+print("PASS a reply from the user ends an unobserved run")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
