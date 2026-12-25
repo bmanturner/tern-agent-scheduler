@@ -68,5 +68,152 @@ fake.override.close = nil
 fake.remove_block(tonumber(run.block))
 print("PASS a failed close is not recorded as done")
 
+
+-- ---------- the finished-pane cap ----------
+
+local MIN = 60000
+local function session_dir(r)
+	return "/d/" .. r.run_dir .. "/session"
+end
+-- Every launch leaves a session file, as omp does; `omp_session_file` is what `tern inspect` reports for the pane.
+fake.hooks.new = function(info)
+	local file = info.session_dir .. "/s_1.jsonl"
+	fake.write(file, tern.json.encode({ type = "session", id = "s1" }) .. "\n")
+	fake.blocks[info.block].omp_session_file = file
+end
+local function finish(r)
+	fake.exit_block(tonumber(r.block), 0)
+	fake.emit("pane_exited", { pane = tonumber(r.block), status = 0 })
+	assert(fake.run_until(function()
+		return __mods.const.TERMINAL[r.state] == true
+	end, 60000, 500), "run finished")
+	fake.blocks[tonumber(r.block)].exited = nil
+end
+local function finished_run(j, opts)
+	local r = start_run(j, opts)
+	finish(r)
+	return r
+end
+local function set_cap(n)
+	assert(jobs.set_settings({ max_finished_panes = n }))
+	runner.changed()
+end
+local function touch(r)
+	fake.write(session_dir(r) .. "/s_1.jsonl", "{}\n")
+end
+local function focus_tab(r, shown)
+	for _, s in ipairs(fake.sessions) do
+		for _, t in ipairs(s.tabs) do
+			if t.blocks[1] == tonumber(r.block) then
+				t.shown, s.shown = shown, shown
+			end
+		end
+	end
+end
+-- After a daemon restart Tern reopens a pane's chat under the same block id, without the launch command.
+local function restore(r, foreground)
+	local b = fake.blocks[tonumber(r.block)]
+	b.args = {}
+	b.foreground = foreground or { name = "omp", argv = { "omp", "--restore", session_dir(r) .. "/s_1.jsonl" } }
+end
+jobs.set_settings({ max_finished_panes = 20 })
+
+-- 4. Each run is alone in its tab, so its pane always has the tab's focus: only a pane on screen is spared.
+local a, b, c = finished_run(job), finished_run(job), finished_run(job)
+focus_tab(a, true)
+fake.advance(31 * MIN)
+set_cap(1)
+fake.advance(20000)
+assert(open(a), "the pane on screen stays")
+assert(not open(b), "a focused pane in a hidden tab is closed")
+assert(record(b).pane_closed_at ~= nil and record(b).state == record(a).state, "closing keeps the record")
+assert(not open(c), "and the next one, as the pane on screen still counts")
+focus_tab(a, false)
+local inspects = #fake.calls_of("inspect")
+fake.advance(4 * MIN)
+assert(#fake.calls_of("inspect") == inspects, "nothing to do: no polling")
+print("PASS the cap closes panes that are not on screen")
+
+-- 5. A finished pane whose conversation went on is left alone until it has been quiet for a while.
+set_cap(20)
+b = finished_run(job)
+fake.advance(31 * MIN)
+touch(a)
+set_cap(1)
+fake.advance(20000)
+assert(open(a) and not open(b), "the pane in use stays, the idle one goes")
+b = finished_run(job)
+fake.blocks[tonumber(b.block)].working = true
+inspects = #fake.calls_of("inspect")
+fake.advance(20 * MIN)
+assert(open(a) and open(b), "both in use")
+assert(#fake.calls_of("inspect") - inspects <= 6, "over the cap with every pane in use is polled slowly: " .. #fake.calls_of("inspect") - inspects)
+fake.advance(20 * MIN)
+assert(not open(a) and open(b), "closed once its session is quiet; a working omp stays")
+fake.blocks[tonumber(b.block)].working = false
+print("PASS the cap spares panes in use")
+
+-- 6. omp in the run's pane moved on to another conversation: no longer the run's pane.
+set_cap(20)
+fake.blocks[tonumber(b.block)].omp_session_file = "/home/u/.omp/agent/sessions/x/s_2.jsonl"
+c = finished_run(job)
+local d = finished_run(job)
+fake.advance(31 * MIN)
+set_cap(1)
+fake.advance(20000)
+assert(open(b) and not open(c) and open(d), "the user's conversation is neither closed nor counted")
+fake.remove_block(tonumber(b.block))
+print("PASS a pane showing another conversation is left alone")
+
+-- 7. Panes Tern restored after a daemon restart still count, once they are known to run the run's omp.
+set_cap(20)
+a, b, c = d, finished_run(job), finished_run(job)
+restore(a)
+restore(b, { name = "bash", argv = { "/bin/bash" } })
+local tab = start_run(job) -- stands for a tab the user resumed run `c` in: same session, another block
+finish(tab)
+fake.blocks[tonumber(tab.block)].args = {}
+fake.blocks[tonumber(tab.block)].omp_session_file = session_dir(c) .. "/s_1.jsonl"
+fake.advance(31 * MIN)
+set_cap(1)
+fake.advance(20000)
+assert(not open(a), "restored pane closed")
+assert(open(b), "a shell left behind by omp is not the run's pane")
+assert(open(c) and open(tab), "the newest run's pane is kept, a resumed tab is the user's")
+fake.remove_block(tonumber(b.block))
+fake.remove_block(tonumber(tab.block))
+print("PASS restored panes count toward the cap")
+
+-- 8. Deleting a job closes its idle finished panes; one in use stays and no longer counts.
+set_cap(20)
+local gone = jobs.create({ name = "gone", prompt = "x", when = "manual", cwd = "/home/u/proj", overlap = "parallel" }, "do it", "user", os.time())
+a, b = finished_run(gone), finished_run(gone)
+fake.advance(5 * MIN)
+touch(b)
+assert(jobs.delete(gone.id, os.time()))
+runner.changed()
+fake.advance(5000)
+assert(not open(a), "idle pane of the deleted job closed under the cap")
+assert(open(b), "the pane in use stays")
+set_cap(2)
+fake.advance(31 * MIN)
+d = finished_run(job)
+fake.advance(31 * MIN)
+assert(open(b) and open(c) and open(d), "a pane without a record takes no slot from others")
+print("PASS deleting a job closes its idle finished panes")
+
+-- 9. `after = close` works for a run alone in its tab, unless the user answered it meanwhile.
+local closing = jobs.create({ name = "closing", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+jobs.get(closing.id).after = "close"
+a = finished_run(closing)
+fake.advance(6000)
+assert(not open(a), "closed when done")
+b = finished_run(closing)
+fake.advance(2000)
+touch(b)
+fake.advance(6000)
+assert(open(b), "answered: kept")
+print("PASS after = close")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

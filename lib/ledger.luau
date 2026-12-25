@@ -580,6 +580,11 @@ function ledger.hide_job(job_id: string)
 	removed_jobs[job_id] = true
 end
 
+-- True for a job deleted since this load (an undo clears it).
+function ledger.removed(job_id: string): boolean
+	return removed_jobs[job_id] == true
+end
+
 -- Undo of a delete: lift the tombstone and write whatever async callbacks changed meanwhile.
 function ledger.restore_job(job_id: string)
 	if removed_jobs[job_id] ~= true then

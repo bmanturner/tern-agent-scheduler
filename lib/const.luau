@@ -50,6 +50,8 @@ local const = {
 	MAX_FINISHED_PANES = 5,
 	MAX_FINISHED_PANES_MIN = 1,
 	MAX_FINISHED_PANES_MAX = 20,
+	PANE_QUIET_S = 1800, -- the cap leaves a finished pane alone while its session file changed this recently
+	CAP_RECHECK_MS = 300000, -- how often the cap looks again while the panes over it are all in use
 	-- storage / intents
 	INTENT_RETRY_S = 60,
 	INTENT_MAX_BYTES = 16384,

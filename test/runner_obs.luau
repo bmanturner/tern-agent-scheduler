@@ -208,7 +208,8 @@ local rec8b = finished(run8b)
 assert(rec8b.state == "cancelled" and rec8b.reason_code == "closed_by_user", "session_ended: " .. tostring(rec8b.state) .. "/" .. tostring(rec8b.reason_code))
 print("PASS session_ended re-reads Tern's state at once")
 
--- 9. finished-pane cap: keep at most settings.max_finished_panes finished run panes, oldest unfocused first
+-- 9. finished-pane cap: keep at most settings.max_finished_panes finished run panes, oldest first,
+-- once their sessions have been quiet for PANE_QUIET_S
 local function our_blocks()
 	local n = 0
 	for _, blk in pairs(fake.blocks) do
@@ -219,6 +220,7 @@ local function our_blocks()
 	return n
 end
 assert(our_blocks() == 4, "four finished panes kept before the cap bites, got " .. our_blocks())
+fake.advance(1800000)
 jobs.set_settings({ max_finished_panes = 2 })
 runner.changed()
 fake.advance(40000)

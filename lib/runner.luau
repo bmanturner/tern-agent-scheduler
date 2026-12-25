@@ -93,7 +93,8 @@ local S = {
 	ls_waiters = {} :: { (any?) -> () },
 	tstate = nil :: tern_state.State?,
 	cap_check_due = false,
-	cap_over = false,
+	cap_busy = false, -- a cap pass is checking and closing panes
+	cap_recheck = nil :: number?, -- tern.now() of the next pass while panes over the cap are in use
 	pub_dirty = true,
 	sub_dirty = false,
 	failed_unseen = nil :: number?, -- the published failed count managers last heard about
@@ -300,7 +301,74 @@ local function record_outcome(run: Run)
 	jobs.save_state()
 end
 
-local close_block: (Run) -> ()
+local close_block: (Run, string?, ((boolean) -> ())?) -> ()
+
+type RunPane = { block: tern_state.Block, run: Run, restored: boolean }
+
+-- The finished run a pane belongs to, or nil: unknown run, still in flight, or its omp moved on to a conversation
+-- outside the run. `restored` panes lost the launch marker (Tern reopened their chat); they are recognized by the
+-- recorded block id plus the session omp reports.
+local function finished_pane(st: tern_state.State, blk: tern_state.Block): RunPane?
+	local pane = st.panes[blk.id]
+	local file = if pane ~= nil then pane.session_file else nil
+	local of_session = if file ~= nil then tern_state.session_run(file) else nil
+	local marker = tern_state.marker(blk)
+	if file ~= nil and marker ~= nil and marker ~= of_session then
+		return nil
+	end
+	local key = marker or of_session
+	local job_id, run_id = (key or ""):match("^(j_%w+)/(r_[%w_]+)$")
+	if run_id == nil or S.runs[run_id] ~= nil then
+		return nil
+	end
+	local run = ledger.get(run_id)
+	if run == nil or run.job_id ~= job_id or const.TERMINAL[tostring(run.state)] ~= true then
+		return nil
+	end
+	if marker == nil and tostring(run.block) ~= blk.id then
+		return nil -- a tab the user resumed the run in
+	end
+	return { block = blk, run = run, restored = marker == nil }
+end
+
+local function in_view(blk: tern_state.Block): boolean
+	return blk.focused == true and blk.tab_shown and blk.session_shown
+end
+
+-- cb("unused") when closing a finished run's pane loses nothing: it isn't in view, its omp is idle and its session
+-- hasn't changed since `since`. "other" when a restored pane no longer runs the run's omp; "used" otherwise,
+-- including when that can't be told.
+local function check_pane(st: tern_state.State, p: RunPane, since: number, cb: (string) -> ())
+	local pane, b = st.panes[p.block.id], tern_bin()
+	if b == nil or pane == nil or pane.working or in_view(p.block) then
+		return cb("used")
+	end
+	local function check_session()
+		local file = pane.session_file or session_tail.file(store.path(tostring(p.run.run_dir)))
+		if file == nil then
+			-- never had a conversation, unless the record says otherwise
+			return cb(if p.run.session_file == nil then "unused" else "used")
+		end
+		session_tail.mtime(file, function(at)
+			cb(if at ~= nil and at <= since then "unused" else "used")
+		end)
+	end
+	if not p.restored then
+		return check_session()
+	end
+	tern_state.runs_session(b, p.block, tostring(p.run.job_id) .. "/" .. tostring(p.run.run_id), function(ours)
+		if ours then
+			check_session()
+		else
+			cb("other")
+		end
+	end)
+end
+
+-- For a pane that is closed because its run ended: only a change after that end is the user's.
+local function since_end(run: Run): number
+	return math.max(tonumber(run.ended) or 0, wall() - const.PANE_QUIET_S)
+end
 
 local function maybe_close_after(run: Run)
 	local job = jobs.get(tostring(run.job_id))
@@ -329,9 +397,15 @@ local function maybe_close_after(run: Run)
 					return
 				end
 				local blk = st.blocks[tostring(run.block)]
-				if blk ~= nil and blk.focused ~= true and st.by_run[tostring(run.job_id) .. "/" .. tostring(run.run_id)] == blk then
-					close_block(run)
+				local p = if blk ~= nil then finished_pane(st, blk) else nil
+				if p == nil or p.run.run_id ~= run.run_id then
+					return
 				end
+				check_pane(st, p, since_end(run), function(verdict)
+					if verdict == "unused" then
+						close_block(run)
+					end
+				end)
 			end)
 		end)
 	end)
@@ -618,55 +692,87 @@ local function close_pane(block: string, window: string?, cb: ((boolean) -> ())?
 	attempt(window)
 end
 
-function close_block(run: Run)
-	local block = run.block
+-- Closes a run's pane: `at` when given (as listed by the latest tern state), else the recorded block.
+function close_block(run: Run, at: string?, cb: ((boolean) -> ())?)
+	local block = at or run.block
 	if block == nil then
+		if cb then
+			cb(false)
+		end
 		return
 	end
 	run.close_requested = true
 	pcall(ledger.save, run)
-	close_pane(tostring(block), run_window(run), function(closed)
+	close_pane(tostring(block), block_window(block, nil) or run_window(run), function(closed)
 		if closed then
 			run.pane_closed_at = wall()
 			pcall(ledger.save, run)
 		end
+		if cb then
+			cb(closed)
+		end
 	end)
 end
 
--- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unfocused first.
+-- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unused first. The panes of a
+-- deleted job go regardless of the limit, while its session files still tell whether they are in use.
 local function enforce_cap(st: tern_state.State)
-	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
-	local finished: { { block: any, run: Run? } } = {}
-	for key, blk in pairs(st.by_run) do
-		local run_id = key:match("/(r_[%w_]+)$")
-		if run_id ~= nil and S.runs[run_id] == nil then
-			table.insert(finished, { block = blk, run = ledger.get(run_id) })
-		end
+	if S.cap_busy then
+		return -- cap_check_due stays set: the next pump looks again
 	end
-	local over = #finished - limit
-	if over <= 0 then
-		S.cap_over = false
+	local due = S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck)
+	S.cap_check_due = false
+	if S.cap_recheck ~= nil and not due then
 		return
 	end
-	local cands: { { block: any, run: Run, key: number } } = {}
-	for _, f in ipairs(finished) do
-		local run = f.run
-		if f.block.focused ~= true and run ~= nil and const.TERMINAL[tostring(run.state)] == true and run.pane_closed_at == nil then
-			table.insert(cands, { block = f.block, run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
+	S.cap_recheck = nil
+	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
+	local list: { RunPane } = {}
+	local deleted: { [RunPane]: boolean } = {}
+	for _, blk in pairs(st.blocks) do
+		local p = finished_pane(st, blk)
+		if p ~= nil then
+			table.insert(list, p)
+			deleted[p] = ledger.removed(tostring(p.run.job_id)) or nil
 		end
 	end
-	table.sort(cands, function(a, b)
-		return a.key < b.key
+	local over = #list - limit
+	if over <= 0 and next(deleted) == nil then
+		return
+	end
+	local function age(p: RunPane): number
+		return if deleted[p] then 0 else tonumber(p.run.ended) or tonumber(p.run.created) or 0
+	end
+	table.sort(list, function(a, b)
+		return age(a) < age(b)
 	end)
-	local n = 0
-	for _, c in ipairs(cands) do
-		if n >= over then
-			break
+	S.cap_busy = true
+	local i = 0
+	local function step()
+		i += 1
+		local p = list[i]
+		if p == nil or (over <= 0 and not deleted[p]) then
+			S.cap_busy = false
+			if over > 0 then
+				S.cap_recheck = T().now() + const.CAP_RECHECK_MS
+			end
+			return
 		end
-		n += 1
-		close_block(c.run)
+		check_pane(st, p, if deleted[p] then since_end(p.run) else wall() - const.PANE_QUIET_S, function(verdict)
+			if verdict == "unused" then
+				return close_block(p.run, p.block.id, function(closed)
+					if closed then
+						over -= 1
+					end
+					step()
+				end)
+			elseif verdict == "other" then
+				over -= 1
+			end
+			step()
+		end)
 	end
-	S.cap_over = n < over
+	step()
 end
 
 -- ---------- tern state: liveness and reconcile (EN §5.4, LA §8.2) ----------
@@ -760,9 +866,9 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 				enforce_cap(st)
 			end)
 			if not ok then
+				S.cap_check_due = false
 				log_error("runner: liveness", tostring(err))
 			end
-			S.cap_check_due = false
 		end
 		if cb then
 			cb(st)
@@ -1799,7 +1905,7 @@ local function slow_tick(now: number, gap: boolean)
 	if S.ready then
 		due_scan(now)
 	end
-	if next(S.runs) ~= nil or S.cap_check_due or S.cap_over then
+	if next(S.runs) ~= nil or S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck) then
 		refresh_state(nil)
 	end
 	if now - S.last_house >= HOUSEKEEPING_S then

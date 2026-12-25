@@ -280,6 +280,27 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 	return facts
 end
 
+-- The run's newest session file, or nil. `run_dir` is the absolute run directory.
+function session_tail.file(run_dir: string): string?
+	local name = newest_session_file(run_dir .. "/session")
+	return if name ~= nil then run_dir .. "/session/" .. name else nil
+end
+
+-- GNU stat, else BSD/macOS stat (tern.fs has no mtime).
+local MTIME_SH = 'stat -c %Y -- "$1" 2>/dev/null || stat -f %m -- "$1"'
+
+-- cb(unix seconds a file last changed), or cb(nil) when it can't be read.
+function session_tail.mtime(file: string, cb: (number?) -> ())
+	local ok = pcall(function()
+		(tern :: any).process.run({ "/bin/sh", "-c", MTIME_SH, "sh", file }, { timeout_ms = 3000 }, function(r: any)
+			cb(if r.status == 0 then tonumber((tostring(r.stdout):gsub("%s+$", ""))) else nil)
+		end)
+	end)
+	if not ok then
+		cb(nil)
+	end
+end
+
 -- cb(Facts) or cb(nil, why). `run_dir` is the absolute run directory.
 function session_tail.read(run_dir: string, cb: (Facts?, string?) -> ())
 	local sdir = run_dir .. "/session"
