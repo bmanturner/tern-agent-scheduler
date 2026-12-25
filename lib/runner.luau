@@ -300,7 +300,7 @@ local function record_outcome(run: Run)
 	jobs.save_state()
 end
 
-local close_block: (Run, (() -> ())?) -> ()
+local close_block: (Run) -> ()
 
 local function maybe_close_after(run: Run)
 	local job = jobs.get(tostring(run.job_id))
@@ -585,21 +585,50 @@ end
 
 -- ---------- closing panes ----------
 
-function close_block(run: Run, cb: (() -> ())?)
-	local b, block = tern_bin(), run.block
-	if b == nil or block == nil then
-		if cb then
-			cb()
+-- `tern close` for one pane; cb(closed). Falls back to the first window when `window` is gone, and tries once more
+-- after a timeout (the pane may have closed all the same).
+local function close_pane(block: string, window: string?, cb: ((boolean) -> ())?)
+	local b = tern_bin()
+	local timed_out = false
+	local function attempt(win: string?)
+		if b == nil then
+			if cb then
+				cb(false)
+			end
+			return
 		end
+		proc(tern_state.with_window({ b, "close", block }, win), { timeout_ms = 8000 }, function(r)
+			local closed = r.status == 0
+			if not closed and win ~= nil and tern_state.window_gone(r) then
+				return attempt(nil)
+			elseif not closed and r.timed_out and not timed_out then
+				timed_out = true
+				return attempt(win)
+			elseif not closed then
+				closed = timed_out and tostring(r.stderr):find("no block is called", 1, true) ~= nil
+			end
+			if not closed then
+				log_warn("runner: couldn't close pane", block, clip(tostring(r.stderr), 200))
+			end
+			if cb then
+				cb(closed)
+			end
+		end)
+	end
+	attempt(window)
+end
+
+function close_block(run: Run)
+	local block = run.block
+	if block == nil then
 		return
 	end
 	run.close_requested = true
 	pcall(ledger.save, run)
-	proc(tern_state.with_window({ b, "close", tostring(block) }, run_window(run)), { timeout_ms = 8000 }, function()
-		run.pane_closed_at = wall()
-		pcall(ledger.save, run)
-		if cb then
-			cb()
+	close_pane(tostring(block), run_window(run), function(closed)
+		if closed then
+			run.pane_closed_at = wall()
+			pcall(ledger.save, run)
 		end
 	end)
 end
@@ -880,10 +909,7 @@ function start_launch(run: Run, rt: RT)
 		if S.runs[tostring(run.run_id)] == nil then
 			-- cancelled or dropped while waiting: do not leave a stray pane behind
 			if res ~= nil then
-				local tb = tern_bin()
-				if tb ~= nil then
-					proc(tern_state.with_window({ tb, "close", res.block }, res.window), { timeout_ms = 8000 }, function() end)
-				end
+				close_pane(res.block, res.window)
 			end
 			return
 		end
@@ -891,10 +917,7 @@ function start_launch(run: Run, rt: RT)
 			if run.state ~= "launching" then
 				-- never close the run's own pane (a duplicate attempt may have adopted the same block)
 				if res.block ~= tostring(run.block) then
-					local tb = tern_bin()
-					if tb ~= nil then
-						proc(tern_state.with_window({ tb, "close", res.block }, res.window), { timeout_ms = 8000 }, function() end)
-					end
+					close_pane(res.block, res.window)
 				end
 				return
 			end
@@ -1536,10 +1559,7 @@ local function drop_deleted()
 			S.rt[id] = nil
 			if run.block ~= nil then
 				S.by_block[tostring(run.block)] = nil
-				local b = tern_bin()
-				if b ~= nil then
-					proc(tern_state.with_window({ b, "close", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
-				end
+				close_pane(tostring(run.block), run_window(run))
 			end
 			remove_inflight(id)
 			mark(nil)
