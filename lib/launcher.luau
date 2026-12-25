@@ -579,7 +579,7 @@ local function pump()
 				end)
 			end
 			launch(verb)
-		end)
+		end, req.window)
 	end
 	-- images are staged once, before the files: launch retries reuse them
 	launcher.stage_images(req, function()

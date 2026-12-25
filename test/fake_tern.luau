@@ -596,6 +596,7 @@ local function tern_new(argv, window)
 	end
 	return ok(string.format('{"session":%.0f,"tab":%.0f,"block":%.0f}\n', session.id, tab.id, b.id))
 end
+fake.tern_new = tern_new
 
 local function find_tab(id)
 	for _, s in ipairs(fake.sessions) do
