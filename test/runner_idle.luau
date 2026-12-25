@@ -44,5 +44,25 @@ runner.stop(run.run_id)
 fake.advance(5000)
 print("PASS no live tail without a manager")
 
+-- 3. Outside its hours or over its limit, a job starts no process.
+local window = assert(jobs.create({ name = "weekends", prompt = "x", when = "every 5m", cwd = "/home/u/proj", only_when = { window = { days = { 0, 6 }, from = 540, to = 1080 } } }, "x", "user", os.time()))
+runner.changed()
+local tests, configs = calls("test"), calls("config")
+fake.advance(3600000)
+local row = ledger.recent(window.id, 5)[1]
+assert(row.state == "skipped" and row.reason_code == "cond_window" and row.count >= 11, "skipped and folded: " .. tostring(row.reason_code) .. " x" .. tostring(row.count))
+assert(calls("test") == tests and calls("config") == configs, "no preflight: " .. calls("test") - tests .. " folder checks, " .. calls("config") - configs .. " role reads")
+fake.set_wall(fake.chicago(2026, 10, 17, 10, 0, 0)) -- Saturday
+fake.advance(360000)
+local started
+for _, r in ipairs(ledger.recent(window.id, 5)) do
+	started = started or (if r.state == "running" then r else nil)
+end
+assert(started ~= nil, "inside its hours it runs")
+jobs.pause(window.id, "user")
+runner.stop(started.run_id)
+fake.advance(5000)
+print("PASS hours and limits are checked before anything is started")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
