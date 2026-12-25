@@ -92,6 +92,7 @@ local S = {
 	loaded_mono = 0, -- tern.now() at load
 	health_seen = nil :: string?, -- the setup rows a manager last drew (rows_sig), until a tick sees them change
 	ls_busy = false,
+	ls_failed = false, -- the last read failed: the next one waits for the slow tick
 	ls_waiters = {} :: { (any?) -> () },
 	tstate = nil :: tern_state.State?,
 	cap_check_due = false,
@@ -720,7 +721,7 @@ end
 -- deleted job go regardless of the limit, while its session files still tell whether they are in use.
 local function enforce_cap(st: tern_state.State)
 	if S.cap_busy then
-		return -- cap_check_due stays set: the next pump looks again
+		return -- cap_check_due stays set: a pump looks again once this pass is over
 	end
 	local due = S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck)
 	S.cap_check_due = false
@@ -861,6 +862,7 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 	local asked = wall()
 	tern_state.snapshot_all(b, function(st)
 		S.ls_busy = false
+		S.ls_failed = st == nil
 		if st ~= nil then
 			S.tstate = st
 			local ok, err = pcall(function()
@@ -1985,7 +1987,7 @@ function pump()
 			slow_tick(now, gap)
 		elseif exited_any or S.refresh_due then
 			refresh_state(nil)
-		elseif S.cap_check_due then
+		elseif S.cap_check_due and not S.ls_failed and not S.cap_busy then
 			refresh_state(nil)
 		end
 		drop_deleted()
