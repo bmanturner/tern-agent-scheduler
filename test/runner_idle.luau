@@ -64,5 +64,39 @@ runner.stop(started.run_id)
 fake.advance(5000)
 print("PASS hours and limits are checked before anything is started")
 
+-- 4. Nothing changed: only the heartbeat is written, and windows don't re-read the snapshot.
+fake.advance(60000)
+local writes = 0
+local write = tern.fs.write
+tern.fs.write = function(path, text)
+	if path == "/d/snapshot.json" then
+		writes += 1
+	end
+	return write(path, text)
+end
+local hot = tern.kv.get("hot")
+fake.advance(300000)
+local later = tern.kv.get("hot")
+assert(writes == 0 and later.rev == hot.rev, "snapshot.json left alone, written " .. writes .. " times")
+assert(later.hb >= hot.hb + 285, "the heartbeat goes on")
+jobs.pause(job.id, "user")
+runner.changed()
+assert(writes == 1 and tern.kv.get("hot").rev == hot.rev + 1, "a change is published at once")
+assert(tern.json.decode(fake.read("/d/snapshot.json")).rev == hot.rev + 1, "with the same rev in the file")
+-- a write that failed is tried again on the next publish
+tern.fs.write = function(path, text)
+	if path == "/d/snapshot.json" then
+		error("disk full")
+	end
+	return write(path, text)
+end
+jobs.resume(job.id, os.time())
+runner.changed()
+tern.fs.write = write
+local rev = tern.kv.get("hot").rev
+fake.advance(20000)
+assert(tern.kv.get("hot").rev > rev and tern.json.decode(fake.read("/d/snapshot.json")).rev == tern.kv.get("hot").rev, "written once it can be")
+print("PASS an unchanged snapshot is not rewritten")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

@@ -1,4 +1,5 @@
 PASS a failing tern inspect is retried on the tick
 PASS no live tail without a manager
 PASS hours and limits are checked before anything is started
+PASS an unchanged snapshot is not rewritten
 PASS no errors

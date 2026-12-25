@@ -370,7 +370,7 @@ One key, rewritten by the host at most every `TICK_S` (15 s) and on state change
          "failed_unseen":0, "setup_ok":true, "scheduler":"ok", "health":"ok",
          "next":{"id":"j_k3m9x2ab","name":"daily-review","at":1760277600} }
 ```
-`health` ∈ `ok | data_unwritable | readonly | damaged` (§2.2). `rev` increments whenever the host republishes `snapshot.json`; windows compare it (one kv read) before reading the file. The window status segment reads this key (4 ms formatter budget, `RT` "Budgets"), refreshing at most every `STATUS_REFRESH_S` unless run state changes: no file reads in formatters. A lost write is self-healing: the host republishes within one tick. kv is **never** used for claims or the job list: simultaneous sets race and the last rename wins (`API`), and `set` raises when `kv.json` is unreadable (always `pcall`).
+`health` ∈ `ok | data_unwritable | readonly | damaged` (§2.2). `rev` increments whenever the host republishes `snapshot.json`, which it does only when something other than the heartbeat changed (its `at` and `hb` are the time of that write); windows compare it (one kv read) before reading the file. The window status segment reads this key (4 ms formatter budget, `RT` "Budgets"), refreshing at most every `STATUS_REFRESH_S` unless run state changes: no file reads in formatters. A lost write is self-healing: the host republishes within one tick. kv is **never** used for claims or the job list: simultaneous sets race and the last rename wins (`API`), and `set` raises when `kv.json` is unreadable (always `pcall`).
 
 ### 2.5 Retention and cleanup
 
