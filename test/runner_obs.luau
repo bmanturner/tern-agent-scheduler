@@ -121,7 +121,7 @@ print("PASS no working sample in 180 s => failed/no_response")
 -- 4. no window: the session tail shows a completed turn that stopped growing => finished (unobserved)
 session_text = session("Checked everything.\nRESULT: ok", 0.02)
 local run4 = start_run(job)
-fake.advance(90000)
+fake.advance(120000)
 local rec4 = finished(run4)
 assert(rec4.state == "finished" and rec4.reason_code == "ok_unobserved", "unobserved finish: " .. tostring(rec4.state) .. "/" .. tostring(rec4.reason_code))
 assert(rec4.summary == "ok" and rec4.observed == false, "summary from the tail")
@@ -295,7 +295,7 @@ do
 	fake.advance(150000)
 	assert(r.state == "running", "a second, identical error starts the wait over: " .. r.state)
 	add(answer("RESULT: recovered"))
-	fake.advance(60000)
+	fake.advance(100000)
 	assert(finished(r).state == "finished" and finished(r).summary == "recovered", "the retry's answer is the outcome")
 
 	r = unwatched("gives-up")
@@ -318,8 +318,19 @@ do
 		add({ type = "model_usage" })
 	end
 	assert(r.state == "running", "the file still grows: " .. r.state)
-	fake.advance(60000)
+	fake.advance(100000)
 	assert(finished(r).state == "finished", "quiet: finished")
+
+	-- omp can review its own answer and go on well after it
+	r = unwatched("late-turn")
+	fake.advance(30000)
+	add(answer("RESULT: first"))
+	fake.advance(40000)
+	add({ type = "custom_message", customType = "advisor", content = "check the tests" })
+	fake.advance(20000)
+	add(answer("RESULT: second"))
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
 end
 print("PASS unobserved runs wait out retries and follow-up turns")
 
