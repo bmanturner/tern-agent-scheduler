@@ -1973,7 +1973,7 @@ local function slow_tick(now: number, gap: boolean)
 	if S.ready then
 		due_scan(now)
 	end
-	if next(S.runs) ~= nil or S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck) then
+	if active_count() > 0 or S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck) then
 		refresh_state(nil)
 	end
 	if now - S.last_house >= HOUSEKEEPING_S then

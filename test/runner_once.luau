@@ -198,3 +198,16 @@ assert(#fake.calls_of("new") == news + 1 and runs(held)[1].state == "running", "
 runner.stop(runs(held)[1].run_id)
 fake.advance(5000)
 print("PASS a new time replaces a claimed one-shot")
+
+-- A run that only waits has no pane to watch.
+held = claim_and_pause("h-quiet", "always")
+runner.stop(ledger.recent(busy.id, 1)[1].run_id)
+fake.advance(20000)
+local inspects = #fake.calls_of("inspect")
+fake.advance(3600000)
+assert(#fake.calls_of("inspect") == inspects, "Tern asked " .. #fake.calls_of("inspect") - inspects .. " times while paused")
+resume(false)
+assert(runs(held)[1].state == "running", "launched after resume: " .. runs(held)[1].state)
+runner.stop(runs(held)[1].run_id)
+fake.advance(5000)
+print("PASS a waiting run doesn't poll Tern")
