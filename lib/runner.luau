@@ -1365,6 +1365,7 @@ local function due_scan(now: number)
 		st.cursor = latest
 		st.next_run = res.next_run
 		touched = true
+		local claimed = true
 		if paused_all then
 			record_only(job, ids.run_id(job.id, first_slot), "schedule", latest, now, "skipped", "paused_all", {
 				count = total,
@@ -1387,11 +1388,12 @@ local function due_scan(now: number)
 					local run = claim(job, run_id, res.fire.catchup and "catchup" or "schedule", res.fire.slot, now, nil)
 					if run == nil then
 						st.cursor, st.next_run = old_cursor, old_next
+						claimed = false -- the slot stays due
 					end
 				end
 			end
 		end
-		if res.done then
+		if res.done and claimed then
 			finish_once(job)
 		end
 	end

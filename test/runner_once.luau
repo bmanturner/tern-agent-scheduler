@@ -51,3 +51,39 @@ fake.advance(5000)
 local rec = ledger.get(waiting.run_id)
 assert(rec.state == "cancelled" and rec.reason_code == "user_stop", "user pause cancels the waiting run: " .. tostring(rec.state))
 print("PASS user pause cancels a waiting recurring run")
+
+-- F7: a claim that can't be written leaves the one-shot due; it runs once writing works again.
+runner.stop(runner.inflight()[1].run_id)
+fake.advance(5000)
+assert(jobs.set_settings({ max_concurrent = 3 }))
+local function one_shot(name, when, extra)
+	local input = { name = name, prompt = "x", when = when, cwd = "/home/u/proj" }
+	for k, v in pairs(extra or {}) do
+		input[k] = v
+	end
+	local j = assert(jobs.create(input, "do it", "user", os.time()))
+	runner.changed()
+	return j
+end
+local function runs(j)
+	return ledger.recent(j.id, 10)
+end
+local kept = one_shot("claim-fails", "in 2m")
+local write = tern.fs.write
+local refuse = true
+tern.fs.write = function(path, text)
+	if refuse and path:find("ledger/" .. kept.id, 1, true) then
+		error("disk full")
+	end
+	return write(path, text)
+end
+fake.advance(240000)
+assert(#runs(kept) == 0 and jobs.state(kept.id).done ~= true and jobs.get(kept.id).enabled ~= false, "still due after a failed claim")
+refuse = false
+fake.advance(120000)
+assert(#runs(kept) == 1 and runs(kept)[1].state == "running", "runs once writing works again")
+assert(jobs.state(kept.id).done == true, "then it is done")
+tern.fs.write = write
+runner.stop(runs(kept)[1].run_id)
+fake.advance(5000)
+print("PASS a one-shot survives a claim that can't be written")
