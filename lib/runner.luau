@@ -1520,10 +1520,11 @@ local function apply_live_facts(rt: RT, facts: session_tail.Facts)
 	rt.live_updated = wall()
 end
 
--- One tail per run at a time; no session file yet => read_facts reports nil and nothing is spawned.
+-- One tail per run at a time, and only while a manager shows it; no session file yet => read_facts reports nil and
+-- nothing is spawned.
 local function refresh_live_one(run: Run, now: number)
 	local rt = rt_of(run)
-	if rt.tail_busy or rt.finishing then
+	if rt.tail_busy or rt.finishing or next(S.subs) == nil then
 		return
 	end
 	rt.live_at = now
