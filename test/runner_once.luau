@@ -152,3 +152,34 @@ local news = #fake.calls_of("new")
 resume(true)
 assert(runs(held)[1].state == "missed" and #fake.calls_of("new") == news, "skip: missed, not launched: " .. runs(held)[1].state)
 print("PASS a claimed one-shot is held by Pause all")
+
+-- More overdue one-shots than free slots: none is given up while it waits for one.
+runner.stop(runs(held)[1].run_id)
+runner.stop((runner.inflight()[1] or {}).run_id or "")
+fake.advance(5000)
+assert(#runner.inflight() == 0, "nothing left running")
+assert(jobs.set_settings({ max_concurrent = 2 }))
+local queue = {}
+for i = 1, 3 do
+	queue[i] = one_shot("q-" .. i, "in 10m", { catch_up = "always" })
+end
+local short = one_shot("q-short", "in 10m", { catch_up = "within", catch_up_window_s = 4200 })
+jobs.set_paused_all(true)
+runner.changed()
+fake.advance(3600000)
+jobs.set_paused_all(false)
+runner.changed()
+for _ = 1, 3 do
+	fake.advance(1200000)
+	for _, r in ipairs(runner.inflight()) do
+		if r.state == "running" then
+			runner.stop(r.run_id)
+		end
+	end
+end
+fake.advance(5000)
+for _, j in ipairs(queue) do
+	assert(runs(j)[1].started ~= nil, j.name .. " ran: " .. runs(j)[1].state .. "/" .. tostring(runs(j)[1].reason_code))
+end
+assert(runs(short)[1].started ~= nil or runs(short)[1].state == "missed", "its own limit still applies: " .. runs(short)[1].state)
+print("PASS overdue one-shots wait for a free slot")

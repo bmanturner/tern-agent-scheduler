@@ -1059,6 +1059,25 @@ local function blocked(run: Run, code: string)
 	transition(run, "blocked", code, {})
 end
 
+-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched.
+-- True when that happened.
+local function miss_if_late(run: Run, job: { [string]: any }, now: number): boolean
+	if run.trigger ~= "schedule" and run.trigger ~= "catchup" then
+		return false
+	end
+	local window = tonumber(job.catch_up_window_s) or tonumber(jobs.settings().catchup_window_s) or const.CATCHUP_DEFAULT_S
+	local slot = tonumber(run.slot) or now
+	-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
+	local mode = job.catch_up or "within"
+	if mode == "skip" then
+		window = const.ONTIME_S
+	end
+	if mode == "always" or now - slot <= window then
+		return false
+	end
+	return transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
+end
+
 local function run_admission(run: Run, rt: RT, now: number)
 	local settings = jobs.settings()
 	local job = jobs.get(tostring(run.job_id))
@@ -1082,7 +1101,9 @@ local function run_admission(run: Run, rt: RT, now: number)
 			ledger.transition(run, "scheduled", "waiting_cap", { cap_limit = limit }, now)
 			mark(run)
 		end
-		if now - (rt.cap_since or tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
+		if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then
+			miss_if_late(run, job, now) -- its only slot: it waits as long as its catch-up rule allows
+		elseif now - (rt.cap_since or tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
 			transition(run, "skipped", "cap", { cap_limit = limit })
 		end
 		return
@@ -1193,25 +1214,6 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any }, first: boo
 			jobs.save_state()
 		end
 	end)
-end
-
--- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched.
--- True when that happened.
-local function miss_if_late(run: Run, job: { [string]: any }, now: number): boolean
-	if run.trigger ~= "schedule" and run.trigger ~= "catchup" then
-		return false
-	end
-	local window = tonumber(job.catch_up_window_s) or tonumber(jobs.settings().catchup_window_s) or const.CATCHUP_DEFAULT_S
-	local slot = tonumber(run.slot) or now
-	-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
-	local mode = job.catch_up or "within"
-	if mode == "skip" then
-		window = const.ONTIME_S
-	end
-	if mode == "always" or now - slot <= window then
-		return false
-	end
-	return transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
 end
 
 local function advance_scheduled(now: number)

@@ -687,7 +687,7 @@ PA §5.4: Claude skips + records; Raycast folds into one; Devin queues with dept
 
 ### 6.3 Global concurrency cap
 
-`max_concurrent = 2` non-terminal runs (counting `launching`, `running`, `needs_input`; **not** `scheduled`). A due run over the cap stays `scheduled` (reason `waiting_cap`) for up to `cap_wait_s = 600` s and then becomes `skipped(cap)`: "Skipped: 2 other jobs were already running (limit 2)." Claude Desktop skips "other scheduled tasks were already running" (PA §1a); Hermes `max_parallel_jobs` (PA §3i). `needs_input` runs count: a stalled approval must not let ten more agents pile up behind it.
+`max_concurrent = 2` non-terminal runs (counting `launching`, `running`, `needs_input`; **not** `scheduled`). A due run over the cap stays `scheduled` (reason `waiting_cap`) for up to `cap_wait_s = 600` s and then becomes `skipped(cap)` (a one-shot, whose slot never comes back, waits as long as its catch-up rule allows): "Skipped: 2 other jobs were already running (limit 2)." Claude Desktop skips "other scheduled tasks were already running" (PA §1a); Hermes `max_parallel_jobs` (PA §3i). `needs_input` runs count: a stalled approval must not let ten more agents pile up behind it.
 
 ### 6.4 Preflight (no tokens spent)
 
