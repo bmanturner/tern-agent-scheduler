@@ -376,6 +376,19 @@ do
 	add("assistant", "RESULT: second")
 	fake.advance(100000)
 	assert(finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
+
+	-- interrupted in the middle of a sentence, then told how to go on: still the run
+	r = unwatched("interrupted")
+	fake.advance(30000)
+	add("assistant", "I will start with", { stopReason = "aborted" })
+	add("user", "use the other branch", { attribution = "user" })
+	add("assistant", "", { content = { { type = "toolCall", id = "t1", name = "bash" } }, stopReason = "toolUse" })
+	fake.advance(100000)
+	assert(r.state == "running", "an interrupted answer is not the outcome: " .. r.state)
+	add("toolResult", "ok", { toolCallId = "t1" })
+	add("assistant", "RESULT: done")
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "done", "the later answer is: " .. tostring(finished(r).summary))
 end
 print("PASS a reply from the user ends an unobserved run")
 

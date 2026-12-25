@@ -197,6 +197,7 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 	local last_text: string? = nil
 	local last_is_final = false
 	local last_at: number? = nil
+	local last_aborted = false
 	local model_error: string? = nil
 	for line in text:gmatch("[^\n]+") do
 		if first then
@@ -221,7 +222,7 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 		elseif m.type == "message" and type(m.message) == "table" then
 			local msg = m.message
 			facts.unsettled = false
-			if last_is_final and from_user(msg) then
+			if last_is_final and not last_aborted and from_user(msg) then
 				facts.replied, facts.answered_at = true, last_at
 				break
 			end
@@ -253,6 +254,7 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 					last_text = t
 				end
 				last_is_final = (not tool) and t ~= ""
+				last_aborted = msg.stopReason == "aborted"
 				local at = tonumber(msg.completedAt) or tonumber(msg.timestamp)
 				last_at = if at ~= nil then at // 1000 else nil
 				model_error = nil
