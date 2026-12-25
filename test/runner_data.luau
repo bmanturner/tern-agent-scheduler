@@ -112,3 +112,49 @@ do
 	assert(jobs.state(again.id).done ~= true and again.enabled == true, "active again")
 end
 print("PASS F20 the same words re-arm a one-shot")
+
+-- Limits count every run of the day or week, including those retention has dropped from the ledger.
+do
+	local cond_eval = __mods.cond_eval
+	fake.set_wall(fake.chicago(2026, 10, 14, 8, 0, 0)) -- Wednesday
+	local lj = assert(jobs.create({ name = "limited", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local n = 0
+	local function add(count, fields, state)
+		for _ = 1, count do
+			n += 1
+			local r = ledger.new(lj, { run_id = string.format("r_%s_%d", lj.id:sub(3), n), trigger = fields.trigger or "schedule", slot = os.time(), now = os.time() })
+			if state == "skipped" then
+				assert(ledger.transition(r, "skipped", "cond_ask", { cond_text = "no", cond_cost = fields.cond_cost }, os.time()))
+			else
+				ledger.transition(r, "launching", nil, {}, os.time())
+				ledger.transition(r, "running", nil, { started = os.time() }, os.time())
+				ledger.transition(r, "finished", "ok", { cost = fields.cost, last_message = string.rep("m", 1800) }, os.time())
+			end
+			fake.jump_wall(60)
+		end
+	end
+	local function check(what, per, runs, usd, unknown)
+		local s = cond_eval.spend(lj.id, per, os.time())
+		assert(s.runs == runs and math.abs(s.usd - usd) < 1e-6 and s.unknown == unknown, string.format("%s: %d runs, $%.2f, %d unknown", what, s.runs, s.usd, s.unknown))
+	end
+	add(5, { cost = 1 }) -- counted for the week only, once it is Thursday
+	fake.set_wall(fake.chicago(2026, 10, 15, 8, 0, 0))
+	add(90, { cost = 1 })
+	add(2, {})
+	add(3, { cost = 1, trigger = "test" })
+	add(4, { cond_cost = 0.25 }, "skipped")
+	assert(#ledger.recent(lj.id, 1000) < 104, "the size cap dropped some")
+	check("size cap, day", "day", 92, 91, 2)
+	ledger.prune(lj.id, { retain_runs = 1, retain_days = 90 }, os.time())
+	assert(#ledger.recent(lj.id, 1000) == 1, "one record left")
+	check("retention, day", "day", 92, 91, 2)
+	check("retention, week", "week", 97, 96, 2)
+	-- the counts are in the ledger file, so they outlive a restart
+	rawset(__mods, "ledger", nil)
+	rawset(__mods, "cond_eval", nil)
+	ledger, cond_eval = __mods.ledger, __mods.cond_eval
+	check("after a restart", "week", 97, 96, 2)
+	fake.set_wall(fake.chicago(2026, 10, 19, 8, 0, 0)) -- next Monday
+	check("next week", "week", 0, 0, 0)
+end
+print("PASS limits count runs that left the ledger")

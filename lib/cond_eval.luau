@@ -259,40 +259,21 @@ end
 
 function cond_eval.spend(job_id: string, per: string, now: number): { runs: number, usd: number, unknown: number, assumed: number }
 	local t = os.date("*t", now) :: any
-	local start = now - (t.hour * 3600 + t.min * 60 + t.sec)
-	if per == "week" then
-		start -= ((t.wday + 5) % 7) * 86400
-	end
-	local COUNTED = { launching = true, running = true, needs_input = true, finished = true, failed = true, timed_out = true, cancelled = true }
-	local recent = ledger.recent(job_id, 200)
+	local noon = now - (t.hour * 3600 + t.min * 60 + t.sec) + 43200 -- noon, so a clock change can't reach another day
+	local from = ledger.day_key(if per == "week" then noon - ((t.wday + 5) % 7) * 86400 else noon)
 	local runs, usd, unknown = 0, 0, 0
-	local costs: { number } = {}
-	for _, r in ipairs(recent) do
-		-- AI check spend counts toward dollars whatever the row's state, never toward runs.
-		local cc = tonumber(r.cond_cost)
-		if cc ~= nil then
-			local ct = tonumber(r.ended) or tonumber(r.created) or tonumber(r.slot)
-			if ct ~= nil and ct >= start then
-				usd += cc
-			end
+	for day, d in pairs(ledger.spent(job_id)) do
+		if day >= from then
+			runs += d.runs
+			usd += d.usd
+			unknown += d.unknown
 		end
+	end
+	local costs: { number } = {}
+	for _, r in ipairs(ledger.recent(job_id, 200)) do
 		local cost = tonumber(r.cost)
 		if cost ~= nil and #costs < 20 then
 			table.insert(costs, cost)
-		end
-		if r.trigger ~= "test" and COUNTED[tostring(r.state)] == true then
-			local row_t = tonumber(r.started)
-			if row_t == nil and r.state == "launching" then
-				row_t = tonumber(r.created)
-			end
-			if row_t ~= nil and row_t >= start then
-				runs += 1
-				if cost ~= nil then
-					usd += cost
-				else
-					unknown += 1
-				end
-			end
 		end
 	end
 	local assumed = ASSUMED_COST
