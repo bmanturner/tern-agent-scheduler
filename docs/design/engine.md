@@ -377,7 +377,7 @@ One key, rewritten by the host at most every `TICK_S` (15 s) and on state change
 What a pruned record used (runs, dollars) stays in the ledger file as per-day totals for about a week, on a `{"pruned": …}` line, so the limits condition still counts it.
 
 - Ledger: keep the newest `retain_runs` (50) *terminal* records per job and drop records older than `retain_days` (90); in-flight records are never pruned. A pruned record's `runs/<job>/<run>/` directory (snapshot, preamble, overlay, session) is removed with `tern.fs.remove` (recursive).
-- On job delete: write `trash/<id>.md` (prompt copy), remove `prompts/<id>.md`, then `ledger/<id>.*` and `runs/<id>/` once the undo window is over and none of its panes is open (7 days at most: `removed` in `state.json`, job id → time of the deletion); prune `trash/` older than 30 days at load. Delete is two-press in the UI with undo (ux §3.4).
+- On job delete: write `trash/<id>.md` (prompt copy), remove `prompts/<id>.md`, then `ledger/<id>.*` and `runs/<id>/` once the undo window is over and `tern_state` shows no pane that was launched for it, resumes one of its sessions or shows one (7 days at most: `removed` in `state.json`, job id → time of the deletion); prune `trash/` older than 30 days at load. Delete is two-press in the UI with undo (ux §3.4).
 - `events.jsonl`: last 200 lines. Undecodable intents older than `INTENT_RETRY_S` are removed at load.
 - Housekeeping runs at load and once per hour on the tick (`TICK_S`), under a time slice (≤200 ms per tick).
 - Drafts: `prompts/<digits>-*.md` older than 7 days are removed. The legacy `drafts/` folder is removed once it holds no draft younger than 7 days.

@@ -659,14 +659,15 @@ function ledger.removed(job_id: string): boolean
 	return removed_jobs[job_id] == true
 end
 
--- True when a run of the job may still have its pane open.
-function ledger.has_panes(job_id: string): boolean
+-- Ids of the blocks the job's runs were launched in (Tern keeps them across a restart).
+function ledger.blocks(job_id: string): { string }
+	local out: { string } = {}
 	for _, item in ipairs(load_file(job_id).items) do
-		if item.run ~= nil and item.run.block ~= nil and item.run.pane_closed_at == nil then
-			return true
+		if item.run ~= nil and item.run.block ~= nil then
+			table.insert(out, tostring(item.run.block))
 		end
 	end
-	return false
+	return out
 end
 
 -- Undo of a delete: lift the tombstone and write whatever async callbacks changed meanwhile.

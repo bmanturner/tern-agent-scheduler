@@ -403,6 +403,50 @@ do
 	fake.advance(2 * 86400000)
 	assert(open(r) and fake.read(file) == nil and #jobs.removed() == 0, "a week later the files go")
 
+	-- the job's chat is open in the tab that resumed it
+	r, file = deleted_job("resumed")
+	fake.blocks[tonumber(r.block)].working = false
+	assert(jobs.undo_delete(os.time()), "undone")
+	fake.advance(31 * MIN)
+	assert(open_run(r) == true and not open(r), "resumed in a new tab")
+	local tab_id = fake.next_id
+	fake.blocks[tab_id].omp_session_file = nil
+	assert(jobs.delete(r.job_id, os.time()))
+	runner.changed()
+	fake.advance(20 * MIN)
+	assert(fake.read(file) ~= nil and fake.dirs[session_dir(r)], "kept for the resumed tab")
+	fake.remove_block(tab_id)
+	fake.advance(6 * MIN)
+	assert(fake.read(file) == nil and not fake.dirs[session_dir(r)], "removed with it")
+
+	-- Tern restored the pane, and omp hasn't reported its session yet
+	r, file = deleted_job("restored")
+	local restored = fake.blocks[tonumber(r.block)]
+	restored.args, restored.command, restored.omp_session_file = {}, "", nil
+	restart()
+	assert(fake.read(file) ~= nil and fake.dirs[session_dir(r)], "kept for the restored pane")
+
+	-- the files of one deleted job go without losing track of the others
+	local state = tern.json.decode(fake.read("/d/state.json"))
+	for i = 1, 6 do
+		state.removed["j_gone000" .. i] = os.time()
+	end
+	fake.write("/d/state.json", tern.json.encode(state))
+	local write = tern.fs.write
+	local forgot = false
+	tern.fs.write = function(path, text)
+		if path == "/d/state.json" then
+			forgot = forgot or tern.json.decode(text).removed[r.job_id] == nil
+		end
+		return write(path, text)
+	end
+	restart()
+	tern.fs.write = write
+	assert(#jobs.removed() == 1 and not forgot, "every save lists the job that is kept")
+	fake.remove_block(tonumber(r.block))
+	fake.advance(6 * MIN)
+	assert(fake.read(file) == nil and #jobs.removed() == 0, "removed once its pane is gone")
+
 	r, file = deleted_job("undone")
 	assert(jobs.undo_delete(os.time()), "undone")
 	fake.blocks[tonumber(r.block)].working = false

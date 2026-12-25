@@ -727,18 +727,34 @@ function close_block(run: Run, at: string?, cb: ((boolean) -> ())?)
 	end)
 end
 
--- Removes the files of the deleted jobs that have no pane left. True when some still have one: look again later.
-local function purge_removed(st: tern_state.State): boolean
-	local with_pane: { [string]: boolean } = {}
-	for id, blk in pairs(st.blocks) do
-		local file = if st.panes[id] ~= nil then st.panes[id].session_file else nil
-		for _, key in { tern_state.marker(blk) or "", if file ~= nil then tern_state.session_run(file) or "" else "" } do
-			with_pane[key:match("^[^/]*")] = true
+-- True when a pane may still need a deleted job's files: one of its runs' blocks is there, or a pane was started from
+-- its run folder or shows a session in it.
+local function in_use(st: tern_state.State, job_id: string): boolean
+	for _, id in ipairs(ledger.blocks(job_id)) do
+		if st.blocks[id] ~= nil or st.panes[id] ~= nil then
+			return true
 		end
 	end
+	local folder = "/runs/" .. job_id .. "/"
+	for _, pane in pairs(st.panes) do
+		if pane.session_file ~= nil and pane.session_file:find(folder, 1, true) ~= nil then
+			return true
+		end
+	end
+	for _, blk in pairs(st.blocks) do
+		local args = if type(blk.args) == "table" then table.concat(blk.args, " ") else ""
+		if args:find(folder, 1, true) ~= nil or tostring(blk.command):find(folder, 1, true) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+-- Removes the files of the deleted jobs that have no pane left. True when some still have one: look again later.
+local function purge_removed(st: tern_state.State): boolean
 	local left = false
 	for _, r in ipairs(jobs.removed()) do
-		if r.undo or (with_pane[r.id] and wall() - r.at < const.REMOVED_KEEP_S) then
+		if r.undo or (wall() - r.at < const.REMOVED_KEEP_S and in_use(st, r.id)) then
 			left = true
 		else
 			jobs.purge_removed(r.id)

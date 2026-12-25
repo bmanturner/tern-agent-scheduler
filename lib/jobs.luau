@@ -188,13 +188,6 @@ end
 
 -- ---------- load ----------
 
--- A deleted job's files go, unless one of its panes may still be open: closing it safely takes its record and session.
-local function release_files(id: string)
-	if not ledger.has_panes(id) then
-		jobs.purge_removed(id)
-	end
-end
-
 local function materialize(job: Job, d: { [string]: any }, now: number)
 	if job.role == nil then job.role = d.role or "default" end
 	job.placement = nil -- where runs appear and bring-to-front are global settings (F34)
@@ -299,7 +292,6 @@ function jobs.load(now: number): string
 			if type(at) == "number" and tostring(id):match("^j_[a-z0-9]+$") and find_index(id) == nil then
 				removed_at[id] = at
 				ledger.hide_job(id)
-				release_files(id)
 			end
 		end
 	end
@@ -754,13 +746,12 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 	return job, nil
 end
 
--- Once the undo window of a delete has passed, removes the job's ledger and run folders (F54), or leaves them to
--- jobs.purge_removed while a pane may still need them.
+-- Ends the undo window of a delete. The runner then removes the job's ledger and run folders (F54) once it has seen
+-- that no pane needs them.
 function jobs.purge_deleted(now: number)
 	local d = deleted
 	if d ~= nil and now - d.at > const.UNDO_DELETE_S then
 		deleted = nil
-		release_files(d.job.id)
 	end
 end
 
@@ -773,7 +764,7 @@ function jobs.removed(): { { id: string, at: number, undo: boolean } }
 	return out
 end
 
--- Removes the ledger and run folders of a deleted job.
+-- Removes the ledger and run folders of a deleted job. Only for a caller that knows no pane needs them.
 function jobs.purge_removed(id: string)
 	ledger.remove_job(id)
 	store.remove("runs/" .. id)
@@ -788,11 +779,7 @@ function jobs.delete(id: string, now: number): boolean
 	if i == nil or data_blocked() then
 		return false
 	end
-	local pending = deleted
-	if pending ~= nil then
-		deleted = nil
-		release_files(pending.job.id) -- only one undo slot: the older delete is final
-	end
+	deleted = nil -- only one undo slot: the older delete is final
 	local job = job_list[i]
 	local prompt = jobs.prompt(id) or ""
 	-- The deletion time is in the name (tern.fs has no mtime) so housekeeping can age it out.
@@ -830,7 +817,6 @@ function jobs.undo_delete(now: number): Job?
 	if d == nil or now - d.at > const.UNDO_DELETE_S then
 		if d ~= nil then
 			deleted = nil
-			release_files(d.job.id)
 		end
 		return nil
 	end

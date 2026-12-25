@@ -87,6 +87,8 @@ print("PASS F54 undo restores run history")
 -- a delete that is not undone is purged once the window passes
 assert(jobs.delete(keep.id, os.time()))
 fake.advance((const.UNDO_DELETE_S + 2) * 1000)
+assert(jobs.removed()[1].id == keep.id and jobs.removed()[1].undo == false, "handed over to the pane check")
+jobs.purge_removed(keep.id)
 assert(fake.files["/d/ledger/" .. keep.id .. ".jsonl"] == nil and fake.files[run_file] == nil, "purged after the window")
 assert(jobs.undo_delete(os.time()) == nil, "no undo after the window")
 assert(ledger.save(run) == true and fake.files["/d/ledger/" .. keep.id .. ".jsonl"] == nil, "late save doesn't recreate the ledger")
