@@ -9,3 +9,4 @@ PASS F18/F68 omp lookup
 PASS F15 found kept during re-resolve
 PASS F12 raised spawn invalidates bins
 PASS F65 notify.plain
+PASS role cache drops expired folders and stays out of health

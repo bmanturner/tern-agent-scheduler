@@ -96,3 +96,18 @@ assert(fake.window_of(tonumber(run_of().block)) == "", "fell back to the first w
 assert(run_of().window == nil, "record says first window")
 print("PASS closed window falls back to the first")
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
+
+-- 6. A `tern new` that timed out after opening its pane in window 2 is found there, not launched twice.
+finish(run_of())
+fake.windows = { "", "2" }
+local news = #fake.calls_of("new")
+fake.override.new = function(argv, _opts, window)
+	fake.override.new = nil
+	fake.tern_new(argv, window)
+	return { status = -1, stdout = "", stderr = "", timed_out = true }
+end
+assert(runner.run_now(job.id, { origin = { window = "2" } }), "run_now from window 2")
+assert(fake.run_until(started, 60000, 500), "adopted")
+assert(#fake.calls_of("new") == news + 1, "launched once, got " .. #fake.calls_of("new") - news)
+assert(fake.window_of(tonumber(run_of().block)) == "2", "the pane in window 2")
+print("PASS a launch that timed out is not repeated in another window")

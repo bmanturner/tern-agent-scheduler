@@ -162,3 +162,26 @@ local osa = fake.calls_of("osascript")
 assert(#osa == 1, "one osascript call")
 assert(osa[1][#osa[1] - 1] == "Carly scheduled nightly \u{00B7} Hands-off \u{00B7} ~/proj" and osa[1][#osa[1]] == "Agent Scheduler", "text and title passed as argv")
 print("PASS F65 notify.plain")
+
+-- Roles of many folders: expired entries leave cache.json, and a cache that can't be saved never stops jobs.
+do
+	local store = __mods.store
+	fake.override.config = function()
+		return res('{"key":"modelRoles","value":{"default":"' .. string.rep("m", 1200) .. '"},"type":"record"}')
+	end
+	local function read_folders(prefix, n)
+		for i = 1, n do
+			roles.list(fake.omp_bin, "/home/u/" .. prefix .. i, function() end)
+			fake.advance(10)
+		end
+	end
+	read_folders("old", 40)
+	assert(roles.cached("/home/u/old40") ~= nil, "cached")
+	fake.advance(1801000)
+	read_folders("new", 40)
+	assert(not fake.read("/d/cache.json"):find("/home/u/old", 1, true), "expired entries dropped")
+	assert(roles.cached("/home/u/new1") ~= nil and fake.read("/d/cache.json"):find("/home/u/new40", 1, true), "fresh ones kept and saved")
+	read_folders("more", 40)
+	assert(store.health() == "ok", "an oversized cache is not a data problem: " .. store.health())
+end
+print("PASS role cache drops expired folders and stays out of health")

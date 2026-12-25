@@ -26,11 +26,13 @@ export type Block = {
 	window: string?, -- the window key whose sessions hold it; nil when only the first window was read
 	[string]: any,
 }
+export type Pane = { session_file: string?, working: boolean }
 export type State = {
 	sessions: { any },
 	session_ids: { [string]: string }, -- session name -> id (string)
 	blocks: { [string]: Block },
 	by_run: { [string]: Block }, -- "<job>/<run>" -> block
+	panes: { [string]: Pane }, -- block id -> what only `tern inspect` tells about it (empty from `tern ls`)
 	windows: { string }, -- keys of the open windows (`tern inspect` only; empty from `tern ls`)
 }
 
@@ -56,6 +58,51 @@ function tern_state.marker(b: any): string?
 		return nil
 	end
 	return job .. "/" .. run
+end
+
+-- Run key ("<job>/<run>") whose session dir holds `file` (a pane's omp_session_file), or nil.
+function tern_state.session_run(file: string): string?
+	local job, run = file:match("/runs/(j_[%w]+)/(r_[%w_]+)/session/[^/]+$")
+	return if job ~= nil then job .. "/" .. run else nil
+end
+
+-- True when `b` was started to resume run `key`'s chat ("Open run"): its session dir, without the launch marker.
+function tern_state.resumes(b: Block, key: string): boolean
+	local args = b.args
+	if type(args) ~= "table" or tern_state.marker(b) ~= nil then
+		return false
+	end
+	local job, run = key:match("^(.-)/(.+)$")
+	return table.concat(args, " "):find(string.format("/runs/%s/%s/session", tostring(job), tostring(run)), 1, true) ~= nil
+end
+
+-- cb(true) when omp runs in the foreground of `block` on a session of run `key` (`tern process`), cb(nil) when that
+-- can't be told. Tern reopens a pane's chat as `omp … --restore <session file>`, which no launch marker identifies.
+function tern_state.runs_session(tern_bin: string, block: Block, key: string, cb: (boolean?) -> ())
+	local job, run = key:match("^(.-)/(.+)$")
+	local dir = string.format("/runs/%s/%s/session", tostring(job), tostring(run))
+	local argv = tern_state.with_window({ tern_bin, "process", block.id, "--json" }, block.window)
+	local ok = pcall(function()
+		(tern :: any).process.run(argv, { timeout_ms = 8000 }, function(r: any)
+			local okd, j = pcall(function()
+				return (tern :: any).json.decode(r.stdout)
+			end)
+			if r.status ~= 0 or not okd or type(j) ~= "table" then
+				return cb(nil)
+			end
+			local fg = j.foreground
+			local found = false
+			if type(fg) == "table" and fg.name == "omp" and type(fg.argv) == "table" then
+				for _, a in ipairs(fg.argv) do
+					found = found or tostring(a):find(dir, 1, true) ~= nil
+				end
+			end
+			cb(found)
+		end)
+	end)
+	if not ok then
+		cb(nil)
+	end
 end
 
 -- `argv` with `--window KEY` added (before a `--` command separator, else at the end); unchanged for nil.
@@ -89,14 +136,24 @@ end
 -- Parses `tern ls --json` or `tern inspect --json` stdout into a State; nil when it is not decodable.
 -- Every block is labelled with `window`.
 function tern_state.parse(stdout: string, window: string?): State?
-	local s = stdout:gsub('("id"%s*:%s*)(%d+)', '%1"%2"')
+	local s = stdout:gsub('("id"%s*:%s*)(%d+)', '%1"%2"'):gsub('("pane"%s*:%s*)(%d+)', '%1"%2"')
 	local ok, j = pcall(function()
 		return (tern :: any).json.decode(s)
 	end)
 	if not ok or type(j) ~= "table" or type(j.sessions) ~= "table" then
 		return nil
 	end
-	local st: State = { sessions = j.sessions, session_ids = {}, blocks = {}, by_run = {}, windows = {} }
+	local st: State = { sessions = j.sessions, session_ids = {}, blocks = {}, by_run = {}, panes = {}, windows = {} }
+	if type(j.panes) == "table" then
+		for _, p in ipairs(j.panes) do
+			if type(p) == "table" and type(p.pane) == "string" then
+				st.panes[p.pane] = {
+					session_file = if type(p.omp_session_file) == "string" then p.omp_session_file else nil,
+					working = p.working == true,
+				}
+			end
+		end
+	end
 	if type(j.clients) == "table" then
 		local seen: { [string]: boolean } = {}
 		for _, c in ipairs(j.clients) do

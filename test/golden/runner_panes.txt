@@ -1,0 +1,15 @@
+PASS close falls back when the run's window is gone
+PASS a close that times out is retried once
+PASS a failed close is not recorded as done
+PASS the cap closes panes that are not on screen
+PASS the cap spares panes in use
+PASS a pane showing another conversation is left alone
+PASS restored panes count toward the cap
+PASS deleting a job closes its idle finished panes
+PASS after = close
+PASS open run replaces a pane past its deadline
+PASS a visible pane without the focus stays
+PASS open run shows the tab that already has the chat
+PASS a pane that waits for the user stays
+PASS no errors
+PASS a deleted job's pane is still closed later

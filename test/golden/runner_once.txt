@@ -1,2 +1,11 @@
 PASS one-shot run launches although the job turned itself off
 PASS user pause cancels a waiting recurring run
+PASS a one-shot survives a claim that can't be written
+PASS one-shots wait out Pause all, then follow their catch-up rule
+PASS a claimed one-shot is held by Pause all
+PASS overdue one-shots wait for a free slot
+PASS a new time replaces a claimed one-shot
+PASS a waiting run doesn't poll Tern
+PASS a skip one-shot waits for a slot too
+PASS a one-shot that waited is checked again before it launches
+PASS a claim missing from state.json is made again after a restart

@@ -48,7 +48,11 @@ type RT = {
 	live_sig: string?,
 	live_updated: number?,
 	cond_done: boolean?,
+	held: boolean?, -- a one-shot's claimed run, waiting for Pause all to end
+	cap_since: number?, -- when the wait for a free slot started (nil: when the run was created)
 	cond_context: { any }?,
+	job_rev: number?, -- the job's updated_at when this run last took its settings
+	checked_at: number?, -- when its preflight and conditions last passed
 }
 
 local runner = {}
@@ -90,10 +94,12 @@ local S = {
 	loaded_mono = 0, -- tern.now() at load
 	health_seen = nil :: string?, -- the setup rows a manager last drew (rows_sig), until a tick sees them change
 	ls_busy = false,
+	ls_failed = false, -- the last read failed: the next one waits for the slow tick
 	ls_waiters = {} :: { (any?) -> () },
 	tstate = nil :: tern_state.State?,
 	cap_check_due = false,
-	cap_over = false,
+	cap_busy = false, -- a cap pass is checking and closing panes
+	cap_recheck = nil :: number?, -- tern.now() of the next pass while panes over the cap are in use
 	pub_dirty = true,
 	sub_dirty = false,
 	failed_unseen = nil :: number?, -- the published failed count managers last heard about
@@ -300,7 +306,81 @@ local function record_outcome(run: Run)
 	jobs.save_state()
 end
 
-local close_block: (Run, (() -> ())?) -> ()
+local close_block: (Run, string?, ((boolean) -> ())?) -> ()
+
+type RunPane = { block: tern_state.Block, run: Run, restored: boolean }
+
+-- The finished run a pane belongs to, or nil: unknown run, still in flight, or its omp moved on to a conversation
+-- outside the run. `restored` panes lost the launch marker (Tern reopened their chat); they are recognized by the
+-- recorded block id plus the session omp reports.
+local function finished_pane(st: tern_state.State, blk: tern_state.Block): RunPane?
+	local pane = st.panes[blk.id]
+	local file = if pane ~= nil then pane.session_file else nil
+	local of_session = if file ~= nil then tern_state.session_run(file) else nil
+	local marker = tern_state.marker(blk)
+	if file ~= nil and marker ~= nil and marker ~= of_session then
+		return nil
+	end
+	local key = marker or of_session
+	local job_id, run_id = (key or ""):match("^(j_%w+)/(r_[%w_]+)$")
+	if run_id == nil or S.runs[run_id] ~= nil then
+		return nil
+	end
+	local run = ledger.get(run_id)
+	if run == nil or run.job_id ~= job_id or const.TERMINAL[tostring(run.state)] ~= true then
+		return nil
+	end
+	if marker == nil and tostring(run.block) ~= blk.id then
+		return nil -- a tab the user resumed the run in
+	end
+	return { block = blk, run = run, restored = marker == nil }
+end
+
+local function in_view(blk: tern_state.Block): boolean
+	return blk.tab_shown and blk.session_shown
+end
+
+-- cb("unused") when closing a finished run's pane loses nothing: it isn't in view, its omp is idle and waits for
+-- nobody. `ended`: the pane closes because its run ended, so only a user who wrote since then keeps it; otherwise any
+-- change in the last PANE_QUIET_S does. "other" when a restored pane no longer runs the run's omp; "used" otherwise,
+-- including when that can't be told.
+local function check_pane(st: tern_state.State, p: RunPane, ended: boolean, cb: (string) -> ())
+	local pane, b = st.panes[p.block.id], tern_bin()
+	if b == nil or pane == nil or pane.working or in_view(p.block) then
+		return cb("used")
+	end
+	local function check_session()
+		local file = pane.session_file or session_tail.file(store.path(tostring(p.run.run_dir)))
+		if file == nil then
+			-- never had a conversation, unless the record says otherwise
+			return cb(if p.run.session_file == nil then "unused" else "used")
+		end
+		local function check_messages()
+			session_tail.after(file, tonumber(p.run.ended) or 0, function(after)
+				cb(if after == nil or after.waiting or (ended and after.asked) then "used" else "unused")
+			end)
+		end
+		if ended then
+			return check_messages()
+		end
+		session_tail.mtime(file, function(at)
+			if at == nil or at > wall() - const.PANE_QUIET_S then
+				return cb("used")
+			end
+			check_messages()
+		end)
+	end
+	if not p.restored then
+		return check_session()
+	end
+	tern_state.runs_session(b, p.block, tostring(p.run.job_id) .. "/" .. tostring(p.run.run_id), function(ours)
+		if ours then
+			check_session()
+		else
+			cb(if ours == nil then "used" else "other")
+		end
+	end)
+end
 
 local function maybe_close_after(run: Run)
 	local job = jobs.get(tostring(run.job_id))
@@ -329,9 +409,15 @@ local function maybe_close_after(run: Run)
 					return
 				end
 				local blk = st.blocks[tostring(run.block)]
-				if blk ~= nil and blk.focused ~= true and st.by_run[tostring(run.job_id) .. "/" .. tostring(run.run_id)] == blk then
-					close_block(run)
+				local p = if blk ~= nil then finished_pane(st, blk) else nil
+				if p == nil or p.run.run_id ~= run.run_id then
+					return
 				end
+				check_pane(st, p, true, function(verdict)
+					if verdict == "unused" then
+						close_block(run)
+					end
+				end)
 			end)
 		end)
 	end)
@@ -414,6 +500,9 @@ local function apply_facts(run: Run, facts: session_tail.Facts?)
 	end
 	if facts.quiet == true then
 		run.quiet = true
+	end
+	if run.ended == nil then
+		run.ended = facts.answered_at -- what followed was the user's own chat
 	end
 end
 
@@ -585,59 +674,162 @@ end
 
 -- ---------- closing panes ----------
 
-function close_block(run: Run, cb: (() -> ())?)
-	local b, block = tern_bin(), run.block
-	if b == nil or block == nil then
+-- `tern close` for one pane; cb(closed). Falls back to the first window when `window` is gone, and tries once more
+-- after a timeout (the pane may have closed all the same).
+local function close_pane(block: string, window: string?, cb: ((boolean) -> ())?)
+	local b = tern_bin()
+	local timed_out = false
+	local function attempt(win: string?)
+		if b == nil then
+			if cb then
+				cb(false)
+			end
+			return
+		end
+		proc(tern_state.with_window({ b, "close", block }, win), { timeout_ms = 8000 }, function(r)
+			local closed = r.status == 0
+			if not closed and win ~= nil and tern_state.window_gone(r) then
+				return attempt(nil)
+			elseif not closed and r.timed_out and not timed_out then
+				timed_out = true
+				return attempt(win)
+			elseif not closed then
+				closed = timed_out and tostring(r.stderr):find("no block is called", 1, true) ~= nil
+			end
+			if not closed then
+				log_warn("runner: couldn't close pane", block, clip(tostring(r.stderr), 200))
+			end
+			if cb then
+				cb(closed)
+			end
+		end)
+	end
+	attempt(window)
+end
+
+-- Closes a run's pane: `at` when given (as listed by the latest tern state), else the recorded block.
+function close_block(run: Run, at: string?, cb: ((boolean) -> ())?)
+	local block = at or run.block
+	if block == nil then
 		if cb then
-			cb()
+			cb(false)
 		end
 		return
 	end
 	run.close_requested = true
 	pcall(ledger.save, run)
-	proc(tern_state.with_window({ b, "close", tostring(block) }, run_window(run)), { timeout_ms = 8000 }, function()
-		run.pane_closed_at = wall()
-		pcall(ledger.save, run)
+	close_pane(tostring(block), block_window(block, nil) or run_window(run), function(closed)
+		if closed then
+			run.pane_closed_at = wall()
+			pcall(ledger.save, run)
+		end
 		if cb then
-			cb()
+			cb(closed)
 		end
 	end)
 end
 
--- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unfocused first.
-local function enforce_cap(st: tern_state.State)
-	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
-	local finished: { { block: any, run: Run? } } = {}
-	for key, blk in pairs(st.by_run) do
-		local run_id = key:match("/(r_[%w_]+)$")
-		if run_id ~= nil and S.runs[run_id] == nil then
-			table.insert(finished, { block = blk, run = ledger.get(run_id) })
+-- True when a pane may still need a deleted job's files: one of its runs' blocks is there, or a pane was started from
+-- its run folder or shows a session in it.
+local function in_use(st: tern_state.State, job_id: string): boolean
+	for _, id in ipairs(ledger.blocks(job_id)) do
+		if st.blocks[id] ~= nil or st.panes[id] ~= nil then
+			return true
 		end
 	end
-	local over = #finished - limit
-	if over <= 0 then
-		S.cap_over = false
+	local folder = "/runs/" .. job_id .. "/"
+	for _, pane in pairs(st.panes) do
+		if pane.session_file ~= nil and pane.session_file:find(folder, 1, true) ~= nil then
+			return true
+		end
+	end
+	for _, blk in pairs(st.blocks) do
+		local args = if type(blk.args) == "table" then table.concat(blk.args, " ") else ""
+		if args:find(folder, 1, true) ~= nil or tostring(blk.command):find(folder, 1, true) ~= nil then
+			return true
+		end
+	end
+	return false
+end
+
+-- Removes the files of the deleted jobs that have no pane left. True when some are kept: look again later. `asked`:
+-- when `st` was asked for. A Tern that has just started may not list every pane yet, so nothing goes on the word of a
+-- state without any block, or soon after loading.
+local function purge_removed(st: tern_state.State, asked: number): boolean
+	local removed = jobs.removed()
+	if next(st.blocks) == nil or T().now() - S.loaded_mono < const.CAP_RECHECK_MS then
+		return #removed > 0
+	end
+	local left = false
+	for _, r in ipairs(removed) do
+		if r.undo or r.at >= asked or (wall() - r.at < const.REMOVED_KEEP_S and in_use(st, r.id)) then
+			left = true
+		else
+			jobs.purge_removed(r.id)
+		end
+	end
+	return left
+end
+
+-- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unused first. The panes of a
+-- deleted job go regardless of the limit, as soon as they aren't in use.
+local function enforce_cap(st: tern_state.State, asked: number)
+	if S.cap_busy then
+		return -- cap_check_due stays set: a pump looks again once this pass is over
+	end
+	local due = S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck)
+	S.cap_check_due = false
+	if S.cap_recheck ~= nil and not due then
 		return
 	end
-	local cands: { { block: any, run: Run, key: number } } = {}
-	for _, f in ipairs(finished) do
-		local run = f.run
-		if f.block.focused ~= true and run ~= nil and const.TERMINAL[tostring(run.state)] == true and run.pane_closed_at == nil then
-			table.insert(cands, { block = f.block, run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
+	S.cap_recheck = if purge_removed(st, asked) then T().now() + const.CAP_RECHECK_MS else nil
+	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
+	local list: { RunPane } = {}
+	local deleted: { [RunPane]: boolean } = {}
+	for _, blk in pairs(st.blocks) do
+		local p = finished_pane(st, blk)
+		if p ~= nil then
+			table.insert(list, p)
+			deleted[p] = ledger.removed(tostring(p.run.job_id)) or nil
 		end
 	end
-	table.sort(cands, function(a, b)
-		return a.key < b.key
+	local over = #list - limit
+	if over <= 0 and next(deleted) == nil then
+		return
+	end
+	local function age(p: RunPane): number
+		return if deleted[p] then 0 else tonumber(p.run.ended) or tonumber(p.run.created) or 0
+	end
+	table.sort(list, function(a, b)
+		return age(a) < age(b)
 	end)
-	local n = 0
-	for _, c in ipairs(cands) do
-		if n >= over then
-			break
+	S.cap_busy = true
+	local i = 0
+	local function step()
+		i += 1
+		local p = list[i]
+		if p == nil or (over <= 0 and not deleted[p]) then
+			S.cap_busy = false
+			if over > 0 then
+				S.cap_recheck = T().now() + const.CAP_RECHECK_MS
+			end
+			return
 		end
-		n += 1
-		close_block(c.run)
+		check_pane(st, p, deleted[p] == true, function(verdict)
+			if verdict == "unused" then
+				return close_block(p.run, p.block.id, function(closed)
+					if closed then
+						over -= 1
+					end
+					step()
+				end)
+			elseif verdict == "other" then
+				over -= 1
+			end
+			step()
+		end)
 	end
-	S.cap_over = n < over
+	step()
 end
 
 -- ---------- tern state: liveness and reconcile (EN §5.4, LA §8.2) ----------
@@ -724,16 +916,17 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 	local asked = wall()
 	tern_state.snapshot_all(b, function(st)
 		S.ls_busy = false
+		S.ls_failed = st == nil
 		if st ~= nil then
 			S.tstate = st
 			local ok, err = pcall(function()
 				process_liveness(st, asked)
-				enforce_cap(st)
+				enforce_cap(st, asked)
 			end)
 			if not ok then
+				S.cap_check_due = false
 				log_error("runner: liveness", tostring(err))
 			end
-			S.cap_check_due = false
 		end
 		if cb then
 			cb(st)
@@ -880,10 +1073,7 @@ function start_launch(run: Run, rt: RT)
 		if S.runs[tostring(run.run_id)] == nil then
 			-- cancelled or dropped while waiting: do not leave a stray pane behind
 			if res ~= nil then
-				local tb = tern_bin()
-				if tb ~= nil then
-					proc(tern_state.with_window({ tb, "close", res.block }, res.window), { timeout_ms = 8000 }, function() end)
-				end
+				close_pane(res.block, res.window)
 			end
 			return
 		end
@@ -891,10 +1081,7 @@ function start_launch(run: Run, rt: RT)
 			if run.state ~= "launching" then
 				-- never close the run's own pane (a duplicate attempt may have adopted the same block)
 				if res.block ~= tostring(run.block) then
-					local tb = tern_bin()
-					if tb ~= nil then
-						proc(tern_state.with_window({ tb, "close", res.block }, res.window), { timeout_ms = 8000 }, function() end)
-					end
+					close_pane(res.block, res.window)
 				end
 				return
 			end
@@ -926,6 +1113,25 @@ local function blocked(run: Run, code: string)
 	transition(run, "blocked", code, {})
 end
 
+-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched.
+-- True when that happened.
+local function miss_if_late(run: Run, job: { [string]: any }, now: number): boolean
+	if run.trigger ~= "schedule" and run.trigger ~= "catchup" then
+		return false
+	end
+	local window = tonumber(job.catch_up_window_s) or tonumber(jobs.settings().catchup_window_s) or const.CATCHUP_DEFAULT_S
+	local slot = tonumber(run.slot) or now
+	-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
+	local mode = job.catch_up or "within"
+	if mode == "skip" then
+		window = const.ONTIME_S
+	end
+	if mode == "always" or now - slot <= window then
+		return false
+	end
+	return transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
+end
+
 local function run_admission(run: Run, rt: RT, now: number)
 	local settings = jobs.settings()
 	local job = jobs.get(tostring(run.job_id))
@@ -949,9 +1155,19 @@ local function run_admission(run: Run, rt: RT, now: number)
 			ledger.transition(run, "scheduled", "waiting_cap", { cap_limit = limit }, now)
 			mark(run)
 		end
-		if now - (tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
-			transition(run, "skipped", "cap", { cap_limit = limit })
+		if now - (rt.cap_since or tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
+			if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then
+				miss_if_late(run, job, now) -- its only slot: from here on its catch-up rule decides
+			else
+				transition(run, "skipped", "cap", { cap_limit = limit })
+			end
 		end
+		return
+	end
+	-- a one-shot can wait for hours: what was read and checked before may no longer hold
+	local wait = tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT
+	if job.schedule.kind == "once" and run.trigger ~= "manual" and (rt.job_rev ~= job.updated_at or now - (rt.checked_at or now) >= wait) then
+		rt.stage, rt.cond_done, rt.cond_context = nil, nil, nil
 		return
 	end
 	-- catch-up spacing (EN §5.6 step 7)
@@ -998,16 +1214,35 @@ local function fold_skip(run: Run)
 	end
 end
 
-local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
+-- `first`: only the conditions that read nothing outside the plugin (hours, limits), before the preflight starts any
+-- process. A run they let through goes on to the preflight and is evaluated in full after it.
+local function evaluate_run(run: Run, rt: RT, job: { [string]: any }, first: boolean?)
+	local checked = job
+	if first then
+		local list: { any } = {}
+		for _, c in ipairs(job.conditions) do
+			if c.type == "window" or c.type == "budget" then
+				table.insert(list, c)
+			end
+		end
+		if #list == 0 then
+			return
+		end
+		checked = table.clone(job)
+		checked.conditions = list
+	end
 	local others: { Run } = {}
 	for _, r in pairs(S.runs) do
 		if r ~= run and r.job_id == run.job_id then
 			table.insert(others, r)
 		end
 	end
-	cond_eval.evaluate(job, { dry = false, trigger = run.trigger, slot = run.slot, now = wall(), others = others }, function(v: any)
+	cond_eval.evaluate(checked, { dry = false, trigger = run.trigger, slot = run.slot, now = wall(), others = others }, function(v: any)
 		local id = tostring(run.run_id)
 		if S.runs[id] == nil or run.state ~= "scheduled" then
+			return
+		end
+		if first and v.ok then
 			return
 		end
 		local st = jobs.state(job.id)
@@ -1019,7 +1254,7 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 			run.cursor_next = if next(v.proposals) ~= nil then v.proposals else nil
 			rt.cond_context = v.context
 			rt.cond_done = true
-			rt.stage = "ready"
+			rt.stage, rt.checked_at = "ready", wall()
 			mark(run)
 			jobs.save_state()
 		elseif v.code == "cond_error" then
@@ -1063,16 +1298,44 @@ local function advance_scheduled(now: number)
 		if run.state == "scheduled" and S.runs[tostring(run.run_id)] ~= nil then
 			local rt = rt_of(run)
 			local job = jobs.get(tostring(run.job_id))
+			local needs = job ~= nil
+				and type(job.conditions) == "table"
+				and #job.conditions > 0
+				and run.trigger ~= "test"
+				and run.cond_bypass == nil
+				and not rt.cond_done
 			if job == nil then
 				-- handled by drop_deleted
+			elseif job.schedule.kind == "once" and run.slot ~= job.schedule.run_at and (run.trigger == "schedule" or run.trigger == "catchup") then
+				transition(run, "cancelled", "replaced", {}) -- given another time while this run waited
 			elseif jobs.settings().paused_all == true then
 				-- EN §6.7: Pause all is an absolute kill switch, including for runs already claimed
-				transition(run, "skipped", "paused_all", {})
+				if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then
+					rt.held = true -- its only slot: the catch-up rule decides once jobs resume
+				else
+					transition(run, "skipped", "paused_all", {})
+				end
+			elseif rt.held then
+				rt.held = nil
+				rt.cap_since = now
+				rt.cond_done = nil -- what the conditions said before the pause is stale
+				miss_if_late(run, job, now)
 			elseif job.enabled == false and run.trigger ~= "manual" and jobs.state(job.id).done ~= true then
 				-- Paused by the user (or for failures) while this run waited. A one-shot also turns
 				-- itself off (`done`) as soon as its run is claimed; that run must still go ahead.
 				transition(run, "cancelled", "user_stop", {})
 			elseif rt.stage == nil then
+				rt.job_rev = job.updated_at
+				if job.schedule.kind == "once" and run.trigger ~= "manual" then
+					run.job_name, run.role, run.cwd, run.allow_home = job.name, job.role, job.cwd, job.allow_home == true
+					run.approval, run.max_runtime_s = job.approval, job.max_runtime_s
+				end
+				if needs and (job.overlap == "parallel" or not others_active(run)) then
+					evaluate_run(run, rt, job, true)
+					if run.state ~= "scheduled" then
+						continue
+					end
+				end
 				rt.stage = "checking"
 				preflight(run, job, function(code, pre)
 					if S.runs[tostring(run.run_id)] == nil or run.state ~= "scheduled" then
@@ -1085,18 +1348,15 @@ local function advance_scheduled(now: number)
 					rt.bins, rt.prompt = p.bins, p.prompt
 					if p.role_unverified then
 						local notes = type(run.notes) == "table" and run.notes or {}
-						table.insert(notes, "role_unverified")
+						if table.find(notes, "role_unverified") == nil then
+							table.insert(notes, "role_unverified")
+						end
 						run.notes = notes
 					end
-					rt.stage = "ready"
+					rt.stage, rt.checked_at = "ready", wall()
 					mark(run)
 				end)
 			elseif rt.stage == "ready" then
-				local needs = type(job.conditions) == "table"
-					and #job.conditions > 0
-					and run.trigger ~= "test"
-					and run.cond_bypass == nil
-					and not rt.cond_done
 				if needs then
 					local mode = tostring(job.overlap or "skip")
 					if mode ~= "parallel" and others_active(run) then
@@ -1226,6 +1486,9 @@ local function due_scan(now: number)
 			end
 			continue
 		end
+		if paused_all and job.schedule.kind == "once" then
+			continue -- its only slot stays due: the catch-up rule decides once jobs resume
+		end
 		if not paused_all and not health_ok then
 			continue -- EN §5.6 step 2: do not claim; the slot stays due
 		end
@@ -1236,6 +1499,7 @@ local function due_scan(now: number)
 		st.cursor = latest
 		st.next_run = res.next_run
 		touched = true
+		local claimed = true
 		if paused_all then
 			record_only(job, ids.run_id(job.id, first_slot), "schedule", latest, now, "skipped", "paused_all", {
 				count = total,
@@ -1254,15 +1518,21 @@ local function due_scan(now: number)
 			end
 			if res.fire ~= nil then
 				local run_id = ids.run_id(job.id, res.fire.slot)
-				if S.runs[run_id] == nil and ledger.get(run_id) == nil then
+				local known = ledger.get(run_id)
+				if known ~= nil and known.state == "scheduled" and S.runs[run_id] == nil then
+					ledger.forget(known) -- claimed before a restart, but state.json never listed it: claim it again
+					known = nil
+				end
+				if known == nil then
 					local run = claim(job, run_id, res.fire.catchup and "catchup" or "schedule", res.fire.slot, now, nil)
 					if run == nil then
 						st.cursor, st.next_run = old_cursor, old_next
+						claimed = false -- the slot stays due
 					end
 				end
 			end
 		end
-		if res.done then
+		if res.done and claimed then
 			finish_once(job)
 		end
 	end
@@ -1354,10 +1624,11 @@ local function apply_live_facts(rt: RT, facts: session_tail.Facts)
 	rt.live_updated = wall()
 end
 
--- One tail per run at a time; no session file yet => read_facts reports nil and nothing is spawned.
+-- One tail per run at a time, and only while a manager shows it; no session file yet => read_facts reports nil and
+-- nothing is spawned.
 local function refresh_live_one(run: Run, now: number)
 	local rt = rt_of(run)
-	if rt.tail_busy or rt.finishing then
+	if rt.tail_busy or rt.finishing or next(S.subs) == nil then
 		return
 	end
 	rt.live_at = now
@@ -1497,7 +1768,8 @@ local function advance_runs(now: number)
 	end
 end
 
--- No window watching: the session tail shows a completed assistant turn that has not grown for 15 s (EN §7.3 T2).
+-- No window watching: the session tail shows a completed assistant turn and the file has not grown for TAIL_QUIET_S,
+-- or TAIL_UNSETTLED_S when omp may still go on by itself (EN §7.3 T2).
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
@@ -1511,11 +1783,12 @@ local function poll_unobserved(now: number)
 					if S.runs[tostring(run.run_id)] == nil then
 						return
 					end
-					if facts ~= nil and facts.completed_turn then
-						local sig = string.format("%s|%s|%d", tostring(facts.cost), tostring(facts.session_id), #(facts.last_message or ""))
-						if rt.tail_sig ~= sig then
-							rt.tail_sig, rt.tail_since = sig, wall()
-						elseif wall() - (rt.tail_since or wall()) >= 15 then
+					if facts ~= nil and facts.replied then
+						finish_with(run, facts, true)
+					elseif facts ~= nil and facts.completed_turn then
+						if rt.tail_sig ~= facts.mark then
+							rt.tail_sig, rt.tail_since = facts.mark, wall()
+						elseif wall() - (rt.tail_since or wall()) >= (if facts.unsettled then const.TAIL_UNSETTLED_S else const.TAIL_QUIET_S) then
 							finish_with(run, facts, true)
 						end
 					else
@@ -1536,10 +1809,7 @@ local function drop_deleted()
 			S.rt[id] = nil
 			if run.block ~= nil then
 				S.by_block[tostring(run.block)] = nil
-				local b = tern_bin()
-				if b ~= nil then
-					proc(tern_state.with_window({ b, "close", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
-				end
+				close_pane(tostring(run.block), run_window(run))
 			end
 			remove_inflight(id)
 			mark(nil)
@@ -1779,7 +2049,7 @@ local function slow_tick(now: number, gap: boolean)
 	if S.ready then
 		due_scan(now)
 	end
-	if next(S.runs) ~= nil or S.cap_check_due or S.cap_over then
+	if active_count() > 0 or S.cap_check_due or (S.cap_recheck ~= nil and T().now() >= S.cap_recheck) then
 		refresh_state(nil)
 	end
 	if now - S.last_house >= HOUSEKEEPING_S then
@@ -1824,7 +2094,7 @@ function pump()
 			slow_tick(now, gap)
 		elseif exited_any or S.refresh_due then
 			refresh_state(nil)
-		elseif S.cap_check_due then
+		elseif S.cap_check_due and not S.ls_failed and not S.cap_busy then
 			refresh_state(nil)
 		end
 		drop_deleted()
@@ -2032,7 +2302,55 @@ function runner.focus_run(run_id: string, origin: Origin?)
 	proc(tern_state.with_window({ b, "focus", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
 end
 
--- LA §10: focus the live pane, else resume the session in a new tab of the requesting window.
+-- True when a finished run's omp is past its --max-time: it still shows the chat but answers no prompt. False when
+-- the pane can't be replaced by resuming the run's session (none on disk, omp at work or on another session).
+local function past_deadline(st: tern_state.State, blk: tern_state.Block, run: Run): boolean
+	local started, pane, file = tonumber(run.started), st.panes[blk.id], run.session_file
+	if S.runs[tostring(run.run_id)] ~= nil or started == nil or pane == nil or pane.working then
+		return false
+	end
+	if type(file) ~= "string" or not T().fs.exists(file) then
+		return false
+	end
+	if pane.session_file ~= nil and pane.session_file:match("[^/]+$") ~= file:match("[^/]+$") then
+		return false
+	end
+	return wall() >= started + (tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S)
+end
+
+-- cb(block) for the pane other than `except` whose omp already has run `key`'s chat open: a tab that resumed it, or one
+-- Tern restored. cb(nil) without one.
+local function find_open_chat(st: tern_state.State, key: string, except: tern_state.Block?, cb: (tern_state.Block?) -> ())
+	local restored: { tern_state.Block } = {}
+	for id, blk in pairs(st.blocks) do
+		if blk == except or blk.exited ~= nil then
+			continue
+		end
+		local file = if st.panes[id] ~= nil then st.panes[id].session_file else nil
+		local ours = file ~= nil and tern_state.session_run(file) == key
+		if (ours or file == nil) and tern_state.resumes(blk, key) then
+			return cb(blk)
+		elseif ours then
+			table.insert(restored, blk)
+		end
+	end
+	local function step(i: number)
+		local blk, b = restored[i], tern_bin()
+		if blk == nil or b == nil then
+			return cb(blk)
+		end
+		tern_state.runs_session(b, blk, key, function(runs)
+			if runs == false then
+				return step(i + 1) -- its omp ended and left a shell
+			end
+			cb(blk)
+		end)
+	end
+	step(1)
+end
+
+-- LA §10: focus the live pane, else resume the session in a new tab of the requesting window. A pane whose omp is
+-- past its deadline is closed and resumed the same way.
 -- cb(ok, err, elsewhere) is optional; `elsewhere` is true when the pane was shown in another window than the
 -- one the request came from (a pane can't move between windows).
 function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ())?, origin: Origin?)
@@ -2057,14 +2375,30 @@ function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ()
 		end
 		local key = tostring(run.job_id) .. "/" .. tostring(run.run_id)
 		local blk = st.by_run[key]
-		if blk == nil then
-			return launcher.resume(run, found, from, done)
+		local function focus(blk: tern_state.Block)
+			proc(tern_state.with_window({ found.tern, "focus", blk.id }, blk.window), { timeout_ms = 8000 }, function(r)
+				if r.status ~= 0 then
+					return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
+				end
+				done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
+			end)
 		end
-		proc(tern_state.with_window({ found.tern, "focus", blk.id }, blk.window), { timeout_ms = 8000 }, function(r)
-			if r.status ~= 0 then
-				return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
+		if blk ~= nil and not past_deadline(st, blk, run) then
+			return focus(blk)
+		end
+		find_open_chat(st, key, blk, function(chat)
+			if chat ~= nil then
+				return focus(chat)
+			elseif blk == nil then
+				return launcher.resume(run, found, from, done)
 			end
-			done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
+			close_block(run, blk.id, function(closed)
+				if closed then
+					launcher.resume(run, found, from, done)
+				else
+					focus(blk) -- still open: resuming too would run two omp on one session
+				end
+			end)
 		end)
 	end)
 end
@@ -2315,7 +2649,6 @@ handlers = {
 local function restore_runs(now: number)
 	local list = jobs.inflight()
 	local kept: { string } = {}
-	local settings = jobs.settings()
 	for _, run in ipairs(ledger.load_inflight(list)) do
 		local id = tostring(run.run_id)
 		if const.INFLIGHT[tostring(run.state)] == true then
@@ -2334,20 +2667,10 @@ local function restore_runs(now: number)
 	for _, id in ipairs(kept) do
 		table.insert(list, id)
 	end
-	-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched
 	for _, run in ipairs(sorted_runs()) do
 		local job = jobs.get(tostring(run.job_id))
-		if run.state == "scheduled" and job ~= nil and (run.trigger == "schedule" or run.trigger == "catchup") then
-			local window = tonumber(job.catch_up_window_s) or tonumber(settings.catchup_window_s) or const.CATCHUP_DEFAULT_S
-			local slot = tonumber(run.slot) or now
-			-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
-			local mode = job.catch_up or "within"
-			if mode == "skip" then
-				window = const.ONTIME_S
-			end
-			if mode ~= "always" and now - slot > window then
-				transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
-			end
+		if run.state == "scheduled" and job ~= nil then
+			miss_if_late(run, job, now)
 		end
 	end
 end
@@ -2377,6 +2700,7 @@ function runner.load()
 	end
 	local settings = jobs.settings()
 	restore_runs(now)
+	S.cap_check_due = #jobs.removed() > 0
 	load_gaps()
 	note_start_gap(now)
 	S.last_wall, S.last_mono = now, T().now()

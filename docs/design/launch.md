@@ -510,18 +510,19 @@ Every run pane is launched `--keep-open` (R5), so a pane never goes away on its 
 | Policy | UX label | Action | Never applies to |
 |---|---|---|---|
 | `keep` (default) | Keep it open | nothing by itself; omp stays interactive so the user can reply; subject to the cap below | — |
-| `close_ok` | Close if it succeeded | `finished` only → wait `CLOSE_DELAY_S = 5` → `tern close <block>` | failed, timed_out, blocked, needs_input, cancelled; test runs; runs the user focused/opened (`focused==true` in the latest `ls`) |
-| `close` | Close when done | any terminal state with a block → same close | test runs; `failed/no_response` (keep evidence); runs the user is currently looking at |
+| `close_ok` | Close if it succeeded | `finished` only → wait `CLOSE_DELAY_S = 5` → `tern close <block>` | failed, timed_out, blocked, needs_input, cancelled; test runs; a pane on screen, or that the user wrote in after the run ended |
+| `close` | Close when done | any terminal state with a block → same close | test runs; `failed/no_response` (keep evidence); a pane on screen, or that the user wrote in after the run ended |
 
-**M1 pane cap (R5, RF F9, RP P8).** An idle interactive omp costs 113-525 MB, so the host keeps at most **5 finished run panes** globally (engine constant `finished_pane_cap`; decisions R5 fixes the value). After a run's facts are persisted, and on every host tick, the host counts blocks that are ours (run marker), in a terminal state and still present in `tern_state()`; while the count exceeds the cap it closes the **oldest finished, unfocused** one (`ended` ascending; skip any block with `focused==true`; never `launching/running/needs_input` panes; never a block whose run has `needs_input` or no persisted facts). Closing sets `close_requested` first so §8.2 does not classify the vanishing block as `cancelled`, then records `pane_closed_at`. The run record, summary, cost and `session_file` stay; Open run resumes the session (§10).
+**M1 pane cap (R5, RF F9, RP P8).** An idle interactive omp costs 113-525 MB, so the host keeps at most **5 finished run panes** globally (engine constant `finished_pane_cap`; decisions R5 fixes the value). After a run's facts are persisted, the host counts blocks that are ours (run marker), in a terminal state and still present in `tern_state()`; while the count exceeds the cap it closes the **oldest finished, unused** one (`ended` ascending; what counts as unused: engine §6.9; never `launching/running/needs_input` panes; never a block whose run has `needs_input` or no persisted facts). Closing sets `close_requested` first so §8.2 does not classify the vanishing block as `cancelled`, then records `pane_closed_at`. The run record, summary, cost and `session_file` stay; Open run resumes the session (§10).
 
 Implementation: `tern.process.run({TERN, "close", block}, {timeout_ms=8000}, cb)`; `tern close` failing with "no such block" is success. Closing a block that is alone in its tab removes the tab (PR2: `stop` closed the tab); in a split it removes only the split (M2). A kept finished pane remains a normal agent (state `idle`), so the tracker must not re-open the run when the user later chats in it: runs in a terminal state are never re-evaluated. Kept panes are what keep Tern's session service alive with no window open (V28); the cap bounds that too, so the copy must not promise more than R20 says.
 
 ## 10. Open run / Stop / Run now
 
 **Open run** (UX; window intent `open_run`, executed by the host; RC C22):
-1. Block alive and ours (latest `tern_state()` says `live`, or `exited` but present, with the run marker): `tern focus <block>`. Verified form (PR2 test 1c).
-2. Block absent / closed (cap, user, daemon restart): new tab in the **shown** session (user-initiated, may take focus), run cwd, resuming omp's session by the stored **`session_file`**:
+1. Block alive and ours (latest `tern_state()` says `live`, or `exited` but present, with the run marker): `tern focus <block>`. Verified form (PR2 test 1c). Past `started + max_runtime_s` omp answers no more prompts, so an idle pane is closed first and the session resumed as in step 3; if the close fails it is focused.
+2. Another pane already has the run's chat open (an earlier *Open run*, or a pane Tern restored): `tern focus` it, so two omp never share a session.
+3. Block absent / closed (cap, user, daemon restart): new tab in the **shown** session (user-initiated, may take focus), run cwd, resuming omp's session by the stored **`session_file`**:
 ```lua
 { TERN, "new", "tab", "--json", "--cwd", run.cwd, "--keep-open", "--",
   bins.omp, "--session-dir", run.dir .. "/session", "--resume", run.session_file,
@@ -529,7 +530,7 @@ Implementation: `tern.process.run({TERN, "close", block}, {timeout_ms=8000}, cb)
   "--config", run.dir .. "/omp.yml" }               -- the same overlay as the run had (R7); plus --allow-home if the run had it
 ```
 `--resume <value>` accepts "ID prefix or path, or the picker if omitted" (HELP, DOC:cli-reference); the path form needs no lookup assumptions, while `--session-dir` keeps new turns in the run's folder. `--model` is not passed (session restores its model [INFERENCE V23]); the preamble is not re-sent. `--resume` cannot combine with `--no-session` or a positional prompt-less goal; we pass no prompt. The resumed pane carries no run marker for scheduling purposes (it is a user session, never a tracked run). Row note per UX: "Resumed in a new tab. The original run record is unchanged." If `session_file` is nil/missing: "That run's session was removed, so it can't be reopened."
-3. Run never launched (`blocked`, no block): no pane; UI shows the reason.
+4. Run never launched (`blocked`, no block): no pane; UI shows the reason.
 
 **Stop** (run in `running/needs_input`): Stop = `cancelled/user_stop` ("Stopped by you."), RC C23. **One Stop = host `tern close`** (works everywhere, no window, verified close semantics): the window sends `stop_run` (or the manager block calls the host directly); the host sets `close_requested=true` and `cancel_requested=true`, runs `tern close <block>`, records `cancelled/user_stop`. **Interrupt is M2**: `cx.agents:interrupt(block)` (window API; PR2 verified `stop(tostring(block))` closes the tab, so `stop` is never used) stops the turn but keeps the pane, with `cancel_requested` recorded **first** so the resulting `idle` is classified `cancelled`, not `finished`; it is a separate action beside Stop, not a renaming of Stop (V24: `interrupt` against a `working` omp).
 

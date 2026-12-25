@@ -13,6 +13,7 @@ local fake = {
 	seq = 0,
 	events = {},
 	files = {},
+	mtimes = {}, -- path -> unix time of the last write
 	dirs = { ["/"] = true, ["/d"] = true, ["/p"] = true },
 	kv = {},
 	calls = {},
@@ -359,6 +360,7 @@ function fs.write(path, text)
 		error("tern.fs.write " .. path .. ": No such file or directory")
 	end
 	fake.files[path] = text
+	fake.mtimes[path] = fake.wall()
 end
 function fs.list(path)
 	if not fake.dirs[path] then
@@ -408,6 +410,7 @@ end
 function fake.write(path, text)
 	mkdirs(dirname(path))
 	fake.files[path] = text
+	fake.mtimes[path] = fake.wall()
 end
 function fake.read(path)
 	return fake.files[path]
@@ -468,6 +471,9 @@ function fake.inspect_json()
 	clients[#clients + 1] = { conn = 99, window = "", kind = "cli", since = 0 }
 	j.clients = clients
 	j.panes = json.array({})
+	for id, b in pairs(fake.blocks) do
+		j.panes[#j.panes + 1] = { pane = id, omp_session_file = b.omp_session_file, working = b.working == true }
+	end
 	j.detached = json.array({})
 	return json.encode(j)
 end
@@ -575,6 +581,7 @@ local function tern_new(argv, window)
 	local b = {
 		id = new_id(), title = "omp", cwd = cwd, program = "/bin/zsh", args = { "-c", table.concat(quoted, " ") },
 		command = table.concat(quoted, " "), keep_open = true, live = true,
+		focused = true, -- Tern reports focus per tab: the only block of a tab always has it
 	}
 	fake.blocks[b.id] = b
 	table.insert(tab.blocks, b.id)
@@ -589,6 +596,7 @@ local function tern_new(argv, window)
 	end
 	return ok(string.format('{"session":%.0f,"tab":%.0f,"block":%.0f}\n', session.id, tab.id, b.id))
 end
+fake.tern_new = tern_new
 
 local function find_tab(id)
 	for _, s in ipairs(fake.sessions) do
@@ -693,6 +701,11 @@ local function respond(argv, opts)
 			return fail("tern capture: no block is called `" .. tostring(args[3]) .. "`")
 		end
 		return ok("something failed\n")
+	elseif key == "process" then
+		if not here(tonumber(args[3])) then
+			return fail("tern process: no block is called `" .. tostring(args[3]) .. "`")
+		end
+		return ok(json.encode({ pane = tonumber(args[3]), foreground = fake.blocks[tonumber(args[3])].foreground }))
 	elseif key == "config" then
 		return ok(fake.roles_json)
 	elseif key == "test" then
@@ -704,6 +717,11 @@ local function respond(argv, opts)
 		end
 		local n = tonumber(argv[3]) or #f
 		return ok(#f > n and f:sub(-n) or f)
+	elseif key == "sh" and argv[2] == "-c" and argv[3]:sub(1, 5) == "stat " then
+		if fake.files[argv[5]] == nil then
+			return fail("stat: No such file or directory")
+		end
+		return ok(string.format("%d\n", fake.mtimes[argv[5]]))
 	elseif key == "sh" and argv[2] == "-c" and argv[3] == "command -v omp" then
 		return ok(fake.omp_bin .. "\n")
 	end

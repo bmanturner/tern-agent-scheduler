@@ -13,10 +13,14 @@ export type Facts = {
 	cost: number?,
 	cost_approx: boolean,
 	completed_turn: boolean,
+	unsettled: boolean, -- the last turn ended in a model error, or a message that can start a new turn came after it
+	mark: string, -- changes whenever omp writes to the file
 	tools: number,
 	requests: number,
 	tool: { id: string?, name: string, detail: string? }?, -- last toolCall with no later toolResult
 	quiet: boolean?,
+	replied: boolean?, -- the user wrote after a completed answer; the facts stop at that answer
+	answered_at: number?, -- with `replied`: when that answer was complete (unix seconds)
 }
 
 local session_tail = {}
@@ -177,9 +181,14 @@ local function text_of(content: any): (string, boolean)
 	return table.concat(parts, "\n"), tool
 end
 
+-- True for what the user typed; omp marks the user messages it writes itself with another `attribution`.
+local function from_user(msg: any): boolean
+	return (msg.role == "user" and (msg.attribution == nil or msg.attribution == "user")) or msg.role == "bashExecution" or msg.role == "pythonExecution"
+end
+
 -- Parses the tail text (pure; exposed for tests).
 function session_tail.parse(text: string, truncated: boolean, file: string): Facts
-	local facts: Facts = { session_file = file, cost_approx = truncated, completed_turn = false, tools = 0, requests = 0 }
+	local facts: Facts = { session_file = file, cost_approx = truncated, completed_turn = false, unsettled = false, mark = #text .. "|" .. text:sub(-200), tools = 0, requests = 0 }
 	local pending: { { id: string?, name: string, detail: string? } } = {}
 	local name = file:match("([^/]+)$") or file
 	facts.session_id = name:match("_([^_]+)%.jsonl$")
@@ -187,6 +196,8 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 	local first = true
 	local last_text: string? = nil
 	local last_is_final = false
+	local last_at: number? = nil
+	local last_aborted = false
 	local model_error: string? = nil
 	for line in text:gmatch("[^\n]+") do
 		if first then
@@ -206,8 +217,15 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 		end
 		if m.type == "session" and type(m.id) == "string" then
 			facts.session_id = m.id
+		elseif m.type == "custom_message" then
+			facts.unsettled = true
 		elseif m.type == "message" and type(m.message) == "table" then
 			local msg = m.message
+			facts.unsettled = false
+			if last_is_final and not last_aborted and from_user(msg) then
+				facts.replied, facts.answered_at = true, last_at
+				break
+			end
 			if msg.role == "assistant" then
 				facts.requests += 1
 				if type(msg.content) == "table" then
@@ -236,11 +254,15 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 					last_text = t
 				end
 				last_is_final = (not tool) and t ~= ""
+				last_aborted = msg.stopReason == "aborted"
+				local at = tonumber(msg.completedAt) or tonumber(msg.timestamp)
+				last_at = if at ~= nil then at // 1000 else nil
 				model_error = nil
 				if msg.stopReason == "error" or (msg.stopReason == "aborted" and t == "") then
 					local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
 					model_error = clip(if why ~= "" then why else "the model request failed", const.SUMMARY_MAX)
 					last_is_final = false
+					facts.unsettled = true
 				end
 			else
 				if msg.role == "toolResult" then
@@ -278,6 +300,71 @@ function session_tail.parse(text: string, truncated: boolean, file: string): Fac
 		facts.completed_turn = true
 	end
 	return facts
+end
+
+-- The run's newest session file, or nil. `run_dir` is the absolute run directory.
+function session_tail.file(run_dir: string): string?
+	local name = newest_session_file(run_dir .. "/session")
+	return if name ~= nil then run_dir .. "/session/" .. name else nil
+end
+
+-- GNU stat, else BSD/macOS stat (tern.fs has no mtime).
+local MTIME_SH = 'stat -c %Y -- "$1" 2>/dev/null || stat -f %m -- "$1"'
+
+-- cb(unix seconds a file last changed), or cb(nil) when it can't be read.
+function session_tail.mtime(file: string, cb: (number?) -> ())
+	local ok = pcall(function()
+		(tern :: any).process.run({ "/bin/sh", "-c", MTIME_SH, "sh", file }, { timeout_ms = 3000 }, function(r: any)
+			cb(if r.status == 0 then tonumber((tostring(r.stdout):gsub("%s+$", ""))) else nil)
+		end)
+	end)
+	if not ok then
+		cb(nil)
+	end
+end
+
+-- What happened in a session after `since` (unix seconds): `asked`, the user wrote in it; `waiting`, a tool call has
+-- no result yet (it runs, or omp waits for an answer or an approval). cb(nil) when that can't be told.
+function session_tail.after(file: string, since: number, cb: ({ asked: boolean, waiting: boolean }?) -> ())
+	local ok = pcall(function()
+		(tern :: any).process.run({ "/usr/bin/tail", "-c", tostring(const.JSONL_TAIL_BYTES), file }, { timeout_ms = 8000 }, function(r: any)
+			local text = tostring(r.stdout)
+			if r.status ~= 0 then
+				return cb(nil)
+			end
+			local reaches = #text < const.JSONL_TAIL_BYTES -- the text goes back to `since` or before
+			local asked = false
+			local calls: { [string]: boolean } = {}
+			for line in text:gmatch("[^\n]+") do
+				local okj, m = pcall(function()
+					return (tern :: any).json.decode(line)
+				end)
+				local msg = if okj and type(m) == "table" and m.type == "message" then m.message else nil
+				if type(msg) ~= "table" then
+					continue
+				end
+				local at = tonumber(msg.timestamp)
+				if at ~= nil and at / 1000 <= since then
+					reaches = true
+				elseif from_user(msg) then
+					asked = true
+				elseif msg.role == "assistant" then
+					calls = {}
+					for _, c in ipairs(if type(msg.content) == "table" then msg.content else {}) do
+						if type(c) == "table" and c.type == "toolCall" then
+							calls[tostring(c.id)] = true
+						end
+					end
+				elseif msg.role == "toolResult" then
+					calls[tostring(msg.toolCallId)] = nil
+				end
+			end
+			cb(if reaches or asked then { asked = asked, waiting = next(calls) ~= nil } else nil)
+		end)
+	end)
+	if not ok then
+		cb(nil)
+	end
 end
 
 -- cb(Facts) or cb(nil, why). `run_dir` is the absolute run directory.

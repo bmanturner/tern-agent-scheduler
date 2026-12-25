@@ -121,7 +121,7 @@ print("PASS no working sample in 180 s => failed/no_response")
 -- 4. no window: the session tail shows a completed turn that stopped growing => finished (unobserved)
 session_text = session("Checked everything.\nRESULT: ok", 0.02)
 local run4 = start_run(job)
-fake.advance(90000)
+fake.advance(120000)
 local rec4 = finished(run4)
 assert(rec4.state == "finished" and rec4.reason_code == "ok_unobserved", "unobserved finish: " .. tostring(rec4.state) .. "/" .. tostring(rec4.reason_code))
 assert(rec4.summary == "ok" and rec4.observed == false, "summary from the tail")
@@ -208,7 +208,8 @@ local rec8b = finished(run8b)
 assert(rec8b.state == "cancelled" and rec8b.reason_code == "closed_by_user", "session_ended: " .. tostring(rec8b.state) .. "/" .. tostring(rec8b.reason_code))
 print("PASS session_ended re-reads Tern's state at once")
 
--- 9. finished-pane cap: keep at most settings.max_finished_panes finished run panes, oldest unfocused first
+-- 9. finished-pane cap: keep at most settings.max_finished_panes finished run panes, oldest first,
+-- once their sessions have been quiet for PANE_QUIET_S
 local function our_blocks()
 	local n = 0
 	for _, blk in pairs(fake.blocks) do
@@ -219,6 +220,7 @@ local function our_blocks()
 	return n
 end
 assert(our_blocks() == 4, "four finished panes kept before the cap bites, got " .. our_blocks())
+fake.advance(1800000)
 jobs.set_settings({ max_finished_panes = 2 })
 runner.changed()
 fake.advance(40000)
@@ -264,6 +266,131 @@ assert(run12.state == "running", "unknown finished value does not end the run")
 hold(run12.block, "idle", "RESULT: later", 9)
 assert(finished(run12).state == "finished", "idle hold still finishes it")
 print("PASS unknown finished value waits for the idle hold")
+
+-- 13. nobody watching: a model error omp may retry, or a message that may start another turn, needs a longer quiet
+-- spell than an answer; anything omp writes restarts it.
+do
+	local entries, file
+	local function add(e)
+		table.insert(entries, e)
+		fake.write(file, jsonl(entries))
+	end
+	local function unwatched(name)
+		entries = { { type = "session", id = "sess0001", cwd = "/home/u/proj" } }
+		session_text = jsonl(entries)
+		local r = start_run(jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time()))
+		file = "/d/" .. r.run_dir .. "/session/2026-10-12T10-00-05-000Z_sess0001.jsonl"
+		return r
+	end
+	local function answer(text)
+		return { type = "message", message = { role = "assistant", content = { { type = "text", text = text } } } }
+	end
+	local failed = { type = "message", message = { role = "assistant", content = {}, stopReason = "error", errorMessage = "429 Too Many Requests" } }
+
+	local r = unwatched("retries")
+	add(failed)
+	fake.advance(100000)
+	assert(r.state == "running", "a retry may take over a minute: " .. r.state)
+	add(failed)
+	fake.advance(150000)
+	assert(r.state == "running", "a second, identical error starts the wait over: " .. r.state)
+	add(answer("RESULT: recovered"))
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "recovered", "the retry's answer is the outcome")
+
+	r = unwatched("gives-up")
+	add(failed)
+	fake.advance(240000)
+	assert(finished(r).state == "failed" and finished(r).detail == "429 Too Many Requests", "an error nothing follows still fails the run")
+
+	r = unwatched("woken")
+	add(answer("Waiting for the background job."))
+	add({ type = "custom_message", customType = "async-result", content = "done" })
+	fake.advance(100000)
+	assert(r.state == "running", "the message may start another turn: " .. r.state)
+	fake.advance(140000)
+	assert(finished(r).state == "finished", "nothing came of it")
+
+	r = unwatched("busy-file")
+	add(answer("RESULT: ok"))
+	for _ = 1, 6 do
+		fake.advance(10000)
+		add({ type = "model_usage" })
+	end
+	assert(r.state == "running", "the file still grows: " .. r.state)
+	fake.advance(100000)
+	assert(finished(r).state == "finished", "quiet: finished")
+
+	-- omp can review its own answer and go on well after it
+	r = unwatched("late-turn")
+	fake.advance(30000)
+	add(answer("RESULT: first"))
+	fake.advance(40000)
+	add({ type = "custom_message", customType = "advisor", content = "check the tests" })
+	fake.advance(20000)
+	add(answer("RESULT: second"))
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
+end
+print("PASS unobserved runs wait out retries and follow-up turns")
+
+-- 14. nobody watching: a message from the user after the answer ends the run with that answer.
+do
+	local entries, file
+	local function add(role, text, extra)
+		local m = { role = role, content = { { type = "text", text = text } }, timestamp = fake.wall() * 1000 }
+		for k, v in pairs(extra or {}) do
+			m[k] = v
+		end
+		table.insert(entries, { type = "message", message = m })
+		fake.write(file, jsonl(entries))
+		return fake.wall()
+	end
+	local function unwatched(name)
+		entries = { { type = "session", id = "sess0001", cwd = "/home/u/proj" } }
+		session_text = jsonl(entries)
+		local r = start_run(jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time()))
+		file = "/d/" .. r.run_dir .. "/session/2026-10-12T10-00-05-000Z_sess0001.jsonl"
+		add("user", "do it", { attribution = "user" }) -- the launch prompt
+		return r
+	end
+	local r = unwatched("user-replies")
+	fake.advance(30000)
+	local answered = add("assistant", "RESULT: FAILED - x", { usage = { cost = { total = 0.5 } } })
+	fake.advance(30000)
+	assert(r.state == "running", "the launch prompt is not a reply")
+	add("user", "try again", { attribution = "user" })
+	add("assistant", "RESULT: ok", { usage = { cost = { total = 2 } } })
+	fake.advance(20000)
+	local rec = finished(r)
+	assert(rec.state == "failed" and rec.summary == "x" and rec.cost == 0.5, "the run's own answer counts: " .. rec.state .. "/" .. tostring(rec.summary))
+	assert(rec.ended == answered, "ended with its answer")
+
+	r = unwatched("steered")
+	fake.advance(30000)
+	add("assistant", "RESULT: first")
+	table.insert(entries, { type = "custom_message", customType = "advisor", content = "check" })
+	add("user", "go on", { attribution = "agent" }) -- omp's own
+	fake.advance(20000)
+	assert(r.state == "running", "omp's own message is not a reply: " .. r.state)
+	add("assistant", "RESULT: second")
+	fake.advance(100000)
+	assert(finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
+
+	-- interrupted in the middle of a sentence, then told how to go on: still the run
+	r = unwatched("interrupted")
+	fake.advance(30000)
+	add("assistant", "I will start with", { stopReason = "aborted" })
+	add("user", "use the other branch", { attribution = "user" })
+	add("assistant", "", { content = { { type = "toolCall", id = "t1", name = "bash" } }, stopReason = "toolUse" })
+	fake.advance(100000)
+	assert(r.state == "running", "an interrupted answer is not the outcome: " .. r.state)
+	add("toolResult", "ok", { toolCallId = "t1" })
+	add("assistant", "RESULT: done")
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "done", "the later answer is: " .. tostring(finished(r).summary))
+end
+print("PASS a reply from the user ends an unobserved run")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

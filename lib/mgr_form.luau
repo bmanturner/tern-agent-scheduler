@@ -463,6 +463,11 @@ function F.only_when_input(form: Form): conditions.Input
 	return input
 end
 
+-- Whether a one-time When is read afresh: it was picked again, or a finished one-shot is being made active.
+local function new_time(form: Form): boolean
+	return form.touched.when == true or (form.was_done == true and form.enabled)
+end
+
 function F.input(form: Form): validate.JobInput
 	local home = C.home()
 	local cwd = expand(form.folder.text)
@@ -470,6 +475,7 @@ function F.input(form: Form): validate.JobInput
 		name = form.name.text,
 		prompt = form.prompt.text,
 		when = form.when.text,
+		new_time = new_time(form),
 		role = form.role,
 		cwd = form.folder.text,
 		approval = form.approval,
@@ -565,7 +571,13 @@ function F.preview(form: Form): string
 	if text == "" then
 		return "For example weekdays 9am, every 2h, in 30m, or a cron like 0 9 * * 1-5."
 	end
-	local rec = schedule.parse(text, now)
+	local job: any = if form.id ~= nil then jobs.get(form.id) else nil
+	local rec: any
+	if job ~= nil and validate.keeps_schedule(job.schedule, form.when.text, new_time(form)) then
+		rec = job.schedule
+	else
+		rec = schedule.parse(text, now)
+	end
 	if rec == nil then
 		return ""
 	end
@@ -577,7 +589,7 @@ function F.preview(form: Form): string
 		return string.format("Once · %s (%s) · runs one time, then stays here as finished · %s", C.abs(at), C.in_text(at, now), tz)
 	elseif rec.kind == "interval" then
 		local secs: number = rec.secs or 0
-		local anchor = now - now % 60
+		local anchor: number = rec.anchor_at or now - now % 60
 		local ups: { number } = {}
 		local t = now
 		for _ = 1, 3 do
@@ -1751,6 +1763,7 @@ function F.snapshot(form: Form): { [string]: any }
 		draft_path = form.draft_path,
 		draft_seed = form.draft_seed,
 		was_done = form.was_done,
+		when_touched = form.touched.when == true,
 		return_to = form.return_to,
 		orig = form.orig,
 	}
@@ -1862,6 +1875,7 @@ function F.restore(state: State, saved: any): boolean
 	form.draft_path = str(s.draft_path)
 	form.draft_seed = str(s.draft_seed)
 	form.was_done = s.was_done == true
+	form.touched.when = s.when_touched == true
 	start(state, form)
 	form.return_to = str(s.return_to)
 	return true

@@ -45,13 +45,18 @@ local ALLOWED: { [string]: { [string]: boolean } } = {
 }
 
 type Item = { run: Run?, raw: string? }
-type File = { items: { Item }, index: { [string]: Run } }
+-- What a day's runs used up, for the limits condition.
+export type Spent = { runs: number, usd: number, unknown: number }
+-- `pruned`: per local day, what the records that left the file had used (its own line, `{"pruned": …}`).
+type File = { items: { Item }, index: { [string]: Run }, pruned: { [string]: Spent } }
 
 local files: { [string]: File } = {}
 -- in-flight runs by run id (includes runs created but not yet saved)
 local inflight_index: { [string]: Run } = {}
 -- deleted jobs (F23/F54): ledger reads and writes are suppressed for these ids
 local removed_jobs: { [string]: boolean } = {}
+-- records pruned from their file: a later save of one still held elsewhere must not bring it back
+local dropped: { [Run]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 
 local function home(): string
 	local ok, h = pcall(function()
@@ -81,7 +86,7 @@ end
 -- ---------- load / write ----------
 
 local function parse_text(text: string): File
-	local f: File = { items = {}, index = {} }
+	local f: File = { items = {}, index = {}, pruned = {} }
 	local lines: { string } = {}
 	for line in text:gmatch("[^\n]+") do
 		table.insert(lines, line)
@@ -99,6 +104,8 @@ local function parse_text(text: string): File
 			end
 			table.insert(f.items, { run = v })
 			f.index[v.run_id] = v
+		elseif ok and type(v) == "table" and type(v.pruned) == "table" then
+			f.pruned = v.pruned
 		elseif i < #lines then
 			table.insert(f.items, { raw = line }) -- EN §2.2.7: keep other bad lines verbatim
 		end
@@ -146,6 +153,59 @@ local function remove_run_dir(run: Run)
 	end
 end
 
+local COUNTED = { launching = true, running = true, needs_input = true, finished = true, failed = true, timed_out = true, cancelled = true }
+
+-- Local calendar day of a time, e.g. "2026-10-12"; folding of AI skips never crosses it.
+function ledger.day_key(t: number): string
+	local w = cron.clock.date("*t", t)
+	return string.format("%04d-%02d-%02d", w.year, w.month, w.day)
+end
+
+-- Adds what a run used to `days`, keyed by local day. AI check spend counts toward dollars whatever the record's
+-- state, never toward runs; test runs don't count.
+function ledger.add_spent(days: { [string]: Spent }, r: Run)
+	local function on(t: number): Spent
+		local key = ledger.day_key(t)
+		local d = days[key]
+		if d == nil then
+			d = { runs = 0, usd = 0, unknown = 0 }
+			days[key] = d
+		end
+		return d
+	end
+	local check_cost = tonumber(r.cond_cost)
+	local check_at = tonumber(r.ended) or tonumber(r.created) or tonumber(r.slot)
+	if check_cost ~= nil and check_at ~= nil then
+		on(check_at).usd += check_cost
+	end
+	local at = tonumber(r.started) or (if r.state == "launching" then tonumber(r.created) else nil)
+	if r.trigger == "test" or COUNTED[tostring(r.state)] ~= true or at == nil then
+		return
+	end
+	local d = on(at)
+	d.runs += 1
+	local cost = tonumber(r.cost)
+	if cost ~= nil then
+		d.usd += cost
+	else
+		d.unknown += 1
+	end
+end
+
+-- A record is leaving the file: its run dir goes, what it used stays counted (a week is the longest limit).
+local function drop_record(f: File, run: Run)
+	f.index[run.run_id] = nil
+	dropped[run] = true
+	remove_run_dir(run)
+	ledger.add_spent(f.pruned, run)
+	local oldest = ledger.day_key(os.time() - 8 * 86400)
+	for day in pairs(f.pruned) do
+		if day < oldest then
+			f.pruned[day] = nil
+		end
+	end
+end
+
 -- Oldest terminal record index, or nil.
 local function oldest_terminal(f: File): number?
 	local best: number? = nil
@@ -169,6 +229,9 @@ local function write_file(job_id: string, f: File): boolean
 		for i, item in ipairs(f.items) do
 			lines[i] = encode_line(item)
 		end
+		if next(f.pruned) ~= nil then
+			table.insert(lines, 1, (tern :: any).json.encode({ pruned = f.pruned }))
+		end
 		local text = #lines > 0 and (table.concat(lines, "\n") .. "\n") or ""
 		if #text <= limit then
 			local ok = store.safe_write(file_path(job_id), text, const.CAP_LEDGER)
@@ -181,8 +244,7 @@ local function write_file(job_id: string, f: File): boolean
 		end
 		local item = table.remove(f.items, idx) :: Item
 		if item.run ~= nil then
-			f.index[item.run.run_id] = nil
-			remove_run_dir(item.run)
+			drop_record(f, item.run)
 		end
 	end
 end
@@ -196,11 +258,6 @@ local function day_time(t: number): string
 	return string.format("%s %s", DAYS[(w.wday or 1)] or "", timefmt.clock(w.hour, w.min))
 end
 ledger.day_time = day_time
--- Local calendar day of a time, e.g. "2026-10-12"; folding of AI skips never crosses it.
-function ledger.day_key(t: number): string
-	local w = cron.clock.date("*t", t)
-	return string.format("%04d-%02d-%02d", w.year, w.month, w.day)
-end
 
 local function dur(s: number): string
 	s = math.max(0, math.floor(s))
@@ -384,6 +441,9 @@ function ledger.save(run: Run): boolean
 	if removed_jobs[job_id] == true and files[job_id] == nil then
 		return true -- deleted job: don't recreate its file
 	end
+	if dropped[run] then
+		return true
+	end
 	local f = load_file(job_id)
 	local id = tostring(run.run_id)
 	if f.index[id] == nil then
@@ -485,6 +545,21 @@ function ledger.get(run_id: string): Run?
 	return f.index[run_id]
 end
 
+-- What a job's runs used per local day, back to at least a week ago, records already pruned included.
+function ledger.spent(job_id: string): { [string]: Spent }
+	local f = load_file(job_id)
+	local days: { [string]: Spent } = {}
+	for day, d in pairs(f.pruned) do
+		days[day] = { runs = d.runs, usd = d.usd, unknown = d.unknown }
+	end
+	for _, item in ipairs(f.items) do
+		if item.run ~= nil then
+			ledger.add_spent(days, item.run)
+		end
+	end
+	return days
+end
+
 -- Newest first. job_id nil = every job (ledger/_drafts included).
 function ledger.recent(job_id: string?, n: number): { Run }
 	local out: { Run } = {}
@@ -562,8 +637,7 @@ function ledger.prune(job_id: string, settings: { [string]: any }, now: number):
 	local removed = 0
 	for _, item in ipairs(f.items) do
 		if item.run ~= nil and drop[item.run] then
-			f.index[item.run.run_id] = nil
-			remove_run_dir(item.run)
+			drop_record(f, item.run)
 			removed += 1
 		else
 			table.insert(kept, item)
@@ -578,6 +652,22 @@ end
 -- nothing reads it (ledger.recent) or writes it (ledger.save) until restore_job or remove_job.
 function ledger.hide_job(job_id: string)
 	removed_jobs[job_id] = true
+end
+
+-- True for a job deleted since this load (an undo clears it).
+function ledger.removed(job_id: string): boolean
+	return removed_jobs[job_id] == true
+end
+
+-- Ids of the blocks the job's runs were launched in (Tern keeps them across a restart).
+function ledger.blocks(job_id: string): { string }
+	local out: { string } = {}
+	for _, item in ipairs(load_file(job_id).items) do
+		if item.run ~= nil and item.run.block ~= nil then
+			table.insert(out, tostring(item.run.block))
+		end
+	end
+	return out
 end
 
 -- Undo of a delete: lift the tombstone and write whatever async callbacks changed meanwhile.

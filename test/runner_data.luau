@@ -87,6 +87,8 @@ print("PASS F54 undo restores run history")
 -- a delete that is not undone is purged once the window passes
 assert(jobs.delete(keep.id, os.time()))
 fake.advance((const.UNDO_DELETE_S + 2) * 1000)
+assert(jobs.removed()[1].id == keep.id and jobs.removed()[1].undo == false, "handed over to the pane check")
+jobs.purge_removed(keep.id)
 assert(fake.files["/d/ledger/" .. keep.id .. ".jsonl"] == nil and fake.files[run_file] == nil, "purged after the window")
 assert(jobs.undo_delete(os.time()) == nil, "no undo after the window")
 assert(ledger.save(run) == true and fake.files["/d/ledger/" .. keep.id .. ".jsonl"] == nil, "late save doesn't recreate the ledger")
@@ -94,3 +96,106 @@ print("PASS F54 purge after the undo window")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
+
+-- F20: re-arming a one-shot with the same words reads them again; an untouched When keeps the stored time.
+do
+	local again = assert(jobs.create({ name = "again", prompt = "x", when = "in 2h", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local first_at = again.schedule.run_at
+	fake.jump_wall(3600)
+	assert(jobs.update(again.id, { when = "in 2h", new_time = true }, nil, os.time()))
+	assert(again.schedule.run_at == first_at + 3600 and jobs.state(again.id).next_run == first_at + 3600, "pending: counted from now")
+	jobs.pause(again.id, nil)
+	jobs.state(again.id).done = true
+	fake.jump_wall(3 * 3600)
+	assert(jobs.update(again.id, { when = "in 2h", enabled = false }, "new prompt", os.time()))
+	assert(again.schedule.run_at == first_at + 3600 and jobs.state(again.id).done == true, "a finished job edited elsewhere stays finished")
+	assert(jobs.update(again.id, { when = "in 2h", enabled = true, new_time = true }, nil, os.time()))
+	assert(again.schedule.run_at > os.time() and jobs.state(again.id).next_run == again.schedule.run_at, "finished: runs again")
+	assert(jobs.state(again.id).done ~= true and again.enabled == true, "active again")
+end
+print("PASS F20 the same words re-arm a one-shot")
+
+-- Limits count every run of the day or week, including those retention has dropped from the ledger.
+do
+	local cond_eval = __mods.cond_eval
+	fake.set_wall(fake.chicago(2026, 10, 14, 8, 0, 0)) -- Wednesday
+	local lj = assert(jobs.create({ name = "limited", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local n = 0
+	local function add(count, fields, state)
+		for _ = 1, count do
+			n += 1
+			local r = ledger.new(lj, { run_id = string.format("r_%s_%d", lj.id:sub(3), n), trigger = fields.trigger or "schedule", slot = os.time(), now = os.time() })
+			if state == "skipped" then
+				assert(ledger.transition(r, "skipped", "cond_ask", { cond_text = "no", cond_cost = fields.cond_cost }, os.time()))
+			else
+				ledger.transition(r, "launching", nil, {}, os.time())
+				ledger.transition(r, "running", nil, { started = os.time() }, os.time())
+				ledger.transition(r, "finished", "ok", { cost = fields.cost, last_message = string.rep("m", 1800) }, os.time())
+			end
+			fake.jump_wall(60)
+		end
+	end
+	local function check(what, per, runs, usd, unknown)
+		local s = cond_eval.spend(lj.id, per, os.time())
+		assert(s.runs == runs and math.abs(s.usd - usd) < 1e-6 and s.unknown == unknown, string.format("%s: %d runs, $%.2f, %d unknown", what, s.runs, s.usd, s.unknown))
+	end
+	add(5, { cost = 1 }) -- counted for the week only, once it is Thursday
+	fake.set_wall(fake.chicago(2026, 10, 15, 8, 0, 0))
+	add(90, { cost = 1 })
+	add(2, {})
+	add(3, { cost = 1, trigger = "test" })
+	add(4, { cond_cost = 0.25 }, "skipped")
+	assert(#ledger.recent(lj.id, 1000) < 104, "the size cap dropped some")
+	check("size cap, day", "day", 92, 91, 2)
+	ledger.prune(lj.id, { retain_runs = 1, retain_days = 90 }, os.time())
+	assert(#ledger.recent(lj.id, 1000) == 1, "one record left")
+	check("retention, day", "day", 92, 91, 2)
+	check("retention, week", "week", 97, 96, 2)
+	-- the counts are in the ledger file, so they outlive a restart
+	rawset(__mods, "ledger", nil)
+	rawset(__mods, "cond_eval", nil)
+	ledger, cond_eval = __mods.ledger, __mods.cond_eval
+	check("after a restart", "week", 97, 96, 2)
+	fake.set_wall(fake.chicago(2026, 10, 19, 8, 0, 0)) -- next Monday
+	check("next week", "week", 0, 0, 0)
+end
+print("PASS limits count runs that left the ledger")
+
+-- A failed edit puts the old prompt back.
+do
+	local ej = assert(jobs.create({ name = "edit-fails", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "the old prompt", "user", os.time()))
+	local write = tern.fs.write
+	tern.fs.write = function(path, text)
+		if path == "/d/jobs.json" then
+			error("disk full")
+		end
+		return write(path, text)
+	end
+	local saved = jobs.update(ej.id, { name = "edit-failed" }, "the new prompt", os.time())
+	tern.fs.write = write
+	assert(saved == nil and jobs.get(ej.id).name == "edit-fails", "edit refused")
+	assert(jobs.prompt(ej.id) == "the old prompt", "prompt restored: " .. tostring(jobs.prompt(ej.id)))
+end
+print("PASS a failed edit keeps the old prompt")
+
+-- A record that pushes itself out of a full ledger stays out, whoever saves it next.
+do
+	local fj = assert(jobs.create({ name = "full", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local oldest
+	for i = 1, 3 do
+		local r = ledger.new(fj, { run_id = "r_" .. fj.id:sub(3) .. "_" .. i, trigger = "manual", slot = os.time(), now = os.time() })
+		assert(ledger.transition(r, "launching", nil, {}, os.time()))
+		assert(ledger.transition(r, "running", nil, { started = os.time() }, os.time()))
+		assert(ledger.transition(r, "finished", "ok", { cost = 1, notes = { string.rep("x", 30000) } }, os.time()))
+		oldest = oldest or r
+		fake.jump_wall(60)
+	end
+	oldest.notes = { string.rep("x", 60000) }
+	ledger.save(oldest)
+	assert(ledger.get(oldest.run_id) == nil, "pruned by its own save")
+	oldest.notes, oldest.pane_closed_at = nil, os.time()
+	ledger.save(oldest)
+	local s = __mods.cond_eval.spend(fj.id, "day", os.time())
+	assert(s.runs == 3 and s.usd == 3, string.format("counted once: %d runs, $%.2f", s.runs, s.usd))
+end
+print("PASS a pruned run is not counted twice")

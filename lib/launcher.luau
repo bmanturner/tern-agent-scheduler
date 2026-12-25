@@ -519,7 +519,7 @@ local function pump()
 				end
 				local text = tostring(r and r.stdout or "") .. tostring(r and r.stderr or "")
 				if text:find("no sessions", 1, true) then
-					state = { sessions = {}, session_ids = {}, blocks = {}, by_run = {}, windows = {} }
+					state = { sessions = {}, session_ids = {}, blocks = {}, by_run = {}, panes = {}, windows = {} }
 				elseif text:find("no Tern is running", 1, true) then
 					return failed(n, "tern_unreachable", "Tern's session service isn't reachable.")
 				else
@@ -579,7 +579,7 @@ local function pump()
 				end)
 			end
 			launch(verb)
-		end)
+		end, req.window)
 	end
 	-- images are staged once, before the files: launch retries reuse them
 	launcher.stage_images(req, function()

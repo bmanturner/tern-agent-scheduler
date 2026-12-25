@@ -90,3 +90,38 @@ do
 	assert(f2.editing == nil and f2.focus == "folder", "a click on Folder leaves the When edit")
 end
 print("PASS no focus trap after a validation error")
+
+-- The When hint shows the time Save will store: the stored one until When is picked again or a finished job is activated.
+do
+	local jobs, C = __mods.jobs, __mods.mgr_common
+	fake.dirs["/home/u/proj"] = true
+	fake.set_wall(fake.chicago(2026, 10, 12, 10, 0, 0))
+	assert(jobs.load(os.time()) == "ok")
+	local function edit(id)
+		local s = { cx = { render = function() end, focus = function() end, cols = 100 } }
+		F.open_edit(s, id)
+		return s
+	end
+	local function hint_has(form, at)
+		return F.preview(form):find(C.abs(at), 1, true) ~= nil
+	end
+	local j = assert(jobs.create({ name = "soon", prompt = "x", when = "in 2h", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local stored = j.schedule.run_at
+	fake.jump_wall(3600)
+	local s = edit(j.id)
+	assert(hint_has(s.form, stored) and F.input(s.form).new_time == false, "stored time: " .. F.preview(s.form))
+	F.set_when(s, "in 2h")
+	assert(hint_has(s.form, stored + 3600) and F.input(s.form).new_time == true, "picked again: " .. F.preview(s.form))
+	local saved = F.snapshot(s.form)
+	local back = { cx = s.cx }
+	assert(F.restore(back, saved) and hint_has(back.form, stored + 3600), "kept across a reload")
+	-- finished
+	jobs.pause(j.id, nil)
+	jobs.state(j.id).done = true
+	fake.jump_wall(2 * 3600)
+	s = edit(j.id)
+	assert(hint_has(s.form, stored) and F.input(s.form).new_time == false, "finished: its past time")
+	s.form.enabled = true
+	assert(hint_has(s.form, stored + 3 * 3600) and F.input(s.form).new_time == true, "activated: a new time: " .. F.preview(s.form))
+end
+print("PASS When hint matches what Save stores")

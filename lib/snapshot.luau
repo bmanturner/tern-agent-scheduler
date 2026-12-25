@@ -23,6 +23,7 @@ local rev = 0
 local rev_seeded = false
 local last_snap: { [string]: any }? = nil
 local last_hot: { [string]: any }? = nil
+local written: string? = nil -- the snapshot.json last written, encoded without its rev and times
 local RECENT_MAX = 30
 local FAILED_UNSEEN_DAYS = 7
 
@@ -132,10 +133,10 @@ local function recent_entries(now: number): ({ any }, number)
 	return out, unseen
 end
 
--- Writes snapshot.json and kv "hot" (bumps rev). Safe to call often; kv failures are swallowed.
+-- Writes kv "hot" (the heartbeat) and, when it changed, snapshot.json under a new rev. Safe to call often; kv failures
+-- are swallowed.
 function snapshot.publish(view: View, now: number)
 	seed_rev()
-	rev += 1
 	local home = jobs.home()
 	local paused_all = jobs.paused_all()
 	local job_rows, nxt = job_entries(paused_all, home)
@@ -172,11 +173,8 @@ function snapshot.publish(view: View, now: number)
 	local snap: { [string]: any } = {
 		format = 1,
 		time_format = timefmt.get(),
-		rev = rev,
-		at = now,
 		paused_all = paused_all,
 		health = health,
-		hb = now,
 		setup_ok = view.setup_ok,
 		jobs = array(job_rows),
 		inflight = array(inflight),
@@ -195,7 +193,11 @@ function snapshot.publish(view: View, now: number)
 		snap.recent = array(recent)
 		text = (tern :: any).json.encode(snap)
 	end
-	store.write_text("snapshot.json", text)
+	if text ~= written then
+		rev += 1
+		snap.rev, snap.at, snap.hb = rev, now, now
+		written = if store.write_text("snapshot.json", (tern :: any).json.encode(snap)) then text else nil
+	end
 
 	local hot: { [string]: any } = {
 		v = 1,
