@@ -212,6 +212,32 @@ runner.stop(runs(held)[1].run_id)
 fake.advance(5000)
 print("PASS a waiting run doesn't poll Tern")
 
+-- "Skip missed runs": a one-shot that is due on time gets the same wait for a free slot as any run.
+assert(jobs.set_settings({ max_concurrent = 1 }))
+local function wait_for_slot(name, catch_up, ms)
+	assert(runner.run_now(busy.id))
+	fake.advance(10000)
+	local j = one_shot(name, "in 2m", { catch_up = catch_up })
+	assert(fake.run_until(function()
+		return #runs(j) == 1
+	end, 240000, 1000), "claimed")
+	fake.advance(ms)
+	return j
+end
+local function free_slot()
+	runner.stop(ledger.recent(busy.id, 1)[1].run_id)
+	fake.advance(20000)
+end
+local waits = wait_for_slot("w-skip", "skip", 300000)
+free_slot()
+assert(runs(waits)[1].state == "running", "5 min for a slot: runs: " .. runs(waits)[1].state)
+runner.stop(runs(waits)[1].run_id)
+fake.advance(5000)
+waits = wait_for_slot("w-skip-long", "skip", 620000)
+assert(runs(waits)[1].state == "missed", "no slot in 10 min: missed: " .. runs(waits)[1].state)
+free_slot()
+print("PASS a skip one-shot waits for a slot too")
+
 -- The claim reached the ledger but not state.json, and Tern restarted: the slot is claimed again. (Last: it replaces
 -- every module, as a new VM would.)
 do
