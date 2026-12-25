@@ -55,6 +55,8 @@ local files: { [string]: File } = {}
 local inflight_index: { [string]: Run } = {}
 -- deleted jobs (F23/F54): ledger reads and writes are suppressed for these ids
 local removed_jobs: { [string]: boolean } = {}
+-- records pruned from their file: a later save of one still held elsewhere must not bring it back
+local dropped: { [Run]: boolean } = setmetatable({}, { __mode = "k" }) :: any
 
 local function home(): string
 	local ok, h = pcall(function()
@@ -193,6 +195,7 @@ end
 -- A record is leaving the file: its run dir goes, what it used stays counted (a week is the longest limit).
 local function drop_record(f: File, run: Run)
 	f.index[run.run_id] = nil
+	dropped[run] = true
 	remove_run_dir(run)
 	ledger.add_spent(f.pruned, run)
 	local oldest = ledger.day_key(os.time() - 8 * 86400)
@@ -437,6 +440,9 @@ function ledger.save(run: Run): boolean
 	local job_id = tostring(run.job_id)
 	if removed_jobs[job_id] == true and files[job_id] == nil then
 		return true -- deleted job: don't recreate its file
+	end
+	if dropped[run] then
+		return true
 	end
 	local f = load_file(job_id)
 	local id = tostring(run.run_id)

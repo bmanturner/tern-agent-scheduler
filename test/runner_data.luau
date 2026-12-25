@@ -175,3 +175,25 @@ do
 	assert(jobs.prompt(ej.id) == "the old prompt", "prompt restored: " .. tostring(jobs.prompt(ej.id)))
 end
 print("PASS a failed edit keeps the old prompt")
+
+-- A record that pushes itself out of a full ledger stays out, whoever saves it next.
+do
+	local fj = assert(jobs.create({ name = "full", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local oldest
+	for i = 1, 3 do
+		local r = ledger.new(fj, { run_id = "r_" .. fj.id:sub(3) .. "_" .. i, trigger = "manual", slot = os.time(), now = os.time() })
+		assert(ledger.transition(r, "launching", nil, {}, os.time()))
+		assert(ledger.transition(r, "running", nil, { started = os.time() }, os.time()))
+		assert(ledger.transition(r, "finished", "ok", { cost = 1, notes = { string.rep("x", 30000) } }, os.time()))
+		oldest = oldest or r
+		fake.jump_wall(60)
+	end
+	oldest.notes = { string.rep("x", 60000) }
+	ledger.save(oldest)
+	assert(ledger.get(oldest.run_id) == nil, "pruned by its own save")
+	oldest.notes, oldest.pane_closed_at = nil, os.time()
+	ledger.save(oldest)
+	local s = __mods.cond_eval.spend(fj.id, "day", os.time())
+	assert(s.runs == 3 and s.usd == 3, string.format("counted once: %d runs, $%.2f", s.runs, s.usd))
+end
+print("PASS a pruned run is not counted twice")

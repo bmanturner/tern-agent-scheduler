@@ -8,3 +8,4 @@ PASS no errors
 PASS F20 the same words re-arm a one-shot
 PASS limits count runs that left the ledger
 PASS a failed edit keeps the old prompt
+PASS a pruned run is not counted twice
