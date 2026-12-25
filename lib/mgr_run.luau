@@ -22,6 +22,17 @@ local function start(state: State, job_id: string, opts: { override: string?, to
 	end
 end
 
+-- Where the keyboard is: mode, open sheet, selected row and open job.
+local function place(state: State): string
+	local sel, detail, sheet = state.sel, state.detail, state.sheet
+	return table.concat({
+		state.mode,
+		if sheet ~= nil then sheet.kind else "",
+		if sel ~= nil then sel.sec .. "/" .. sel.key else "",
+		if detail ~= nil then detail.job_id else "",
+	}, "|")
+end
+
 function R.run_now(state: State, job_id: string, opts: { override: string?, toast: boolean })
 	local job: any = jobs.get(job_id)
 	if job == nil then
@@ -32,10 +43,17 @@ function R.run_now(state: State, job_id: string, opts: { override: string?, toas
 		return
 	end
 	C.notice(state, "Checking conditions…")
+	local from = place(state)
 	runner.check_conditions(job_id, function(v: any)
 		if v.ok then
 			state.notice = nil
 			start(state, job_id, opts)
+			C.render(state)
+			return
+		end
+		if place(state) ~= from then
+			-- the user moved on: a dialog here would take the keys they are typing
+			C.notice(state, string.format("%s didn't start: %s.", job.name, tostring(v.text or "a condition said no")))
 			C.render(state)
 			return
 		end
