@@ -363,7 +363,7 @@ local function check_pane(st: tern_state.State, p: RunPane, since: number, cb: (
 		if ours then
 			check_session()
 		else
-			cb("other")
+			cb(if ours == nil then "used" else "other")
 		end
 	end)
 end
@@ -2247,6 +2247,37 @@ local function past_deadline(st: tern_state.State, blk: tern_state.Block, run: R
 	return wall() >= started + (tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S)
 end
 
+-- cb(block) for the pane other than `except` whose omp already has run `key`'s chat open: a tab that resumed it, or one
+-- Tern restored. cb(nil) without one.
+local function find_open_chat(st: tern_state.State, key: string, except: tern_state.Block?, cb: (tern_state.Block?) -> ())
+	local restored: { tern_state.Block } = {}
+	for id, blk in pairs(st.blocks) do
+		if blk == except or blk.exited ~= nil then
+			continue
+		end
+		local file = if st.panes[id] ~= nil then st.panes[id].session_file else nil
+		local ours = file ~= nil and tern_state.session_run(file) == key
+		if (ours or file == nil) and tern_state.resumes(blk, key) then
+			return cb(blk)
+		elseif ours then
+			table.insert(restored, blk)
+		end
+	end
+	local function step(i: number)
+		local blk, b = restored[i], tern_bin()
+		if blk == nil or b == nil then
+			return cb(blk)
+		end
+		tern_state.runs_session(b, blk, key, function(runs)
+			if runs == false then
+				return step(i + 1) -- its omp ended and left a shell
+			end
+			cb(blk)
+		end)
+	end
+	step(1)
+end
+
 -- LA §10: focus the live pane, else resume the session in a new tab of the requesting window. A pane whose omp is
 -- past its deadline is closed and resumed the same way.
 -- cb(ok, err, elsewhere) is optional; `elsewhere` is true when the pane was shown in another window than the
@@ -2273,10 +2304,7 @@ function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ()
 		end
 		local key = tostring(run.job_id) .. "/" .. tostring(run.run_id)
 		local blk = st.by_run[key]
-		if blk == nil then
-			return launcher.resume(run, found, from, done)
-		end
-		local function focus()
+		local function focus(blk: tern_state.Block)
 			proc(tern_state.with_window({ found.tern, "focus", blk.id }, blk.window), { timeout_ms = 8000 }, function(r)
 				if r.status ~= 0 then
 					return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
@@ -2284,15 +2312,22 @@ function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ()
 				done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
 			end)
 		end
-		if not past_deadline(st, blk, run) then
-			return focus()
+		if blk ~= nil and not past_deadline(st, blk, run) then
+			return focus(blk)
 		end
-		close_block(run, blk.id, function(closed)
-			if closed then
-				launcher.resume(run, found, from, done)
-			else
-				focus() -- still open: resuming too would run two omp on one session
+		find_open_chat(st, key, blk, function(chat)
+			if chat ~= nil then
+				return focus(chat)
+			elseif blk == nil then
+				return launcher.resume(run, found, from, done)
 			end
+			close_block(run, blk.id, function(closed)
+				if closed then
+					launcher.resume(run, found, from, done)
+				else
+					focus(blk) -- still open: resuming too would run two omp on one session
+				end
+			end)
 		end)
 	end)
 end

@@ -520,8 +520,9 @@ Implementation: `tern.process.run({TERN, "close", block}, {timeout_ms=8000}, cb)
 ## 10. Open run / Stop / Run now
 
 **Open run** (UX; window intent `open_run`, executed by the host; RC C22):
-1. Block alive and ours (latest `tern_state()` says `live`, or `exited` but present, with the run marker): `tern focus <block>`. Verified form (PR2 test 1c). Past `started + max_runtime_s` omp answers no more prompts, so an idle pane is closed first and step 2 applies; if the close fails it is focused.
-2. Block absent / closed (cap, user, daemon restart): new tab in the **shown** session (user-initiated, may take focus), run cwd, resuming omp's session by the stored **`session_file`**:
+1. Block alive and ours (latest `tern_state()` says `live`, or `exited` but present, with the run marker): `tern focus <block>`. Verified form (PR2 test 1c). Past `started + max_runtime_s` omp answers no more prompts, so an idle pane is closed first and the session resumed as in step 3; if the close fails it is focused.
+2. Another pane already has the run's chat open (an earlier *Open run*, or a pane Tern restored): `tern focus` it, so two omp never share a session.
+3. Block absent / closed (cap, user, daemon restart): new tab in the **shown** session (user-initiated, may take focus), run cwd, resuming omp's session by the stored **`session_file`**:
 ```lua
 { TERN, "new", "tab", "--json", "--cwd", run.cwd, "--keep-open", "--",
   bins.omp, "--session-dir", run.dir .. "/session", "--resume", run.session_file,
@@ -529,7 +530,7 @@ Implementation: `tern.process.run({TERN, "close", block}, {timeout_ms=8000}, cb)
   "--config", run.dir .. "/omp.yml" }               -- the same overlay as the run had (R7); plus --allow-home if the run had it
 ```
 `--resume <value>` accepts "ID prefix or path, or the picker if omitted" (HELP, DOC:cli-reference); the path form needs no lookup assumptions, while `--session-dir` keeps new turns in the run's folder. `--model` is not passed (session restores its model [INFERENCE V23]); the preamble is not re-sent. `--resume` cannot combine with `--no-session` or a positional prompt-less goal; we pass no prompt. The resumed pane carries no run marker for scheduling purposes (it is a user session, never a tracked run). Row note per UX: "Resumed in a new tab. The original run record is unchanged." If `session_file` is nil/missing: "That run's session was removed, so it can't be reopened."
-3. Run never launched (`blocked`, no block): no pane; UI shows the reason.
+4. Run never launched (`blocked`, no block): no pane; UI shows the reason.
 
 **Stop** (run in `running/needs_input`): Stop = `cancelled/user_stop` ("Stopped by you."), RC C23. **One Stop = host `tern close`** (works everywhere, no window, verified close semantics): the window sends `stop_run` (or the manager block calls the host directly); the host sets `close_requested=true` and `cancel_requested=true`, runs `tern close <block>`, records `cancelled/user_stop`. **Interrupt is M2**: `cx.agents:interrupt(block)` (window API; PR2 verified `stop(tostring(block))` closes the tab, so `stop` is never used) stops the turn but keeps the pane, with `cancel_requested` recorded **first** so the resulting `idle` is classified `cancelled`, not `finished`; it is a separate action beside Stop, not a renaming of Stop (V24: `interrupt` against a `working` omp).
 

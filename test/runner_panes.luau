@@ -265,5 +265,38 @@ assert(open(a), "visible without the focus: kept")
 focus_tab(a, false)
 print("PASS a visible pane without the focus stays")
 
+-- 12. "Open run" goes to the tab that already has the run's chat, whether it resumed it or Tern restored it.
+set_cap(20)
+local function tabs_opened()
+	return #fake.calls_of("new")
+end
+local function focused()
+	local calls = fake.calls_of("focus")
+	return calls[#calls][3]
+end
+a = finished_run(job)
+fake.advance(6 * MIN)
+local news = tabs_opened()
+assert(open_run(a) == true and tabs_opened() == news + 1, "past the deadline: resumed in a new tab")
+local again = string.format("%.0f", fake.next_id)
+assert(open_run(a) == true and tabs_opened() == news + 1 and focused() == again, "opened again: that tab is shown")
+fake.blocks[tonumber(again)].omp_session_file = nil
+assert(open_run(a) == true and tabs_opened() == news + 1, "also before omp has reported its session")
+fake.blocks[tonumber(again)].omp_session_file = "/home/u/.omp/agent/sessions/x/s_3.jsonl"
+assert(open_run(a) == true and tabs_opened() == news + 2, "the tab moved on to another conversation: resumed")
+b = finished_run(job)
+restore(b)
+assert(open_run(b) == true and tabs_opened() == news + 3 and focused() == b.block, "restored by Tern: shown")
+restore(b, { name = "bash", argv = { "/bin/bash" } })
+assert(open_run(b) == true and tabs_opened() == news + 4, "omp ended there: resumed")
+restore(b)
+fake.remove_block(fake.next_id)
+fake.override.process = function()
+	return { status = -1, stdout = "", stderr = "", timed_out = true }
+end
+assert(open_run(b) == true and tabs_opened() == news + 4 and focused() == b.block, "can't tell: shown, never two omp on one session")
+fake.override.process = nil
+print("PASS open run shows the tab that already has the chat")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

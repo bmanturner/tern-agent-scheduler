@@ -66,9 +66,19 @@ function tern_state.session_run(file: string): string?
 	return if job ~= nil then job .. "/" .. run else nil
 end
 
--- cb(true) when omp runs in the foreground of `block` on a session of run `key` (`tern process`). Tern reopens a
--- pane's chat as `omp … --restore <session file>`, which no launch marker identifies.
-function tern_state.runs_session(tern_bin: string, block: Block, key: string, cb: (boolean) -> ())
+-- True when `b` was started to resume run `key`'s chat ("Open run"): its session dir, without the launch marker.
+function tern_state.resumes(b: Block, key: string): boolean
+	local args = b.args
+	if type(args) ~= "table" or tern_state.marker(b) ~= nil then
+		return false
+	end
+	local job, run = key:match("^(.-)/(.+)$")
+	return table.concat(args, " "):find(string.format("/runs/%s/%s/session", tostring(job), tostring(run)), 1, true) ~= nil
+end
+
+-- cb(true) when omp runs in the foreground of `block` on a session of run `key` (`tern process`), cb(nil) when that
+-- can't be told. Tern reopens a pane's chat as `omp … --restore <session file>`, which no launch marker identifies.
+function tern_state.runs_session(tern_bin: string, block: Block, key: string, cb: (boolean?) -> ())
 	local job, run = key:match("^(.-)/(.+)$")
 	local dir = string.format("/runs/%s/%s/session", tostring(job), tostring(run))
 	local argv = tern_state.with_window({ tern_bin, "process", block.id, "--json" }, block.window)
@@ -77,7 +87,10 @@ function tern_state.runs_session(tern_bin: string, block: Block, key: string, cb
 			local okd, j = pcall(function()
 				return (tern :: any).json.decode(r.stdout)
 			end)
-			local fg = if r.status == 0 and okd and type(j) == "table" then j.foreground else nil
+			if r.status ~= 0 or not okd or type(j) ~= "table" then
+				return cb(nil)
+			end
+			local fg = j.foreground
 			local found = false
 			if type(fg) == "table" and fg.name == "omp" and type(fg.argv) == "table" then
 				for _, a in ipairs(fg.argv) do
@@ -88,7 +101,7 @@ function tern_state.runs_session(tern_bin: string, block: Block, key: string, cb
 		end)
 	end)
 	if not ok then
-		cb(false)
+		cb(nil)
 	end
 end
 
