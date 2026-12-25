@@ -680,12 +680,6 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 	if not ok or norm == nil then
 		return nil, errs
 	end
-	if prompt ~= nil then
-		local wok = store.write_text(prompt_rel(id), prompt)
-		if not wok then
-			return nil, { prompt = "Couldn't save the prompt. Check the data folder." }
-		end
-	end
 	local st = jobs.state(id)
 	local before_job = copy_table(job)
 	local before_state = copy_table(st)

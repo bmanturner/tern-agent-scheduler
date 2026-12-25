@@ -158,3 +158,20 @@ do
 	check("next week", "week", 0, 0, 0)
 end
 print("PASS limits count runs that left the ledger")
+
+-- A failed edit puts the old prompt back.
+do
+	local ej = assert(jobs.create({ name = "edit-fails", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "the old prompt", "user", os.time()))
+	local write = tern.fs.write
+	tern.fs.write = function(path, text)
+		if path == "/d/jobs.json" then
+			error("disk full")
+		end
+		return write(path, text)
+	end
+	local saved = jobs.update(ej.id, { name = "edit-failed" }, "the new prompt", os.time())
+	tern.fs.write = write
+	assert(saved == nil and jobs.get(ej.id).name == "edit-fails", "edit refused")
+	assert(jobs.prompt(ej.id) == "the old prompt", "prompt restored: " .. tostring(jobs.prompt(ej.id)))
+end
+print("PASS a failed edit keeps the old prompt")
