@@ -94,3 +94,21 @@ print("PASS F54 purge after the undo window")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
+
+-- F20: re-arming a one-shot with the same words reads them again; an untouched When keeps the stored time.
+do
+	local again = assert(jobs.create({ name = "again", prompt = "x", when = "in 2h", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local first_at = again.schedule.run_at
+	fake.jump_wall(3600)
+	assert(jobs.update(again.id, { when = "in 2h", new_time = true }, nil, os.time()))
+	assert(again.schedule.run_at == first_at + 3600 and jobs.state(again.id).next_run == first_at + 3600, "pending: counted from now")
+	jobs.pause(again.id, nil)
+	jobs.state(again.id).done = true
+	fake.jump_wall(3 * 3600)
+	assert(jobs.update(again.id, { when = "in 2h", enabled = false }, "new prompt", os.time()))
+	assert(again.schedule.run_at == first_at + 3600 and jobs.state(again.id).done == true, "a finished job edited elsewhere stays finished")
+	assert(jobs.update(again.id, { when = "in 2h", enabled = true, new_time = true }, nil, os.time()))
+	assert(again.schedule.run_at > os.time() and jobs.state(again.id).next_run == again.schedule.run_at, "finished: runs again")
+	assert(jobs.state(again.id).done ~= true and again.enabled == true, "active again")
+end
+print("PASS F20 the same words re-arm a one-shot")

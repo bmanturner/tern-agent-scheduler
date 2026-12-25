@@ -11,6 +11,7 @@ export type JobInput = {
 	name: string?,
 	prompt: string?,
 	when: string?,
+	new_time: boolean?, -- read a one-time `when` afresh even if its text is the stored one
 	only_when: conditions.Input?,
 	check_acks: { [string]: string }?,
 	quiet_ok: boolean?,
@@ -168,6 +169,12 @@ local function int_in(v: any, lo: number, hi: number): number?
 	return n
 end
 
+-- True when saving `when` keeps the stored schedule. The same words can mean another time later ("in 2h"), so a
+-- one-shot is read again when `new_time` says the time was picked anew.
+function validate.keeps_schedule(old: any, when: string?, new_time: boolean?): boolean
+	return old ~= nil and old.input == when and (old.kind ~= "once" or new_time ~= true)
+end
+
 -- Returns ok, errors_by_field, normalized partial job (only the supplied fields; `schedule` is the record).
 function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string }, any?)
 	local errs: { [string]: string } = {}
@@ -215,11 +222,7 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 	if fields.when ~= nil or creating then
 		local text = trim(fields.when or "")
 		local old = existing and existing.schedule
-		if
-			old ~= nil
-			and old.input == fields.when
-			and (old.kind == "cron" or old.kind == "interval" or old.kind == "manual" or old.kind == "once")
-		then
+		if validate.keeps_schedule(old, fields.when, fields.new_time) then
 			out.schedule = old
 		elseif text == "" then
 			errs.when = "Enter a schedule, e.g. “weekdays 9am”."
