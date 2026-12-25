@@ -43,6 +43,11 @@ local function store_entry(cwd: string, list: { string }, map: { [string]: strin
 		all = {}
 		c.roles = all
 	end
+	for dir, e in pairs(all) do
+		if type(e) ~= "table" or type(e.at) ~= "number" or os.time() - e.at > const.ROLE_CACHE_S then
+			all[dir] = nil -- expired: never used again
+		end
+	end
 	all[cwd] = { at = os.time(), list = (tern :: any).json.array(list), map = map }
 	bins.cache_save()
 end

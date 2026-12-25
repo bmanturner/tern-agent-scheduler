@@ -126,6 +126,18 @@ function store.write_text(path: string, text: string): (boolean, string?)
 	return true, nil
 end
 
+-- Files that can be rebuilt from scratch: a bad copy is set aside, and neither it nor a failed write pauses jobs.
+local REGENERABLE: { [string]: boolean } = { cache = true }
+
+local function any_needed(paths: { [string]: any }): boolean
+	for abs in pairs(paths) do
+		if not REGENERABLE[abs:match("([^/]+)%.json$") or ""] then
+			return true
+		end
+	end
+	return false
+end
+
 local function recompute_health(): string
 	for _, why in pairs(blocked) do
 		if why == "readonly" then
@@ -137,7 +149,7 @@ local function recompute_health(): string
 			return "damaged"
 		end
 	end
-	if next(dirty) ~= nil or next(too_big) ~= nil then
+	if any_needed(dirty) or any_needed(too_big) then
 		return "data_unwritable"
 	end
 	return "ok"
@@ -209,9 +221,6 @@ local function decode_file(abs: string, cap: number): (any?, string?, string?)
 	end
 	return value, text, nil
 end
-
--- Files that can be rebuilt from scratch: a bad copy is set aside and never blocks writes or pauses jobs.
-local REGENERABLE: { [string]: boolean } = { cache = true }
 
 -- Keep the bytes of an unusable main file as <name>.json.corrupt-<t> (best effort).
 local function keep_corrupt(abs: string, cap: number)
