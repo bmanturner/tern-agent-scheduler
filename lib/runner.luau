@@ -2158,7 +2158,24 @@ function runner.focus_run(run_id: string, origin: Origin?)
 	proc(tern_state.with_window({ b, "focus", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
 end
 
--- LA §10: focus the live pane, else resume the session in a new tab of the requesting window.
+-- True when a finished run's omp is past its --max-time: it still shows the chat but answers no prompt. False when
+-- the pane can't be replaced by resuming the run's session (none on disk, omp at work or on another session).
+local function past_deadline(st: tern_state.State, blk: tern_state.Block, run: Run): boolean
+	local started, pane, file = tonumber(run.started), st.panes[blk.id], run.session_file
+	if S.runs[tostring(run.run_id)] ~= nil or started == nil or pane == nil or pane.working then
+		return false
+	end
+	if type(file) ~= "string" or not T().fs.exists(file) then
+		return false
+	end
+	if pane.session_file ~= nil and pane.session_file:match("[^/]+$") ~= file:match("[^/]+$") then
+		return false
+	end
+	return wall() >= started + (tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S)
+end
+
+-- LA §10: focus the live pane, else resume the session in a new tab of the requesting window. A pane whose omp is
+-- past its deadline is closed and resumed the same way.
 -- cb(ok, err, elsewhere) is optional; `elsewhere` is true when the pane was shown in another window than the
 -- one the request came from (a pane can't move between windows).
 function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ())?, origin: Origin?)
@@ -2186,11 +2203,23 @@ function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ()
 		if blk == nil then
 			return launcher.resume(run, found, from, done)
 		end
-		proc(tern_state.with_window({ found.tern, "focus", blk.id }, blk.window), { timeout_ms = 8000 }, function(r)
-			if r.status ~= 0 then
-				return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
+		local function focus()
+			proc(tern_state.with_window({ found.tern, "focus", blk.id }, blk.window), { timeout_ms = 8000 }, function(r)
+				if r.status ~= 0 then
+					return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
+				end
+				done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
+			end)
+		end
+		if not past_deadline(st, blk, run) then
+			return focus()
+		end
+		close_block(run, blk.id, function(closed)
+			if closed then
+				launcher.resume(run, found, from, done)
+			else
+				focus() -- still open: resuming too would run two omp on one session
 			end
-			done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
 		end)
 	end)
 end

@@ -215,5 +215,41 @@ fake.advance(6000)
 assert(open(b), "answered: kept")
 print("PASS after = close")
 
+-- 10. omp stops answering once its --max-time has passed, however idle it was: "Open run" then replaces the pane.
+local function open_run(r)
+	local got
+	runner.open_run(r.run_id, function(ok, err)
+		got = ok or err
+	end)
+	fake.advance(1000)
+	return got
+end
+local function resumed()
+	local argv = fake.calls_of("new")[#fake.calls_of("new")]
+	return table.find(argv, "--resume") ~= nil
+end
+set_cap(20)
+a = finished_run(job)
+assert(open_run(a) == true and open(a) and not resumed(), "before the deadline: the pane is shown")
+fake.advance(6 * MIN)
+fake.blocks[tonumber(a.block)].working = true
+assert(open_run(a) == true and open(a) and not resumed(), "a working omp is shown, never replaced")
+fake.blocks[tonumber(a.block)].working = false
+fake.override.close = function()
+	return { status = 1, stdout = "", stderr = "tern close: refused", timed_out = false }
+end
+assert(open_run(a) == true and open(a) and not resumed(), "not closed: shown, never two omp on one session")
+fake.override.close = nil
+fake.blocks[tonumber(a.block)].omp_session_file = session_dir(a) .. "/s_2.jsonl"
+assert(open_run(a) == true and open(a) and not resumed(), "another conversation in the pane: shown")
+fake.blocks[tonumber(a.block)].omp_session_file = session_dir(a) .. "/s_1.jsonl"
+assert(open_run(a) == true and not open(a) and resumed(), "past the deadline: closed and resumed")
+assert(record(a).pane_closed_at ~= nil, "recorded as closed")
+b = finished_run(job)
+tern.fs.remove(session_dir(b) .. "/s_1.jsonl")
+fake.advance(6 * MIN)
+assert(open_run(b) == true and open(b), "no session to resume: the pane is shown")
+print("PASS open run replaces a pane past its deadline")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

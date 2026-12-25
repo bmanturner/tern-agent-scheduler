@@ -520,7 +520,7 @@ Implementation: `tern.process.run({TERN, "close", block}, {timeout_ms=8000}, cb)
 ## 10. Open run / Stop / Run now
 
 **Open run** (UX; window intent `open_run`, executed by the host; RC C22):
-1. Block alive and ours (latest `tern_state()` says `live`, or `exited` but present, with the run marker): `tern focus <block>`. Verified form (PR2 test 1c).
+1. Block alive and ours (latest `tern_state()` says `live`, or `exited` but present, with the run marker): `tern focus <block>`. Verified form (PR2 test 1c). Past `started + max_runtime_s` omp answers no more prompts, so an idle pane is closed first and step 2 applies; if the close fails it is focused.
 2. Block absent / closed (cap, user, daemon restart): new tab in the **shown** session (user-initiated, may take focus), run cwd, resuming omp's session by the stored **`session_file`**:
 ```lua
 { TERN, "new", "tab", "--json", "--cwd", run.cwd, "--keep-open", "--",
