@@ -338,10 +338,11 @@ local function in_view(blk: tern_state.Block): boolean
 	return blk.tab_shown and blk.session_shown
 end
 
--- cb("unused") when closing a finished run's pane loses nothing: it isn't in view, its omp is idle and its session
--- hasn't changed since `since`. "other" when a restored pane no longer runs the run's omp; "used" otherwise,
+-- cb("unused") when closing a finished run's pane loses nothing: it isn't in view, its omp is idle and waits for
+-- nobody. `ended`: the pane closes because its run ended, so only a user who wrote since then keeps it; otherwise any
+-- change in the last PANE_QUIET_S does. "other" when a restored pane no longer runs the run's omp; "used" otherwise,
 -- including when that can't be told.
-local function check_pane(st: tern_state.State, p: RunPane, since: number, cb: (string) -> ())
+local function check_pane(st: tern_state.State, p: RunPane, ended: boolean, cb: (string) -> ())
 	local pane, b = st.panes[p.block.id], tern_bin()
 	if b == nil or pane == nil or pane.working or in_view(p.block) then
 		return cb("used")
@@ -352,8 +353,19 @@ local function check_pane(st: tern_state.State, p: RunPane, since: number, cb: (
 			-- never had a conversation, unless the record says otherwise
 			return cb(if p.run.session_file == nil then "unused" else "used")
 		end
+		local function check_messages()
+			session_tail.after(file, tonumber(p.run.ended) or 0, function(after)
+				cb(if after == nil or after.waiting or (ended and after.asked) then "used" else "unused")
+			end)
+		end
+		if ended then
+			return check_messages()
+		end
 		session_tail.mtime(file, function(at)
-			cb(if at ~= nil and at <= since then "unused" else "used")
+			if at == nil or at > wall() - const.PANE_QUIET_S then
+				return cb("used")
+			end
+			check_messages()
 		end)
 	end
 	if not p.restored then
@@ -366,11 +378,6 @@ local function check_pane(st: tern_state.State, p: RunPane, since: number, cb: (
 			cb(if ours == nil then "used" else "other")
 		end
 	end)
-end
-
--- For a pane that is closed because its run ended: only a change after that end is the user's.
-local function since_end(run: Run): number
-	return math.max(tonumber(run.ended) or 0, wall() - const.PANE_QUIET_S)
 end
 
 local function maybe_close_after(run: Run)
@@ -404,7 +411,7 @@ local function maybe_close_after(run: Run)
 				if p == nil or p.run.run_id ~= run.run_id then
 					return
 				end
-				check_pane(st, p, since_end(run), function(verdict)
+				check_pane(st, p, true, function(verdict)
 					if verdict == "unused" then
 						close_block(run)
 					end
@@ -761,7 +768,7 @@ local function enforce_cap(st: tern_state.State)
 			end
 			return
 		end
-		check_pane(st, p, if deleted[p] then since_end(p.run) else wall() - const.PANE_QUIET_S, function(verdict)
+		check_pane(st, p, deleted[p] == true, function(verdict)
 			if verdict == "unused" then
 				return close_block(p.run, p.block.id, function(closed)
 					if closed then

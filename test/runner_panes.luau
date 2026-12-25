@@ -101,6 +101,18 @@ end
 local function touch(r)
 	fake.write(session_dir(r) .. "/s_1.jsonl", "{}\n")
 end
+-- omp appends an entry to the session, dated now; `message` nil for one of its own.
+local function add_entry(r, message)
+	local file = session_dir(r) .. "/s_1.jsonl"
+	if message ~= nil then
+		message.timestamp = fake.wall() * 1000
+	end
+	local e = if message ~= nil then { type = "message", message = message } else { type = "model_usage" }
+	fake.write(file, fake.read(file) .. tern.json.encode(e) .. "\n")
+end
+local function user_says(r)
+	add_entry(r, { role = "user", content = { { type = "text", text = "and then?" } } })
+end
 local function focus_tab(r, shown)
 	for _, s in ipairs(fake.sessions) do
 		for _, t in ipairs(s.tabs) do
@@ -188,8 +200,10 @@ print("PASS restored panes count toward the cap")
 set_cap(20)
 local gone = jobs.create({ name = "gone", prompt = "x", when = "manual", cwd = "/home/u/proj", overlap = "parallel" }, "do it", "user", os.time())
 a, b = finished_run(gone), finished_run(gone)
-fake.advance(5 * MIN)
-touch(b)
+fake.advance(4 * MIN)
+add_entry(a) -- omp's own, minutes after its last answer
+user_says(b)
+fake.advance(6 * MIN)
 assert(jobs.delete(gone.id, os.time()))
 runner.changed()
 fake.advance(5000)
@@ -208,11 +222,32 @@ jobs.get(closing.id).after = "close"
 a = finished_run(closing)
 fake.advance(6000)
 assert(not open(a), "closed when done")
+a = finished_run(closing)
+fake.advance(2000)
+add_entry(a)
+fake.advance(4000)
+assert(not open(a), "omp's own entries don't count as an answer")
 b = finished_run(closing)
 fake.advance(2000)
-touch(b)
+user_says(b)
 fake.advance(6000)
 assert(open(b), "answered: kept")
+c = finished_run(closing)
+fake.override.tail = function()
+	return { status = 1, stdout = "", stderr = "tail: denied", timed_out = false }
+end
+fake.advance(6000)
+fake.override.tail = nil
+assert(open(c), "a session that can't be read: kept")
+-- only the end of a long session is read: without anything from the run in it, an answer could have come before
+c = finished_run(closing)
+fake.advance(2000)
+user_says(c)
+for _ = 1, 3 do
+	add_entry(c, { role = "assistant", content = { { type = "text", text = string.rep("x", 500000) } } })
+end
+fake.advance(6000)
+assert(open(c), "a session read only in part: kept")
 print("PASS after = close")
 
 -- 10. omp stops answering once its --max-time has passed, however idle it was: "Open run" then replaces the pane.
@@ -297,6 +332,23 @@ end
 assert(open_run(b) == true and tabs_opened() == news + 4 and focused() == b.block, "can't tell: shown, never two omp on one session")
 fake.override.process = nil
 print("PASS open run shows the tab that already has the chat")
+
+-- 13. A question or a tool call that waits since the run ended keeps its pane, however long nothing is written.
+set_cap(20)
+a, b = finished_run(job), finished_run(job)
+add_entry(b, { role = "assistant", content = { { type = "toolCall", id = "t0", name = "bash" } } }) -- cut off by the end
+fake.advance(1000)
+user_says(a)
+add_entry(a, { role = "assistant", content = { { type = "toolCall", id = "t1", name = "ask" } } })
+fake.advance(31 * MIN)
+c = finished_run(job)
+set_cap(1)
+fake.advance(20000)
+assert(open(a), "waiting for an answer: kept")
+add_entry(a, { role = "toolResult", toolCallId = "t1", content = {} })
+fake.advance(37 * MIN)
+assert(not open(a), "answered and quiet: closed")
+print("PASS a pane that waits for the user stays")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

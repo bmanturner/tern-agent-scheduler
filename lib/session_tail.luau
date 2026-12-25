@@ -307,6 +307,50 @@ function session_tail.mtime(file: string, cb: (number?) -> ())
 	end
 end
 
+-- What happened in a session after `since` (unix seconds): `asked`, the user wrote in it; `waiting`, a tool call has
+-- no result yet (it runs, or omp waits for an answer or an approval). cb(nil) when that can't be told.
+function session_tail.after(file: string, since: number, cb: ({ asked: boolean, waiting: boolean }?) -> ())
+	local ok = pcall(function()
+		(tern :: any).process.run({ "/usr/bin/tail", "-c", tostring(const.JSONL_TAIL_BYTES), file }, { timeout_ms = 8000 }, function(r: any)
+			local text = tostring(r.stdout)
+			if r.status ~= 0 then
+				return cb(nil)
+			end
+			local reaches = #text < const.JSONL_TAIL_BYTES -- the text goes back to `since` or before
+			local asked = false
+			local calls: { [string]: boolean } = {}
+			for line in text:gmatch("[^\n]+") do
+				local okj, m = pcall(function()
+					return (tern :: any).json.decode(line)
+				end)
+				local msg = if okj and type(m) == "table" and m.type == "message" then m.message else nil
+				if type(msg) ~= "table" then
+					continue
+				end
+				local at = tonumber(msg.timestamp)
+				if at ~= nil and at / 1000 <= since then
+					reaches = true
+				elseif msg.role == "user" or msg.role == "bashExecution" or msg.role == "pythonExecution" then
+					asked = true
+				elseif msg.role == "assistant" then
+					calls = {}
+					for _, c in ipairs(if type(msg.content) == "table" then msg.content else {}) do
+						if type(c) == "table" and c.type == "toolCall" then
+							calls[tostring(c.id)] = true
+						end
+					end
+				elseif msg.role == "toolResult" then
+					calls[tostring(msg.toolCallId)] = nil
+				end
+			end
+			cb(if reaches or asked then { asked = asked, waiting = next(calls) ~= nil } else nil)
+		end)
+	end)
+	if not ok then
+		cb(nil)
+	end
+end
+
 -- cb(Facts) or cb(nil, why). `run_dir` is the absolute run directory.
 function session_tail.read(run_dir: string, cb: (Facts?, string?) -> ())
 	local sdir = run_dir .. "/session"

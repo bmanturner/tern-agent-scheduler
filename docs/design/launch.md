@@ -510,8 +510,8 @@ Every run pane is launched `--keep-open` (R5), so a pane never goes away on its 
 | Policy | UX label | Action | Never applies to |
 |---|---|---|---|
 | `keep` (default) | Keep it open | nothing by itself; omp stays interactive so the user can reply; subject to the cap below | — |
-| `close_ok` | Close if it succeeded | `finished` only → wait `CLOSE_DELAY_S = 5` → `tern close <block>` | failed, timed_out, blocked, needs_input, cancelled; test runs; a pane on screen, or whose session changed after the run ended |
-| `close` | Close when done | any terminal state with a block → same close | test runs; `failed/no_response` (keep evidence); a pane on screen, or whose session changed after the run ended |
+| `close_ok` | Close if it succeeded | `finished` only → wait `CLOSE_DELAY_S = 5` → `tern close <block>` | failed, timed_out, blocked, needs_input, cancelled; test runs; a pane on screen, or that the user wrote in after the run ended |
+| `close` | Close when done | any terminal state with a block → same close | test runs; `failed/no_response` (keep evidence); a pane on screen, or that the user wrote in after the run ended |
 
 **M1 pane cap (R5, RF F9, RP P8).** An idle interactive omp costs 113-525 MB, so the host keeps at most **5 finished run panes** globally (engine constant `finished_pane_cap`; decisions R5 fixes the value). After a run's facts are persisted, the host counts blocks that are ours (run marker), in a terminal state and still present in `tern_state()`; while the count exceeds the cap it closes the **oldest finished, unused** one (`ended` ascending; what counts as unused: engine §6.9; never `launching/running/needs_input` panes; never a block whose run has `needs_input` or no persisted facts). Closing sets `close_requested` first so §8.2 does not classify the vanishing block as `cancelled`, then records `pane_closed_at`. The run record, summary, cost and `session_file` stay; Open run resumes the session (§10).
 
