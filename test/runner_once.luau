@@ -238,6 +238,52 @@ assert(runs(waits)[1].state == "missed", "no slot in 10 min: missed: " .. runs(w
 free_slot()
 print("PASS a skip one-shot waits for a slot too")
 
+-- A one-shot that waited launches with the job as it is now.
+assert(jobs.set_settings({ cap_wait_s = 600 }))
+waits = wait_for_slot("w-edited", "always", 60000)
+assert(jobs.update(waits.id, { approval = "always_ask" }, "the new prompt", os.time()))
+free_slot()
+local late_run = runs(waits)[1]
+assert(late_run.state == "running" and fake.read("/d/" .. late_run.run_dir .. "/prompt.md"):find("the new prompt", 1, true), "the new prompt is used")
+local launch = fake.join(fake.calls_of("new")[#fake.calls_of("new")])
+assert(late_run.approval == "always_ask" and launch:find("--approval-mode always-ask", 1, true), "and the stricter approval: " .. launch)
+runner.stop(late_run.run_id)
+fake.advance(5000)
+
+-- its hours are checked again after a long wait, not after a short one
+local function hours_job(name, ms)
+	assert(runner.run_now(busy.id))
+	fake.advance(10000)
+	local now = os.date("*t", os.time())
+	local j = one_shot(name, "in 2m", { catch_up = "always" })
+	jobs.get(j.id).conditions = { { id = "window", type = "window", days = { 0, 1, 2, 3, 4, 5, 6 }, from = 0, to = now.hour * 60 + now.min + 60, negate = false } }
+	fake.advance(ms)
+	assert(runs(j)[1].state == "scheduled", "waits for a slot: " .. runs(j)[1].state)
+	free_slot()
+	return runs(j)[1]
+end
+fake.set_wall(fake.chicago(2026, 10, 14, 10, 0, 0))
+fake.advance(20000)
+late_run = hours_job("w-hours-short", 300000)
+assert(late_run.state == "running", "inside its hours: " .. late_run.state)
+runner.stop(late_run.run_id)
+fake.advance(5000)
+assert(jobs.update(busy.id, { max_runtime_s = 28800 }, nil, os.time()))
+late_run = hours_job("w-hours-long", 5400000)
+assert(late_run.state == "skipped", "past its hours: " .. late_run.state)
+-- a check that takes longer than the shortest slot wait is not started over
+assert(jobs.set_settings({ cap_wait_s = 30 }))
+fake.latency = 35000
+waits = one_shot("w-slow-check", "in 2m", { catch_up = "always" })
+fake.advance(600000)
+fake.latency = 0
+assert(runs(waits)[1].state == "running", "launched: " .. runs(waits)[1].state)
+runner.stop(runs(waits)[1].run_id)
+fake.advance(5000)
+assert(jobs.set_settings({ cap_wait_s = 600 }))
+
+print("PASS a one-shot that waited is checked again before it launches")
+
 -- The claim reached the ledger but not state.json, and Tern restarted: the slot is claimed again. (Last: it replaces
 -- every module, as a new VM would.)
 do

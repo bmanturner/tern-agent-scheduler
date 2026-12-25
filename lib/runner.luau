@@ -51,6 +51,8 @@ type RT = {
 	held: boolean?, -- a one-shot's claimed run, waiting for Pause all to end
 	cap_since: number?, -- when the wait for a free slot started (nil: when the run was created)
 	cond_context: { any }?,
+	job_rev: number?, -- the job's updated_at when this run last took its settings
+	checked_at: number?, -- when its preflight and conditions last passed
 }
 
 local runner = {}
@@ -1156,6 +1158,12 @@ local function run_admission(run: Run, rt: RT, now: number)
 		end
 		return
 	end
+	-- a one-shot can wait for hours: what was read and checked before may no longer hold
+	local wait = tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT
+	if job.schedule.kind == "once" and run.trigger ~= "manual" and (rt.job_rev ~= job.updated_at or now - (rt.checked_at or now) >= wait) then
+		rt.stage, rt.cond_done, rt.cond_context = nil, nil, nil
+		return
+	end
 	-- catch-up spacing (EN §5.6 step 7)
 	if run.trigger == "catchup" then
 		local spacing = tonumber(settings.catchup_spacing_s) or const.CATCHUP_SPACING_S_DEFAULT
@@ -1240,7 +1248,7 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any }, first: boo
 			run.cursor_next = if next(v.proposals) ~= nil then v.proposals else nil
 			rt.cond_context = v.context
 			rt.cond_done = true
-			rt.stage = "ready"
+			rt.stage, rt.checked_at = "ready", wall()
 			mark(run)
 			jobs.save_state()
 		elseif v.code == "cond_error" then
@@ -1311,6 +1319,11 @@ local function advance_scheduled(now: number)
 				-- itself off (`done`) as soon as its run is claimed; that run must still go ahead.
 				transition(run, "cancelled", "user_stop", {})
 			elseif rt.stage == nil then
+				rt.job_rev = job.updated_at
+				if job.schedule.kind == "once" and run.trigger ~= "manual" then
+					run.job_name, run.role, run.cwd, run.allow_home = job.name, job.role, job.cwd, job.allow_home == true
+					run.approval, run.max_runtime_s = job.approval, job.max_runtime_s
+				end
 				if needs and (job.overlap == "parallel" or not others_active(run)) then
 					evaluate_run(run, rt, job, true)
 					if run.state ~= "scheduled" then
@@ -1329,10 +1342,12 @@ local function advance_scheduled(now: number)
 					rt.bins, rt.prompt = p.bins, p.prompt
 					if p.role_unverified then
 						local notes = type(run.notes) == "table" and run.notes or {}
-						table.insert(notes, "role_unverified")
+						if table.find(notes, "role_unverified") == nil then
+							table.insert(notes, "role_unverified")
+						end
 						run.notes = notes
 					end
-					rt.stage = "ready"
+					rt.stage, rt.checked_at = "ready", wall()
 					mark(run)
 				end)
 			elseif rt.stage == "ready" then
