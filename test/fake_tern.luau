@@ -1290,6 +1290,214 @@ function fake.close_by_window(id, n)
 	fake.events_emit({ event = "pane_closed", pane = id, by = n or 1 })
 end
 
+-- ---------- window → host messages: a window cx's `hosts` (WindowLink) ----------
+-- fake.window_cx(cx) gives a test's window cx a `hosts` table like Tern's: list(), current() and send(host, data,
+-- opts). send returns an Awaitable whose :next(fn) gets (result, err, cx) on a later fake event. "local" (and nil
+-- while the local host is current) goes to fake.message, the host half's `message` hook; other hosts are scripted
+-- in fake.remote_hosts:
+--   { id = 7, name = "devbox", state = "connected", err = "old_host"|"no_plugin"|"old_tern"|"timeout"|nil,
+--     replies = { [op] = reply table or function(data) -> reply } }
+-- Every send is recorded in fake.sent as { host = <spec>, data = <JSON copy> }, also the refused ones.
+fake.LOCAL_HOST = { id = 0, name = "this-mac", kind = "local", state = "connected" }
+fake.remote_hosts = {}
+fake.current_host = nil -- nil: the local host is current; else a remote host's id
+fake.sent = {}
+fake.send_errors = {
+	old_host = "plugin tern-agent-scheduler has no `message` handler on this host",
+	no_plugin = "plugin tern-agent-scheduler isn't running on this host",
+	old_tern = "the host's Tern is too old to take plugin messages",
+	unreachable = "the host isn't connected",
+	timeout = "send timed out",
+}
+local awaitable_seq = 0
+-- An Awaitable and its resolve(result, err); callbacks run on a later fake event with `cx`. Like Tern's, it is a
+-- userdata (type(aw) == "userdata"), so code may only call its methods.
+local function awaitable(kind, cx)
+	awaitable_seq += 1
+	local aw = { kind = kind, id = awaitable_seq }
+	local ud = newproxy(true)
+	getmetatable(ud).__index = aw
+	local settled, res, er = false, nil, nil
+	local waiting = {}
+	local function deliver(fn)
+		fake.at(0, function()
+			fn(res, er, cx)
+		end)
+	end
+	function aw.next(_self, fn)
+		if settled then
+			deliver(fn)
+		else
+			table.insert(waiting, fn)
+		end
+	end
+	local function resolve(r, e)
+		if settled then
+			return
+		end
+		settled, res, er = true, r, e
+		for _, fn in ipairs(waiting) do
+			deliver(fn)
+		end
+		waiting = {}
+	end
+	return ud, resolve
+end
+local function json_copy(v)
+	if v == nil then
+		return nil
+	end
+	return json.decode(json.encode(v))
+end
+local function host_row(h, current)
+	return { id = h.id, name = h.name, kind = h.kind or "remote", address = h.address, state = h.state or "connected", current = current, sessions = {}, panes = {} }
+end
+function fake.window_cx(cx)
+	cx = cx or {}
+	local hosts = {}
+	function hosts.list(_self)
+		local out = { host_row(fake.LOCAL_HOST, fake.current_host == nil) }
+		out[1].kind = "local"
+		for _, h in ipairs(fake.remote_hosts) do
+			table.insert(out, host_row(h, fake.current_host == h.id))
+		end
+		return out
+	end
+	function hosts.current(_self)
+		for _, h in ipairs(hosts:list()) do
+			if h.current then
+				return h
+			end
+		end
+		return host_row(fake.LOCAL_HOST, true)
+	end
+	function hosts.send(_self, spec, data, opts)
+		table.insert(fake.sent, { host = spec, data = json_copy(data) })
+		local timeout_ms = (opts and opts.timeout_ms) or 30000
+		local target = nil -- nil: the local host
+		if spec == nil or spec == "@current" then
+			spec = fake.current_host or "local"
+		end
+		if spec ~= "local" and spec ~= fake.LOCAL_HOST.id then
+			for _, h in ipairs(fake.remote_hosts) do
+				if h.id == spec or (type(spec) == "string" and string.lower(h.name) == string.lower(spec)) then
+					target = h
+				end
+			end
+			if target == nil then
+				error("unknown host; use cx.hosts:list()")
+			end
+		end
+		local copy = json_copy(data)
+		local aw, resolve = awaitable("send", cx)
+		local function time_out()
+			fake.at(timeout_ms, function()
+				resolve(nil, fake.send_errors.timeout)
+			end)
+		end
+		if target == nil then
+			if fake.message == nil then
+				resolve(nil, fake.send_errors.old_host)
+				return aw
+			end
+			local okw, wk = pcall(function()
+				return cx:window_key()
+			end)
+			local window = if okw and type(wk) == "string" and wk ~= "" then wk else nil
+			local ok, reply = pcall(fake.message, copy, {
+				window = window,
+				on_reply = function(v)
+					resolve(json_copy(v), nil)
+				end,
+			})
+			if not ok then
+				resolve(nil, tostring(reply))
+			elseif reply ~= nil then
+				resolve(json_copy(reply), nil)
+			else
+				time_out()
+			end
+			return aw
+		end
+		if (target.state or "connected") ~= "connected" then
+			resolve(nil, fake.send_errors.unreachable)
+		elseif target.err == "timeout" then
+			time_out()
+		elseif target.err ~= nil then
+			resolve(nil, fake.send_errors[target.err] or target.err)
+		else
+			local r = target.replies and target.replies[copy.op]
+			if type(r) == "function" then
+				r = r(copy)
+			end
+			if r == nil then
+				time_out()
+			else
+				resolve(json_copy(r), nil)
+			end
+		end
+		return aw
+	end
+	cx.hosts = hosts
+	return cx
+end
+-- The sends recorded for `op` (and `host` when given), oldest first.
+function fake.sent_of(op, host)
+	local out = {}
+	for _, s in ipairs(fake.sent) do
+		if type(s.data) == "table" and s.data.op == op and (host == nil or s.host == host) then
+			table.insert(out, s)
+		end
+	end
+	return out
+end
+
+-- ---------- window messages (HostOps) ----------
+-- A window's `cx.hosts:send` to this host: `data` (through JSON) reaches the `message` hooks with opts.window as
+-- ev.window. Returns the answer when it comes at once (a hook's non-nil return, or ev:reply during the hook); an
+-- ev:reply after that goes to opts.on_reply. No hook: raises Tern's error. A hook that raises: nil (the window's call
+-- would time out).
+if tern.runtime == nil then
+	tern.runtime = { os = "macos" }
+end
+function fake.message(data, opts)
+	opts = opts or {}
+	local hooks = fake.handlers.message
+	if hooks == nil or #hooks == 0 then
+		error("plugin tern-agent-scheduler has no `message` handler on this host")
+	end
+	local answered, during, value = false, true, nil
+	local ev = { data = json.decode(json.encode(data)), window = opts.window }
+	function ev.reply(_self, v)
+		if answered then
+			return
+		end
+		answered = true
+		v = json.decode(json.encode(v))
+		if during then
+			value = v
+		elseif opts.on_reply ~= nil then
+			opts.on_reply(v)
+		end
+	end
+	for _, fn in ipairs(hooks) do
+		local ok, r = pcall(fn, ev, {})
+		if not ok then
+			during = false
+			return nil
+		end
+		if r ~= nil and not answered then
+			answered = true
+			value = json.decode(json.encode(r))
+		end
+		if answered then
+			break
+		end
+	end
+	during = false
+	return value
+end
+
 function fake.calls_of(key)
 	local out = {}
 	for _, c in ipairs(fake.calls) do

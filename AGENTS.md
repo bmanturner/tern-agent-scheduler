@@ -40,4 +40,3 @@ The plugin is usually linked (`tern plugin link .`), and any write inside the pa
 - Use `{{REPO}}`, `{{OLD}}` (the last release, `TAS_OLD_TAG`, extracted to temp) and `{{FIXTURES}}` instead of absolute paths, and keep files the scenario writes inside its headless home (`$HOME` in `run`) or temp.
 - Never pass `--out` inside the repo, and never run `tern plugin test` on this plugin without the wrapper: plugin processes inherit the caller's environment, so they could reach your live Tern, your shell profile's omp and your desktop.
 - `plugins expect` can't read sheets or form fields; check those with `expect-node` and `.pf-row[data-row='<id>']` selectors.
-- Awaited Carly exports that need the host time out; call them without `await`, then `wait`.

@@ -79,10 +79,30 @@ if listed then
 	end
 end
 
--- The clock: store load, reconcile, intents, ticks and launches. Must outlive every manager block.
-local runner_ok, runner_err = pcall(function()
-	load_module("./lib/runner").load()
+-- Messages from the window half (lib/ops.luau), heard from before the runner loads: a window that asks while it
+-- starts, or after it failed to, hears "not running" rather than "no handler". Until then every op says so.
+local runner: any = nil
+local runner_ok = false
+local listening, listen_err = pcall(function()
+	load_module("./lib/ops").listen(function(): any
+		return if runner_ok then runner.handlers() else nil
+	end)
 end)
+if not listening then
+	tern.log.error("tern-agent-scheduler: window messages unavailable", listen_err)
+	pcall(function()
+		tern.on("message", function(_ev, _cx): any
+			return { ok = false, code = "not_running", error = "Agent Scheduler couldn't start on this computer. Check Settings › Setup." }
+		end)
+	end)
+end
+
+-- The clock: store load, reconcile, intents, ticks and launches. Must outlive every manager block.
+local loaded, runner_err = pcall(function()
+	runner = load_module("./lib/runner")
+	runner.load()
+end)
+runner_ok = loaded
 if not runner_ok then
 	tern.log.error("tern-agent-scheduler: runner failed to start", runner_err)
 end

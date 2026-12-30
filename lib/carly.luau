@@ -1,24 +1,29 @@
 --!strict
 local timefmt = require("./timefmt")
--- Window half: Carly exports (list, add, run, pause jobs) and the request context. Creation is
--- done by the host (`carly_create` intent + reply file); this half only pre-validates and relays.
+-- Window half: Carly exports (list, add, run, pause, check and change jobs) and the request context. Every export acts
+-- on the attached hosts that run Agent Scheduler, through requests to their host halves (lib/link.luau); the host does
+-- the work and answers with the real outcome. This half only pre-validates, picks the host and relays.
 
 local commands = require("./commands")
 local conditions = require("./conditions")
-local outbox = require("./outbox")
+local link = require("./link")
 local schedule = require("./schedule")
 local status = require("./status")
 local wsnap = require("./wsnap")
 
 local carly = {}
 
+type HostSnap = commands.HostSnap
+
 local SPEC_MAX = 1024
 -- Tern caps each plugin's request context at 400 characters.
 local CONTEXT_MAX = 400
-local ADD_WAIT_MS = 15000
-local REPLY_WAIT_MS = 12000
--- Intents the host hasn't applied by then are dropped, because the caller has been told they failed.
-local EXPIRES_S = 20
+-- Hosts are refreshed first (link's 5 s per request, in parallel), then asked.
+local WAIT_MS = 20000
+local ADD_SEND_MS = 15000
+local ADD_WAIT_MS = 30000
+local CHECK_SEND_MS = 38000
+local CHECK_WAIT_MS = 50000
 local MIN_PREFIX = 3
 
 -- Tern rejects an export whose sig or doc exceeds 1024 bytes, which would abort registration.
@@ -58,53 +63,156 @@ local function split_args(...: any): ({ any }, WindowCx, ExportCall)
 	return args, (select(n - 1, ...)) :: any, (select(n, ...)) :: any
 end
 
+-- Carly sometimes passes one table of named fields instead of positional arguments: map it onto `names`.
+local function named_args(a: { any }, names: { string }): ({ any }, { [string]: any }?)
+	local t: any = a[1]
+	if a[2] == nil and type(t) == "table" and next(t) ~= nil and t[1] == nil then
+		local out: { any } = {}
+		for i, k in names do
+			out[i] = t[k]
+		end
+		return out, t
+	end
+	return a, nil
+end
+
+-- An export's answer. Once an export has started, its request is always sent; Carly closing (or the call being
+-- cancelled) only drops the answer.
+local function late_fail(call: ExportCall, message: string)
+	if not call.cancelled then
+		call.fail(call, message)
+	end
+end
+
+local function late_reply(call: ExportCall, value: any)
+	if not call.cancelled then
+		call.reply(call, value)
+	end
+end
+
 local function fail(call: ExportCall, message: string): ExportWait
-	call:fail(message)
+	late_fail(call, message)
 	return call:wait(1000)
 end
 
--- Carly answers about state the user (or Carly) just changed, so always re-read snapshot.json
--- rather than trusting the kv `hot` revision, which can lag the file by a second or two.
-function carly.fresh()
-	wsnap.reset()
-	wsnap.poll()
+-- Why a named host can't be used.
+local function host_problem(h: any): string
+	local name = tostring(h.name)
+	if h.state == "outdated" then
+		return "Update Agent Scheduler on " .. name .. "."
+	elseif h.state == "no_plugin" then
+		return "Agent Scheduler isn't running on " .. name .. "."
+	elseif h.state == "unreachable" then
+		return name .. " isn't connected."
+	end
+	return "Agent Scheduler on " .. name .. " didn't answer. Try again in a moment."
 end
 
--- The job named `name` (case-insensitive exact, then a unique prefix when `name` has at least
--- MIN_PREFIX characters) or nil and an error naming the candidates.
-function carly.find_job(name: string): (any?, string?)
-	carly.fresh()
-	local jobs = wsnap.jobs()
-	if #jobs == 0 then
-		return nil, "There are no scheduled jobs yet."
-	end
-	local want = string.lower(name)
-	local exact: { any } = {}
-	local prefix: { any } = {}
+local function host_names(): string
 	local names: { string } = {}
-	for _, j in jobs do
-		local n = string.lower(tostring(j.name))
-		table.insert(names, tostring(j.name))
-		if n == want then
-			table.insert(exact, j)
-		elseif #want >= MIN_PREFIX and string.sub(n, 1, #want) == want then
-			table.insert(prefix, j)
+	for _, h in wsnap.hosts() do
+		table.insert(names, tostring(h.name))
+	end
+	return table.concat(names, ", ")
+end
+
+-- The attached host named `name` (case-insensitive; "local" or "this machine" for this one), or nil and why.
+function carly.find_host(name: string): (any?, string?)
+	local want = string.lower(name)
+	for _, h in wsnap.hosts() do
+		if string.lower(tostring(h.name)) == want or (h.kind == "local" and (want == "local" or want == "this machine")) then
+			return h, nil
 		end
 	end
-	if #exact == 1 then
-		return exact[1], nil
-	elseif #exact == 0 and #prefix == 1 then
-		return prefix[1], nil
+	return nil, string.format("No attached host named “%s”. Hosts: %s", name, host_names())
+end
+
+-- Refreshes every attached host, then runs `fn(cx, hosts)` with the ones Carly can use: the host named `host_name`,
+-- or every host that runs Agent Scheduler. A failure fails the call, so it never waits out its timeout.
+local function with_hosts(cx: WindowCx, call: ExportCall, host_name: string?, fn: (WindowCx, { HostSnap }) -> ())
+	link.later(function(tcx: WindowCx?)
+		wsnap.sync_all(tcx or cx, function(_changed: boolean, rcx: WindowCx?)
+			local hosts = commands.ok_hosts()
+			if host_name ~= nil then
+				local h, err = carly.find_host(host_name)
+				if h == nil then
+					late_fail(call, tostring(err))
+					return
+				end
+				local only: { HostSnap } = {}
+				for _, hs in hosts do
+					if hs.target == h.id then
+						table.insert(only, hs)
+					end
+				end
+				if #only == 0 then
+					late_fail(call, host_problem(h))
+					return
+				end
+				hosts = only
+			end
+			if #hosts == 0 then
+				late_fail(call, link.message("no_plugin", rcx or tcx or cx, "local"))
+				return
+			end
+			local ok, err = pcall(fn, rcx or tcx or cx, hosts)
+			if not ok then
+				tern.log.warn("tern-agent-scheduler: Carly export", err)
+				late_fail(call, "Agent Scheduler couldn't do that.")
+			end
+		end)
+	end)
+end
+
+local function jobs_of(h: HostSnap): { any }
+	local v = h.snap.jobs
+	return if type(v) == "table" then v :: any else {}
+end
+
+local function inflight_of(h: HostSnap): { any }
+	local v = h.snap.inflight
+	return if type(v) == "table" then v :: any else {}
+end
+
+-- The job named `name` on `hosts` (case-insensitive exact, then a unique prefix when `name` has at least MIN_PREFIX
+-- characters), with its host; or nil and an error naming the candidates.
+function carly.find_job(hosts: { HostSnap }, name: string): (any?, HostSnap?, string?)
+	local want = string.lower(name)
+	local exact: { { any } } = {}
+	local prefix: { { any } } = {}
+	local names: { string } = {}
+	for _, h in hosts do
+		for _, j in jobs_of(h) do
+			local n = string.lower(tostring(j.name))
+			table.insert(names, tostring(j.name))
+			if n == want then
+				table.insert(exact, { j, h })
+			elseif #want >= MIN_PREFIX and string.sub(n, 1, #want) == want then
+				table.insert(prefix, { j, h })
+			end
+		end
+	end
+	if #names == 0 then
+		return nil, nil, "There are no scheduled jobs yet."
+	end
+	local hits = if #exact > 0 then exact else prefix
+	if #hits == 1 then
+		return hits[1][1], hits[1][2], nil
+	end
+	if #hits == 0 then
+		return nil, nil, string.format("No job named “%s”. Jobs: %s", name, table.concat(names, ", "))
 	end
 	local list: { string } = {}
-	for _, j in (if #exact > 1 then exact else if #prefix > 0 then prefix else {}) do
-		table.insert(list, tostring(j.name))
+	local on: { [string]: boolean } = {}
+	local several = false
+	for _, hit in hits do
+		local host_name = (hit[2] :: HostSnap).name
+		table.insert(list, tostring(hit[1].name) .. if #hosts > 1 then " (" .. host_name .. ")" else "")
+		several = several or (next(on) ~= nil and not on[host_name])
+		on[host_name] = true
 	end
-	if #list == 0 then
-		list = names
-	end
-	local label = if #list == #names and #exact == 0 and #prefix == 0 then "No job named “%s”. Jobs: %s" else "“%s” is ambiguous. Matches: %s"
-	return nil, string.format(label, name, table.concat(list, ", "))
+	local tail = if several then " Pass host to pick one." else ""
+	return nil, nil, string.format("“%s” is ambiguous. Matches: %s.%s", name, table.concat(list, ", "), tail)
 end
 
 local function job_state(j: any): string
@@ -127,8 +235,8 @@ local function next_text(at: any, j: any, paused_all: boolean): string
 	return "manual only"
 end
 
-local function last_text(j: any): string
-	for _, r in wsnap.inflight() do
+local function last_text(j: any, inflight: { any }): string
+	for _, r in inflight do
 		if r.job_id == j.id then
 			return if r.state == "needs_input" then "running: needs you" else "running"
 		end
@@ -144,14 +252,67 @@ local function last_text(j: any): string
 	return text
 end
 
+-- Every job on `hosts`, as jobs_list rows.
+function carly.list_rows(hosts: { HostSnap }): { any }
+	local out: { any } = {}
+	for _, h in hosts do
+		local paused_all = h.snap.paused_all == true
+		local inflight = inflight_of(h)
+		for _, j in jobs_of(h) do
+			table.insert(out, {
+				name = tostring(j.name),
+				host = h.name,
+				when = tostring(j.when),
+				only_when = tostring(j.only_when or "always"),
+				next = next_text(j.next_run, j, paused_all),
+				role = "@" .. tostring(j.role),
+				folder = tostring(j.folder),
+				state = job_state(j),
+				last = last_text(j, inflight),
+			})
+		end
+	end
+	return out
+end
+
+-- Strips the transport fields from a host's reply before Carly sees it.
+local function clean(reply: { [string]: any }): { [string]: any }
+	reply.rev = nil
+	reply.format = nil
+	reply.code = nil
+	return reply
+end
+
+-- The first problem with an only_when table, or nil.
+local function only_when_problem(only_when: any): string?
+	local input, ierr = conditions.from_fields(only_when)
+	if input == nil then
+		return tostring(ierr)
+	end
+	local list, cerrs = conditions.build(input)
+	if list == nil then
+		for _, k in { "branch", "folders", "days", "hours", "limits" } do
+			if cerrs ~= nil and cerrs[k] ~= nil then
+				return cerrs[k]
+			end
+		end
+		return "Those conditions can't be used."
+	end
+	return nil
+end
+
 local ADD_DOC =
-	"Creates a scheduled omp agent job, live at once with no review. You can't edit or delete it later: confirm the details with the user first. Pass positional args or one table of named fields. The agent gets only `prompt`, runs unattended in `folder`, and is already told to work alone and end with a summary. `when`: `daily 09:00`, `weekdays 9am`, `mon,thu 18:30`, `every 2h` (min 5m), `monthly on the 1st 9am`, `in 30m`, `tomorrow 8am`, `2026-10-14 15:00`, `manual`, or cron like `0 9 * * 1-5`. `folder`: an existing local folder (default: the focused pane's). `role`: an omp model role such as `@default` (default) or `@smol`. Approval is the user's default, usually Hands-off, which runs commands as the user. `quiet_ok=true` lets a run with nothing to report end silently. `only_when` limits when due runs start, e.g. {new_commits=true, branch=\"main\"}, {days=\"weekdays\", from=\"09:00\", to=\"18:00\"}, {from=\"22:00\", to=\"07:00\", quiet_hours=true}, {max_runs=3, per=\"day\"}, {ask=\"Only if there are open PRs to review\"}."
+	"Creates a scheduled omp agent job, live at once with no review: confirm the details with the user first. Pass positional args or one table of named fields. The agent gets only `prompt`, runs unattended in `folder`, and is already told to work alone and end with a summary. `when`: `daily 09:00`, `weekdays 9am`, `mon,thu 18:30`, `every 2h` (min 5m), `monthly on the 1st 9am`, `in 30m`, `tomorrow 8am`, `2026-10-14 15:00`, `manual`, or cron like `0 9 * * 1-5`. `folder`: an existing folder (default: the focused pane's, on its host). `host`: an attached host's name. `role`: an omp model role such as `@default` (default) or `@smol`. Approval is the user's default, usually Hands-off, which runs commands as the user. `quiet_ok=true` lets a run with nothing to report end silently. `only_when` limits when due runs start, e.g. {new_commits=true, branch=\"main\"}, {days=\"weekdays\", from=\"09:00\", to=\"18:00\"}, {from=\"22:00\", to=\"07:00\", quiet_hours=true}, {max_runs=3, per=\"day\"}, {ask=\"Only if there are open PRs to review\"}."
 carly.ADD_DOC = ADD_DOC
+
+local EDIT_DOC =
+	"Changes one job. `name` is matched like job_run. `changes` fields: name, when (as in job_add), role, quiet_ok, paused (true or false) apply at once. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s and catch_up (\"within\", \"always\", \"skip\") need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened. `host`: an attached host's name, needed only when two hosts have a job of that name."
+carly.EDIT_DOC = EDIT_DOC
 
 -- Carly gets the request context with every request, but reads export docs only through help(), whose
 -- output she can lose. So the routing rule and the call shape live here, after the status line.
 local GUIDE =
-	"For omp agent work in a folder (recurring, or over 3 min), use await(plugins[\"tern-agent-scheduler\"].job_add{prompt=…, when=\"weekdays 9am\", folder=\"~/app\"}), not tern.carly.schedule. Jobs go live at once and you can't edit or delete them: confirm with the user first."
+	"For omp agent work in a folder (recurring, or over 3 min), use await(plugins[\"tern-agent-scheduler\"].job_add{prompt=…, when=\"weekdays 9am\", folder=\"~/app\"}), not tern.carly.schedule. Jobs go live at once: confirm with the user first. job_edit changes a job; approval, prompt and folder changes open the manager for the user to save."
 carly.GUIDE = GUIDE
 
 -- The request context: the status line (or nothing) followed by GUIDE, at most CONTEXT_MAX bytes.
@@ -162,13 +323,18 @@ function carly.context_text(line: string?): string
 	return fit(line, CONTEXT_MAX - #GUIDE - 1) .. " " .. GUIDE
 end
 
+function carly.jobs_list(...: any): any
+	local a, cx, call = split_args(...)
+	a = named_args(a, { "host" })
+	with_hosts(cx, call, str(a[1]), function(_tcx, hosts)
+		late_reply(call, (tern :: any).json.array(carly.list_rows(hosts)))
+	end)
+	return call:wait(WAIT_MS)
+end
+
 function carly.job_add(...: any): any
 	local a, cx, call = split_args(...)
-	-- Carly sometimes passes one table of named fields instead of positional arguments.
-	local named: any = if #a == 1 and type(a[1]) == "table" then a[1] else nil
-	if named ~= nil then
-		a = { named.name, named.prompt, named.when, named.folder, named.role, named.only_when, named.quiet_ok }
-	end
+	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host" })
 	local name = str(a[1]) or ""
 	local prompt = a[2]
 	local when = str(a[3])
@@ -176,6 +342,10 @@ function carly.job_add(...: any): any
 	local role = str(a[5]) or ""
 	local only_when: any = a[6]
 	local quiet_ok: any = a[7]
+	local host_name = str(a[8])
+	if host_name == "" then
+		host_name = nil
+	end
 	if only_when ~= nil and type(only_when) ~= "table" then
 		return fail(call, "only_when must be a table of fields.")
 	end
@@ -197,35 +367,15 @@ function carly.job_add(...: any): any
 		return fail(call, tostring(hint or ("Couldn't read “" .. when .. "”.")))
 	end
 	if only_when ~= nil then
-		local input, ierr = conditions.from_fields(only_when)
-		if input == nil then
-			return fail(call, tostring(ierr))
-		end
-		local list, cerrs = conditions.build(input)
-		if list == nil then
-			local first: string? = nil
-			for _, k in { "branch", "folders", "days", "hours", "limits" } do
-				if first == nil and cerrs ~= nil and cerrs[k] ~= nil then
-					first = cerrs[k]
-				end
-			end
-			return fail(call, first or "Those conditions can't be used.")
+		local problem = only_when_problem(only_when)
+		if problem ~= nil then
+			return fail(call, problem)
 		end
 	end
-	if folder == "" then
-		local cwd, remote = commands.focused_cwd(cx)
-		if remote ~= nil then
-			return fail(call, remote)
-		end
-		if cwd == "" then
-			return fail(call, "Which folder should it run in?")
-		end
-		folder = cwd
-	end
+	-- The focused pane's host and folder: a job with no folder runs there.
+	local pane_host, pane_host_name, pane_dir = commands.focused_target(cx)
 
-	local reply_id = outbox.reply_id()
-	local payload: { [string]: any } =
-		{ reply = reply_id, prompt = prompt, when = when, folder = folder, expires = os.time() + EXPIRES_S }
+	local payload: { [string]: any } = { prompt = prompt, when = when, folder = folder }
 	if name ~= "" then
 		payload.name = name
 	end
@@ -238,178 +388,342 @@ function carly.job_add(...: any): any
 	if quiet_ok ~= nil then
 		payload.quiet_ok = quiet_ok
 	end
-	-- JSON escaping can double a prompt's size, so measure what will actually be written.
-	local encoded = outbox.encode("carly_create", payload)
-	if encoded ~= nil and #encoded > outbox.INTENT_MAX_BYTES then
-		return fail(call, "That prompt is too long for Carly. Use the manager.")
-	end
-	local sent, err = outbox.send("carly_create", payload)
-	if sent == nil then
-		return fail(call, tostring(err))
-	end
 
-	outbox.await_reply(reply_id, REPLY_WAIT_MS, function(reply)
-		if call.cancelled then
+	local pane_filter = if pane_host == "local" then "local" else pane_host_name
+	with_hosts(cx, call, host_name or (if folder == "" then pane_filter else nil), function(tcx, hosts)
+		-- A named host (or, with no folder, the focused pane's); else this machine.
+		local target: HostSnap? = nil
+		if host_name ~= nil or folder == "" then
+			target = hosts[1]
+		else
+			for _, h in hosts do
+				if h.kind == "local" then
+					target = h
+				end
+			end
+		end
+		if target == nil then
+			late_fail(call, link.message("no_plugin", tcx, "local"))
 			return
 		end
-		if reply == nil then
-			call:fail("Agent Scheduler didn't answer in 12 s. The job may still have been created; check the manager.")
-			return
+		local t = target :: HostSnap
+		if payload.folder == "" then
+			local same = t.target == pane_host or (t.kind == "local" and pane_host == "local")
+			if not same or pane_dir == "" then
+				late_fail(call, if same then "Which folder should it run in?" else "Which folder on " .. t.name .. " should it run in?")
+				return
+			end
+			payload.folder = pane_dir
 		end
-		if reply.ok ~= true then
-			call:fail(tostring(reply.error or "Agent Scheduler couldn't create the job."))
-			return
-		end
-		-- The "Carly scheduled …" toast comes from the snapshot diff in status, once per window.
-		reply.format = nil
-		call:reply(reply)
+		link.send(tcx, t.target, "carly_create", payload, function(reply)
+			if reply.code == "timeout" then
+				late_fail(call, "Agent Scheduler didn't answer in time. The job may still have been created; check the manager.")
+			elseif reply.ok ~= true then
+				late_fail(call, tostring(reply.error or "Agent Scheduler couldn't create the job."))
+			else
+				-- The "Carly scheduled …" toast comes from the snapshot diff in status, once per window.
+				local out = clean(reply)
+				out.host = t.name
+				late_reply(call, out)
+			end
+		end, { timeout_ms = ADD_SEND_MS })
 	end)
 	return call:wait(ADD_WAIT_MS)
 end
 
+-- Resolves `name` on the hosts (or the one named `host_name`), then runs `fn(cx, job, host)`.
+local function with_job(cx: WindowCx, call: ExportCall, name: string, host_name: string?, fn: (WindowCx, any, HostSnap) -> ())
+	with_hosts(cx, call, host_name, function(tcx, hosts)
+		local job, host, err = carly.find_job(hosts, name)
+		if job == nil or host == nil then
+			late_fail(call, tostring(err))
+			return
+		end
+		fn(tcx, job, host)
+	end)
+end
+
+-- Sends `op` and answers the call with `text` on success, or the host's own reason.
+local function relay(tcx: WindowCx, call: ExportCall, host: any, op: string, payload: { [string]: any }?, text: string)
+	link.send(tcx, host, op, payload, function(reply)
+		if reply.ok == true then
+			late_reply(call, text)
+		else
+			late_fail(call, tostring(reply.error or "Agent Scheduler couldn't do that."))
+		end
+	end)
+end
+
+local function job_name_arg(call: ExportCall, v: any): (string?, ExportWait?)
+	local name = str(v)
+	if name == nil or name == "" then
+		return nil, fail(call, "Which job? Use jobs_list() for the names.")
+	end
+	return name, nil
+end
+
+function carly.job_run(...: any): any
+	local a, cx, call = split_args(...)
+	a = named_args(a, { "name", "host" })
+	local name, bad = job_name_arg(call, a[1])
+	if name == nil then
+		return bad
+	end
+	with_job(cx, call, name, str(a[2]), function(tcx, job, host)
+		if host.snap.paused_all == true then
+			late_fail(call, "Resume all jobs to run.")
+			return
+		end
+		if job.invalid ~= nil then
+			late_fail(call, tostring(job.name) .. " needs fixing in the manager.")
+			return
+		end
+		for _, r in inflight_of(host) do
+			if tostring(r.job_id) == tostring(job.id) then
+				late_fail(call, tostring(job.name) .. " is already running.")
+				return
+			end
+		end
+		relay(tcx, call, host.target, "run_now", { job_id = tostring(job.id) }, "Starting")
+	end)
+	return call:wait(WAIT_MS)
+end
+
+function carly.job_check(...: any): any
+	local a, cx, call = split_args(...)
+	a = named_args(a, { "name", "host" })
+	local name, bad = job_name_arg(call, a[1])
+	if name == nil then
+		return bad
+	end
+	with_job(cx, call, name, str(a[2]), function(tcx, job, host)
+		link.send(tcx, host.target, "check_conditions", { job_id = tostring(job.id) }, function(reply)
+			if reply.ok ~= true then
+				late_fail(call, tostring(reply.error or "Agent Scheduler couldn't check the job."))
+				return
+			end
+			late_reply(call, clean(reply))
+		end, { timeout_ms = CHECK_SEND_MS })
+	end)
+	return call:wait(CHECK_WAIT_MS)
+end
+
+function carly.job_pause(...: any): any
+	local a, cx, call = split_args(...)
+	a = named_args(a, { "name", "paused", "host" })
+	local name, bad = job_name_arg(call, a[1])
+	if name == nil then
+		return bad
+	end
+	local pause = a[2]
+	if type(pause) ~= "boolean" then
+		return fail(call, "paused must be true or false.")
+	end
+	with_job(cx, call, name, str(a[3]), function(tcx, job, host)
+		local text = (if pause then "Paused " else "Resumed ") .. tostring(job.name)
+		relay(tcx, call, host.target, if pause then "pause" else "resume", { job_id = tostring(job.id) }, text)
+	end)
+	return call:wait(WAIT_MS)
+end
+
+function carly.jobs_pause_all(...: any): any
+	local a, cx, call = split_args(...)
+	a = named_args(a, { "paused", "host" })
+	local pause = a[1]
+	if type(pause) ~= "boolean" then
+		return fail(call, "paused must be true or false.")
+	end
+	with_hosts(cx, call, str(a[2]), function(tcx, hosts)
+		local pending = #hosts
+		local done: { string } = {}
+		local failed: { string } = {}
+		for _, h in hosts do
+			link.send(tcx, h.target, if pause then "pause_all" else "resume_all", nil, function(reply)
+				if reply.ok == true then
+					table.insert(done, h.name)
+				else
+					table.insert(failed, tostring(reply.error or ("Agent Scheduler on " .. h.name .. " couldn't do that.")))
+				end
+				pending -= 1
+				if pending > 0 then
+					return
+				end
+				if #done == 0 then
+					late_fail(call, table.concat(failed, " "))
+					return
+				end
+				local text = if pause then "All jobs paused" else "All jobs resumed"
+				if #hosts > 1 then
+					text ..= " on " .. table.concat(done, ", ")
+				end
+				if #failed > 0 then
+					text ..= ". " .. table.concat(failed, " ")
+				end
+				late_reply(call, text)
+			end)
+		end
+	end)
+	return call:wait(WAIT_MS)
+end
+
+-- Carly's names for job_edit's `changes` -> the host's job_edit fields (lib/ops.luau).
+local EDIT_KEYS: { [string]: string } = {
+	name = "name",
+	when = "when",
+	role = "role",
+	quiet_ok = "quiet_ok",
+	paused = "enabled",
+	enabled = "enabled",
+	prompt = "prompt",
+	folder = "cwd",
+	cwd = "cwd",
+	approval = "approval",
+	only_when = "only_when",
+	max_runtime_s = "max_runtime_s",
+	catch_up = "catch_up",
+}
+local EDIT_TYPES: { [string]: string } = {
+	name = "string",
+	when = "string",
+	role = "string",
+	quiet_ok = "boolean",
+	enabled = "boolean",
+	prompt = "string",
+	cwd = "string",
+	approval = "string",
+	only_when = "table",
+	max_runtime_s = "number",
+	catch_up = "string",
+}
+
+-- Carly's `changes` as job_edit fields, or nil and what's wrong.
+function carly.edit_changes(t: any): ({ [string]: any }?, string?)
+	if type(t) ~= "table" or next(t) == nil then
+		return nil, "What should change? Pass changes, e.g. {when=\"daily 9am\"} or {paused=true}."
+	end
+	local keys: { string } = {}
+	for k in t do
+		table.insert(keys, tostring(k))
+	end
+	table.sort(keys)
+	local out: { [string]: any } = {}
+	for _, k in keys do
+		local field = EDIT_KEYS[k]
+		if field == nil then
+			return nil, string.format("Unknown field “%s” in changes. Use name, when, role, quiet_ok, paused, prompt, folder, approval, only_when, max_runtime_s or catch_up.", k)
+		end
+		local v = t[k]
+		local want = EDIT_TYPES[field]
+		if type(v) ~= want then
+			return nil, if want == "boolean" then k .. " must be true or false." else string.format("%s must be a %s.", k, want)
+		end
+		if k == "paused" then
+			v = not v
+		elseif type(v) == "string" then
+			v = str(v)
+			if v == "" then
+				return nil, k .. " can't be empty."
+			end
+		end
+		out[field] = v
+	end
+	if type(out.role) == "string" then
+		out.role = (string.gsub(out.role, "^@", ""))
+	end
+	if type(out.when) == "string" then
+		local spec, hint = schedule.parse(out.when, os.time())
+		if spec == nil then
+			return nil, tostring(hint or ("Couldn't read “" .. out.when .. "”."))
+		end
+	end
+	if out.only_when ~= nil then
+		local problem = only_when_problem(out.only_when)
+		if problem ~= nil then
+			return nil, problem
+		end
+	end
+	return out, nil
+end
+
+carly.FORM_TEXT = "Opened the manager with the change filled in. Save it there to apply it."
+
+function carly.job_edit(...: any): any
+	local a, cx, call = split_args(...)
+	local named: { [string]: any }?
+	a, named = named_args(a, { "name", "changes", "host" })
+	if named ~= nil and named.changes == nil then
+		-- job_edit{name = "Nightly", when = "daily 9am"}: the other fields are the changes.
+		local changes: { [string]: any } = {}
+		for k, v in named do
+			if k ~= "name" and k ~= "host" and k ~= "job" then
+				changes[k] = v
+			end
+		end
+		a[2] = changes
+		a[1] = named.job or named.name
+	end
+	local name, bad = job_name_arg(call, a[1])
+	if name == nil then
+		return bad
+	end
+	local edits, err = carly.edit_changes(a[2])
+	if edits == nil then
+		return fail(call, tostring(err))
+	end
+	local changes: { [string]: any } = edits
+	with_job(cx, call, name, str(a[3]), function(tcx, job, host)
+		local payload = { job_id = tostring(job.id), changes = changes, who = "carly" }
+		link.send(tcx, host.target, "job_edit", payload, function(reply, rcx)
+			if reply.ok == true then
+				late_reply(call, "Changed " .. tostring(if type(changes.name) == "string" then changes.name else job.name) .. ".")
+			elseif reply.code == "needs_form" and type(reply.args) == "table" then
+				commands.open_manager_on(rcx or tcx, host.target, reply.args)
+				late_reply(call, carly.FORM_TEXT)
+			else
+				late_fail(call, tostring(reply.error or "Agent Scheduler couldn't change the job."))
+			end
+		end)
+	end)
+	return call:wait(WAIT_MS)
+end
+
+local NAME_DOC = "`name` is matched case-insensitively (a unique prefix of 3+ characters works); an unknown or ambiguous name fails and lists the matches. `host`: an attached host's name, needed only when two hosts have a job of that name."
+
 function carly.register()
 	tern.carly.export("jobs_list", {
-		sig = "() -> {{name: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string}}",
-		doc = fit("Lists the scheduled agent jobs: name, schedule text, next run, role, folder, state (\"active\", \"paused\" or \"needs fixing\") and the last run's outcome. Read-only and instant."),
-	}, function(): any
-		carly.fresh()
-		local out: { any } = {}
-		local snap = wsnap.get()
-		local paused_all = snap ~= nil and snap.paused_all == true
-		for _, j in wsnap.jobs() do
-			table.insert(out, {
-				name = tostring(j.name),
-				when = tostring(j.when),
-				only_when = tostring(j.only_when or "always"),
-				next = next_text(j.next_run, j, paused_all),
-				role = "@" .. tostring(j.role),
-				folder = tostring(j.folder),
-				state = job_state(j),
-				last = last_text(j),
-			})
-		end
-		return (tern :: any).json.array(out)
-	end)
+		sig = "(host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string}}",
+		doc = fit("Lists the scheduled agent jobs on every attached host that runs Agent Scheduler (or only `host`, a host's name): name, host, schedule text, next run, role, folder, state (\"active\", \"paused\" or \"needs fixing\") and the last run's outcome. Read-only."),
+	}, carly.jobs_list)
 
 	tern.carly.export("job_add", {
-		sig = "(name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean}",
+		sig = "(name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, host: string}",
 		doc = fit(ADD_DOC),
 	}, carly.job_add)
 
+	tern.carly.export("job_edit", {
+		sig = "(name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?}, host: string?) -> string",
+		doc = fit(EDIT_DOC),
+	}, carly.job_edit)
+
 	tern.carly.export("job_run", {
-		sig = "(name: string) -> string",
-		doc = fit("Runs a scheduled job now, with its saved settings. `name` is matched case-insensitively (a unique prefix of 3+ characters works); an unknown or ambiguous name fails and lists the matches. Fails if the job is already running or needs fixing. Returns \"Queued\"; the run starts within a few seconds."),
-	}, function(...: any): any
-		local a, cx, call = split_args(...)
-		local name = str(a[1])
-		if name == nil or name == "" then
-			return fail(call, "Which job? Use jobs_list() for the names.")
-		end
-		local job, err = carly.find_job(name)
-		if job == nil then
-			return fail(call, tostring(err))
-		end
-		local snap = wsnap.get()
-		if snap ~= nil and snap.paused_all == true then
-			return fail(call, "Resume all jobs to run.")
-		end
-		if job.invalid ~= nil then
-			return fail(call, tostring(job.name) .. " needs fixing in the manager.")
-		end
-		for _, r in wsnap.inflight() do
-			if tostring(r.job_id) == tostring(job.id) then
-				return fail(call, tostring(job.name) .. " is already running.")
-			end
-		end
-		local window: string? = nil
-		pcall(function()
-			local key = (cx :: any):window_key()
-			if type(key) == "string" then
-				window = key
-			end
-		end)
-		local sent, serr = outbox.send("run_now", { job_id = tostring(job.id), expires = os.time() + EXPIRES_S, window = window })
-		if sent == nil then
-			return fail(call, tostring(serr))
-		end
-		return "Queued"
-	end)
+		sig = "(name: string, host: string?) -> string",
+		doc = fit("Runs a scheduled job now, with its saved settings. " .. NAME_DOC .. " Fails with the reason if the job is already running, needs fixing or all jobs are paused. Returns \"Starting\" once Agent Scheduler has taken it; the run starts within a few seconds. To run a job when something happens, schedule your own watch (on = \"agent_finished\" or \"command_finished\") whose prompt calls job_run."),
+	}, carly.job_run)
 
 	tern.carly.export("job_check", {
-		sig = "(name: string) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}",
-		doc = fit("Checks one job's \"Only when\" conditions now without running it or changing anything. name is matched like job_run. Returns pass (true when a run would start now) and each condition's result: pass, fail, error, or skip (not checked after an earlier one said no)."),
-	}, function(...: any): any
-		local a, _cx, call = split_args(...)
-		local name = str(a[1])
-		if name == nil or name == "" then
-			return fail(call, "Which job? Use jobs_list() for the names.")
-		end
-		local job, err = carly.find_job(name)
-		if job == nil then
-			return fail(call, tostring(err))
-		end
-		local reply_id = outbox.reply_id()
-		local sent, serr = outbox.send("check_conditions", { reply = reply_id, job_id = tostring(job.id), expires = os.time() + EXPIRES_S })
-		if sent == nil then
-			return fail(call, tostring(serr))
-		end
-		outbox.await_reply(reply_id, 38000, function(reply)
-			if call.cancelled then
-				return
-			end
-			if reply == nil then
-				call:fail("Agent Scheduler didn't answer in time.")
-				return
-			end
-			if reply.ok ~= true then
-				call:fail(tostring(reply.error or "Agent Scheduler couldn't check the job."))
-				return
-			end
-			reply.format = nil
-			call:reply(reply)
-		end)
-		return call:wait(40000)
-	end)
+		sig = "(name: string, host: string?) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}",
+		doc = fit("Checks one job's \"Only when\" conditions now without running it or changing anything. name and host are matched like job_run. Returns pass (true when a run would start now) and each condition's result: pass, fail, error, or skip (not checked after an earlier one said no)."),
+	}, carly.job_check)
 
 	tern.carly.export("job_pause", {
-		sig = "(name: string, paused: boolean) -> string",
-		doc = fit("Pauses (paused = true) or resumes (paused = false) one scheduled job. `name` is matched case-insensitively (a unique prefix of 3+ characters works). `paused` must be true or false. A run already in progress keeps going. Returns what happened."),
-	}, function(...: any): any
-		local a, _cx, call = split_args(...)
-		local name = str(a[1])
-		if name == nil or name == "" then
-			return fail(call, "Which job? Use jobs_list() for the names.")
-		end
-		local job, err = carly.find_job(name)
-		if job == nil then
-			return fail(call, tostring(err))
-		end
-		local pause = a[2]
-		if type(pause) ~= "boolean" then
-			return fail(call, "paused must be true or false.")
-		end
-		local sent, serr = outbox.send(if pause then "pause" else "resume", { job_id = tostring(job.id) })
-		if sent == nil then
-			return fail(call, tostring(serr))
-		end
-		return (if pause then "Paused " else "Resumed ") .. tostring(job.name)
-	end)
+		sig = "(name: string, paused: boolean, host: string?) -> string",
+		doc = fit("Pauses (paused = true) or resumes (paused = false) one scheduled job. " .. NAME_DOC .. " `paused` must be true or false. A run already in progress keeps going. Returns what happened."),
+	}, carly.job_pause)
 
 	tern.carly.export("jobs_pause_all", {
-		sig = "(paused: boolean) -> string",
-		doc = fit("Pauses (paused = true) or resumes (paused = false) every scheduled job at once. Runs already in progress keep going. Returns what happened."),
-	}, function(...: any): any
-		local a, _cx, call = split_args(...)
-		local pause = a[1]
-		if type(pause) ~= "boolean" then
-			return fail(call, "paused must be true or false.")
-		end
-		local sent, serr = outbox.send(if pause then "pause_all" else "resume_all", nil)
-		if sent == nil then
-			return fail(call, tostring(serr))
-		end
-		return if pause then "All jobs paused" else "All jobs resumed"
-	end)
+		sig = "(paused: boolean, host: string?) -> string",
+		doc = fit("Pauses (paused = true) or resumes (paused = false) every scheduled job at once, on every attached host that runs Agent Scheduler or only on `host` (a host's name). Runs already in progress keep going. Returns what happened."),
+	}, carly.jobs_pause_all)
 
 	-- The hook has a 4 ms budget and runs on every request; rebuild the text only when the line changes.
 	local ctx_line: string? = nil

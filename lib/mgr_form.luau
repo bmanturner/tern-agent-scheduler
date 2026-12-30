@@ -1574,15 +1574,122 @@ local function pin_checks(state: State, form: Form, cb: ({ [string]: string }) -
 	end)
 end
 
+-- The saved job `job_id` as a form seed; nil when it's gone.
+local function saved_seed(job_id: string): Seed?
+	local job: any = jobs.get(job_id)
+	if job == nil then
+		return nil
+	end
+	local sched: any = job.schedule
+	return {
+		name = job.name,
+		prompt = jobs.prompt(job_id) or "",
+		when = if type(sched) == "table" and type(sched.input) == "string" then sched.input else "manual",
+		cwd = job.cwd,
+		role = job.role,
+		enabled = job.enabled ~= false,
+		only_when = conditions.to_input(job.conditions),
+		quiet_ok = job.quiet_ok == true,
+		catch_up = job.catch_up,
+		approval = job.approval,
+		stop_s = job.max_runtime_s,
+		window_s = job.catch_up_window_s,
+	}
+end
+
+-- The snapshot_of keys whose values differ between `a` and `b`.
+local function differing(a: { [string]: any }, b: { [string]: any }): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	for k, v in a do
+		if b[k] ~= v then
+			out[k] = true
+		end
+	end
+	return out
+end
+
+-- The job input fields each form value (a snapshot_of key) saves; the c_ keys all save only_when.
+local SAVE_FIELDS: { [string]: { string } } = {
+	name = { "name" },
+	when = { "when" },
+	folder = { "cwd", "allow_home" },
+	role = { "role" },
+	catch_up = { "catch_up", "catch_up_window_s" },
+	approval = { "approval" },
+	stop_s = { "max_runtime_s" },
+	enabled = { "enabled" },
+	quiet_ok = { "quiet_ok" },
+}
+
+-- The fields of `full` the user changed in the form (`mine`), so a Save leaves fields changed elsewhere while the
+-- form was open (Carly, the palette, another manager) as they are now.
+local function changed_input(full: validate.JobInput, mine: { [string]: boolean }): validate.JobInput
+	local src: any = full
+	local out: any = {}
+	for key in mine do
+		local fields = SAVE_FIELDS[key]
+		if fields == nil and string.sub(key, 1, 2) == "c_" then
+			fields = { "only_when", "check_acks" }
+		end
+		for _, f in fields or {} do
+			out[f] = src[f]
+		end
+	end
+	return out
+end
+
+local CHANGED_BY: { [string]: string } = { carly = "by Carly", palette = "from the palette" }
+
+-- The save toast's note when the job was also changed elsewhere while the form was open, nil when it wasn't.
+local function elsewhere_note(job_id: string, theirs: { [string]: boolean }, mine: { [string]: boolean }): string?
+	if next(theirs) == nil then
+		return nil
+	end
+	local job: any = jobs.get(job_id)
+	local by: any = if job ~= nil then job.changed_by else nil
+	local who = if type(by) == "table" then CHANGED_BY[tostring(by.who)] else nil
+	local kept = false
+	for k in theirs do
+		if not mine[k] then
+			kept = true
+		end
+	end
+	return string.format(
+		"It was also changed %s; %s.",
+		who or "elsewhere",
+		if kept then "those changes were kept" else "your changes replaced those"
+	)
+end
+
 local function commit(state: State, form: Form, run_now: boolean, acks: { [string]: string })
 	local input = F.input(form)
 	input.check_acks = acks
-	local prompt = form.prompt.text
+	local prompt: string? = form.prompt.text
 	local now = C.now()
 	local was_empty = #jobs.list() == 0
 	local job: any, errs: any
-	if form.id ~= nil then
-		job, errs = jobs.update(form.id, input, prompt, now)
+	local note: string? = nil
+	local edit_id = form.id
+	if edit_id ~= nil then
+		local mine = differing(form.orig, snapshot_of(form))
+		local seed = saved_seed(edit_id)
+		local theirs = if seed ~= nil then differing(form.orig, snapshot_of(F.new(seed, edit_id, ""))) else {}
+		local full: any = input
+		input = changed_input(input, mine)
+		if next(acks) ~= nil then
+			-- Saving approves the check script as it is now, even with Only when unchanged.
+			local part: any = input
+			part.only_when, part.check_acks = full.only_when, acks
+		end
+		if not mine.prompt then
+			prompt = nil
+		end
+		-- Before saving: a manager save makes the user the job's last changer.
+		local pending = elsewhere_note(edit_id, theirs, mine)
+		job, errs = jobs.update(edit_id, input, prompt, now)
+		if job ~= nil then
+			note = pending
+		end
 	else
 		job, errs = jobs.create(input, prompt, "user", now)
 	end
@@ -1616,11 +1723,11 @@ local function commit(state: State, form: Form, run_now: boolean, acks: { [strin
 	runner.changed()
 	close_form(state, id)
 	if job.enabled == false then
-		C.toast(state, "success", "Saved " .. job.name .. " (paused)", "Press space to resume it.")
+		C.toast(state, "success", "Saved " .. job.name .. " (paused)", note or "Press space to resume it.")
 	elseif editing and was_running then
-		C.toast(state, "success", "Saved " .. job.name, "Takes effect on the next run.")
+		C.toast(state, "success", "Saved " .. job.name, note or "Takes effect on the next run.")
 	else
-		C.toast(state, "success", "Saved " .. job.name, next_text(id))
+		C.toast(state, "success", "Saved " .. job.name, note or next_text(id))
 	end
 	if run_now then
 		R.run_now(state, id, { override = "front", toast = false })
@@ -1667,7 +1774,7 @@ end
 
 -- Opening ------------------------------------------------------------------------------------------------
 
-local function start(state: State, form: Form)
+local function start(state: State, form: Form, keep_focus: boolean?)
 	form.return_to = if state.mode == "detail" and state.detail ~= nil then state.detail.job_id else nil
 	state.form = form
 	state.mode = "form"
@@ -1677,7 +1784,7 @@ local function start(state: State, form: Form)
 	F.refresh_branches(state)
 	check_folder(state, nil)
 	-- A job without a name opens ready to type it.
-	if form.focus == "name" then
+	if form.focus == "name" and not keep_focus then
 		start_edit(state, "name")
 	end
 end
@@ -1687,30 +1794,112 @@ function F.open_new(state: State, seed: Seed)
 	start(state, F.new(seed, nil, "New job"))
 end
 
-function F.open_edit(state: State, job_id: string)
+-- Approval names Carly may use, as stored values.
+local APPROVAL_WORDS: { [string]: string } = {
+	yolo = "yolo",
+	write = "write",
+	always_ask = "always_ask",
+	["hands-off"] = "yolo",
+	["ask before commands"] = "write",
+	["ask for everything"] = "always_ask",
+}
+
+-- `seed` with a palette or Carly change applied on top (manager args {"edit", cwd, job_id, changes_json}). Fields of
+-- the wrong type or with unknown values are left as saved; Save validates the rest as usual.
+local function apply_changes(seed: Seed, changes: { [string]: any })
+	local function text(k: string): string?
+		local v = changes[k]
+		return if type(v) == "string" then v else nil
+	end
+	seed.name = text("name") or seed.name
+	seed.prompt = text("prompt") or seed.prompt
+	seed.when = text("when") or seed.when
+	local cwd = text("cwd") or text("folder")
+	if cwd ~= nil and C.trim(cwd) ~= "" then
+		seed.cwd = expand(cwd)
+	end
+	local role = text("role")
+	if role ~= nil and C.trim(role) ~= "" then
+		seed.role = (string.gsub(C.trim(role), "^@", ""))
+	end
+	local approval = text("approval")
+	if approval ~= nil then
+		seed.approval = APPROVAL_WORDS[string.lower(C.trim(approval))] or seed.approval
+	end
+	local catch_up = text("catch_up")
+	if catch_up == "within" or catch_up == "always" or catch_up == "skip" then
+		seed.catch_up = catch_up
+	end
+	if type(changes.max_runtime_s) == "number" then
+		seed.stop_s = changes.max_runtime_s
+	end
+	if type(changes.enabled) == "boolean" then
+		seed.enabled = changes.enabled
+	end
+	if type(changes.quiet_ok) == "boolean" then
+		seed.quiet_ok = changes.quiet_ok
+	end
+	if changes.only_when ~= nil then
+		local input = conditions.from_fields(changes.only_when)
+		if input ~= nil then
+			seed.only_when = input
+		end
+	end
+end
+
+-- The form row each snapshot_of field is edited on, in form order: the first one that differs from the saved job
+-- takes focus.
+local CHANGE_ROWS: { { string } } = {
+	{ "name", "name" },
+	{ "prompt", "prompt" },
+	{ "when", "when" },
+	{ "c_", "only_when" },
+	{ "catch_up", "catch_up" },
+	{ "folder", "folder" },
+	{ "role", "role" },
+	{ "approval", "approval" },
+	{ "stop_s", "stop" },
+	{ "enabled", "active" },
+	{ "quiet_ok", "quiet" },
+}
+
+local function first_changed(form: Form): string?
+	local now = snapshot_of(form)
+	for _, pair in CHANGE_ROWS do
+		local key, row = pair[1], pair[2]
+		if key == "c_" then
+			for k, v in now do
+				if string.sub(k, 1, 2) == "c_" and form.orig[k] ~= v then
+					return row
+				end
+			end
+		elseif form.orig[key] ~= now[key] then
+			return row
+		end
+	end
+	return nil
+end
+
+-- The Edit form for `job_id`. `changes` (from the manager's "edit" args) is filled in on top of the saved job and left
+-- unsaved, with focus on the first changed row.
+function F.open_edit(state: State, job_id: string, changes: { [string]: any }?)
 	local job: any = jobs.get(job_id)
-	if job == nil then
+	local seed = saved_seed(job_id)
+	if job == nil or seed == nil then
 		return
 	end
-	local sched: any = job.schedule
-	local seed: Seed = {
-		name = job.name,
-		prompt = jobs.prompt(job_id) or "",
-		when = if type(sched) == "table" and type(sched.input) == "string" then sched.input else "manual",
-		cwd = job.cwd,
-		role = job.role,
-		enabled = job.enabled ~= false,
-		only_when = conditions.to_input(job.conditions),
-		quiet_ok = job.quiet_ok == true,
-	}
-	seed.catch_up = job.catch_up
-	seed.approval = job.approval
-	seed.stop_s = job.max_runtime_s
-	seed.window_s = job.catch_up_window_s
 	local form = F.new(seed, job_id, "Edit " .. job.name)
+	if changes ~= nil then
+		local orig = form.orig
+		apply_changes(seed, changes)
+		form = F.new(seed, job_id, "Edit " .. job.name)
+		form.orig = orig
+		form.focus = first_changed(form) or form.focus
+	end
 	local js: any = jobs.state(job_id)
 	form.was_done = type(js) == "table" and js.done == true
-	start(state, form)
+	-- A filled-in change shows as a value, not as an open editor.
+	start(state, form, changes ~= nil)
 end
 
 -- The form's fields for the block `save`, so an open form survives a plugin reload or restart.

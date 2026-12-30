@@ -127,7 +127,7 @@ local function shape(args)
 	end
 	return "{" .. table.concat(out, ", ") .. "}"
 end
-for _, s in { '{"list"}', '{"list", cwd}', '{"settings", cwd}', '{"new", cwd, prompt}' } do
+for _, s in { '{"list"}', '{"list", cwd}', '{"settings", cwd}', '{"new", cwd, prompt}', '{"edit", cwd, job_id, changes_json}' } do
 	print("manager args " .. s)
 end
 local function opens(label, fn)

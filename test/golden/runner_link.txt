@@ -1,0 +1,25 @@
+old_host: Update Agent Scheduler on oldbox.
+no_plugin: Agent Scheduler isn't running on bare.
+old_tern: Update Tern on ancient to use Agent Scheduler there.
+timeout: Agent Scheduler on slow didn't answer in time.
+unreachable: Tern can't reach away.
+unreachable: Tern can't reach that host.
+error: Agent Scheduler on odd couldn't take that request.
+error, here: Agent Scheduler couldn't take that request.
+PASS every transport error maps to its code and a sentence naming the host
+old_host here: 4 tries over 7000 ms · Agent Scheduler is restarting. Try again in a moment.
+PASS an old host here is retried after 1, 2 and 4 s; another host is not
+PASS link.later runs on the next timer
+hosts: local this-mac local ok 0.14.0 | 7 devbox remote ok 0.14.0 | 3 oldbox remote outdated
+PASS sync_all reads every attached host and marks an old one outdated
+PASS a host whose hello failed is asked again after 5 s, then 10 s, not on every pass
+PASS a host's snapshot is replaced only when its rev moved
+outdated: Agent Scheduler on oldbox is out of date. Update it there to see its runs here.
+toast: nightly on devbox needs you · Waiting for you. To open it, run “Agent Scheduler: Go to run that needs you” from the palette, or bind a key to it in Settings › Keyboard.
+segment: 1 needs you · nightly on devbox · <1m
+PASS a remote run's needs-you and failure toasts name its host; an outdated host is told once
+notified: r_same_1:failed · backup failed
+notified: @devbox/r_same_1:failed · backup on devbox failed
+notified: @devbox2/r_same_1:failed · backup on devbox2 failed
+PASS notification ids are unique per host, and each is answered and opened on its own host
+PASS no errors

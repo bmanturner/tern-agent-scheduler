@@ -4,11 +4,13 @@ manager args {"list"}
 manager args {"list", cwd}
 manager args {"settings", cwd}
 manager args {"new", cwd, prompt}
+manager args {"edit", cwd, job_id, changes_json}
 opens {"list", cwd} from open-manager
 opens {"settings", cwd} from settings
 opens {"new", cwd} from new-job
 opens {"new", cwd, prompt} from new-job-from-selection
 opens {"new", cwd} from files button new-job
+command change-job
 command go-to-needs-you keys ctrl+alt+shift+a
 command new-job keys ctrl+alt+shift+j
 command new-job-from-selection
@@ -21,12 +23,13 @@ action plugin.tern-agent-scheduler.go-to-needs-you
 action plugin.tern-agent-scheduler.open-manager
 action plugin.tern-agent-scheduler.reload
 widget tern-agent-scheduler/status
-carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean}
-carly job_check (name: string) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}
-carly job_pause (name: string, paused: boolean) -> string
-carly job_run (name: string) -> string
-carly jobs_list () -> {{name: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string}}
-carly jobs_pause_all (paused: boolean) -> string
+carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, host: string}
+carly job_check (name: string, host: string?) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}
+carly job_edit (name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?}, host: string?) -> string
+carly job_pause (name: string, paused: boolean, host: string?) -> string
+carly job_run (name: string, host: string?) -> string
+carly jobs_list (host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string}}
+carly jobs_pause_all (paused: boolean, host: string?) -> string
 intent ack_failed
 intent carly_create
 intent check_conditions

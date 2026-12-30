@@ -157,8 +157,11 @@ From anywhere in Tern, the palette has these **Agent Scheduler** commands. The F
 | **New job…** | `ctrl+alt+shift+j` | none |
 | **New job from selection…** (the selected text becomes the prompt) | none | none |
 | **Run a job now…** | `ctrl+alt+shift+r` | none |
+| **Change a job…** (pause or resume, rename, change the schedule or role, allow quiet results; **Something else…** opens the job's Edit form) | none | none |
 | **Go to run that needs you** | `ctrl+alt+shift+a` | none |
 | **Reload** (reloads only this plugin) | none | none |
+
+**Run a job now…** and **Change a job…** list the jobs on every attached host that runs Agent Scheduler, grouped by host, and act on the job's own host. Changes to anything else, such as approval, prompt, folder or Only when, open the manager's Edit form with the change filled in; nothing is saved until you save. Deleting a job is done in the manager.
 
 On the PC keymap (Linux, or macOS with **Use PC shortcuts**), Tern's own actions use these keys, so the commands have no default shortcuts. Bind your own in **Settings › Keyboard**; a key you bind there also wins on an Apple keyboard. Agent Scheduler's notices name whichever key is in effect.
 
@@ -176,12 +179,14 @@ Press `,` in the manager, or pick **Agent Scheduler: Settings** in the palette.
 
 ### Carly
 
-Ask Tern's assistant to create, list, run or pause jobs, or to check a job's conditions, for example *"Schedule a job called standup-notes in ~/Dev/app every weekday at 9am that summarises yesterday's commits, only when there are new commits on main."* Carly can also turn on **Quiet when nothing to report**.
+Ask Tern's assistant to create, list, run, pause or change jobs, or to check a job's conditions, for example *"Schedule a job called standup-notes in ~/Dev/app every weekday at 9am that summarises yesterday's commits, only when there are new commits on main."* Carly can also turn on **Quiet when nothing to report**.
+
+Carly works on any attached host that runs Agent Scheduler. She lists every host's jobs, and a job she creates without a folder goes to the focused pane's host and folder. She changes a job's name, schedule, role, quiet results and pause directly. For anything else, such as approval, prompt, folder or Only when, she opens the manager's Edit form with the change filled in, and nothing changes until you save it there.
 
 With each request, Agent Scheduler tells Carly to use it, rather than her own scheduled tasks, for agent work in a folder that repeats or takes longer than three minutes, and to confirm a job's details with you before creating it.
 
 > [!NOTE]
-> Jobs Carly creates are active immediately with the default approval (Hands-off), and Carly can't edit or delete them; change or delete them in the manager. You get a toast and a desktop notification, and the manager marks them `by Carly`.
+> Jobs Carly creates are active immediately with the default approval (Hands-off), and Carly can't delete them; delete them in the manager. You get a toast and a desktop notification, and the manager marks them `by Carly`.
 
 ### From a script
 
@@ -202,7 +207,8 @@ As with Carly, the job is active immediately with your default approval. [docs/s
 - **In the browser (`tern web serve`) and on iPhone and iPad,** the manager works, but palette commands, the widget, notices of runs that need you and Carly's job tools need a desktop Tern window.
 - **With several Tern windows,** each window has its own sessions. A run you start (manager, palette or Carly) opens in that window's **Scheduled runs** session, and scheduled runs open in the window you last used Agent Scheduler from (the first window until you have). **Open run** shows a run's tab in whichever window holds it; a tab can't move between windows, so if it's in another window the manager says so. A run whose tab is gone reopens in the window you opened it from.
 - **Remote hosts:** jobs run on the machine the plugin is installed on. To schedule runs on a remote host you've attached in Tern, install the plugin there too (run the install command in a pane on that host). It keeps its own jobs and manager, which **Open manager** and **New job…** open while you're in one of that host's sessions, and the widget shows the jobs of the host your focused pane is on when that host runs Agent Scheduler 0.10.0 or later.
-- **Remote host limits:** notifications, Carly and the other palette commands cover only this computer's jobs. Each host still notices when its own runs need you.
+- **Every attached host:** notifications, the widget card's actions, palette commands and Carly cover every attached host that runs Agent Scheduler 0.14.0 or later. Each host keeps its own jobs. Toasts and notifications for another host's runs name the host ("nightly on devbox failed").
+- **Remote host limits:** a host with an older Agent Scheduler shows as out of date (you're told once), and its runs don't show here until you update it there. Each host still notices when its own runs need you.
 - **Notifications** come from Tern, under its name, when a run needs you, fails, times out or is blocked, or a job pauses itself. Click one to go to the run: Tern comes forward on its tab, or the run's session resumes in a new tab if that tab has closed. While Tern is the active app you get a toast instead. When a run is waiting for your approval or answer, Tern's own **Needs attention** notification (**Settings › Agents › Notifications**, on by default) tells you, so Agent Scheduler doesn't send a second one; turn that setting off to get Agent Scheduler's instead. A notification is taken back once you answer the run or mark the failure seen. With no Tern window open, Agent Scheduler sends the notification itself (with `notify-send` on Linux).
 - **Failures:** a run that hits its time limit is stopped. Time your computer spends asleep doesn't count toward that limit. After three failures in a row the job pauses itself and tells you.
 - **Finished run tabs:** the 5 most recent are kept and older ones are closed (**Settings › Limits** changes the number); their sessions can still be resumed.

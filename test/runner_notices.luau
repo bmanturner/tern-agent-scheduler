@@ -27,6 +27,10 @@ de.windows_attached = function()
 end
 
 runner.load()
+-- The host half's `message` hook, as host.luau registers it: windows answer notices over messages.
+pcall(function()
+	__mods.ops.listen(__mods.runner.handlers)
+end)
 fake.advance(1000)
 jobs.set_settings({ welcomed = true })
 
@@ -49,14 +53,12 @@ local function pending(id)
 	end
 	return nil
 end
-local function intents_of(kind, id)
+-- What the window sent this machine's host half for `op` (about notice or run `id` when given), oldest first.
+local function sent_of(op, id)
 	local out = {}
-	for path, text in fake.files do
-		if type(path) == "string" and path:sub(1, #"/d/intents/") == "/d/intents/" then
-			local i = tern.json.decode(text)
-			if i.kind == kind and (id == nil or i.id == id or i.run_id == id) then
-				table.insert(out, i)
-			end
+	for _, s in ipairs(fake.sent_of(op, "local")) do
+		if id == nil or s.data.id == id or s.data.run_id == id then
+			table.insert(out, s.data)
 		end
 	end
 	return out
@@ -70,7 +72,7 @@ end
 -- Needs attention setting.
 local function make_cx(opts)
 	local cx
-	cx = {
+	cx = fake.window_cx({
 		notified = {},
 		removed = {},
 		cleared = {},
@@ -111,7 +113,7 @@ local function make_cx(opts)
 		action = function(_self, name)
 			table.insert(cx.actions_run, name)
 		end,
-	}
+	})
 	return cx
 end
 
@@ -156,7 +158,7 @@ local p1 = cx1.notified[1]
 assert(p1.id == id1 and p1.pane == 7, "id and pane: " .. tostring(p1.id) .. " " .. tostring(p1.pane))
 assert(#cx1.toasts == 0 and covered[r1] == true, "no toast, and the window's own failure toast is left out")
 print("posted: " .. p1.title .. " · pane " .. p1.pane)
-assert(#intents_of("notice_ack", id1) == 1 and intents_of("notice_ack", id1)[1].outcome == "posted", "acknowledged as posted")
+assert(#sent_of("notice_ack", id1) == 1 and sent_of("notice_ack", id1)[1].outcome == "posted", "acknowledged as posted")
 fake.advance(3000)
 assert(pending(id1) ~= nil and pending(id1).state == "shown", "kept, to be taken back once seen")
 fake.advance(15000)
@@ -195,7 +197,7 @@ end
 assert(#cx2.notified == 1, "it tried a banner first")
 assert(#about == 1, "exactly one toast, got " .. #about)
 print("toast: " .. about[1].level .. " · " .. about[1].text)
-assert(intents_of("notice_ack", r2 .. ":failed")[1].outcome == "toasted", "acknowledged as toasted")
+assert(sent_of("notice_ack", r2 .. ":failed")[1].outcome == "toasted", "acknowledged as toasted")
 fake.advance(3000)
 assert(pending(r2 .. ":failed") == nil, "a toasted notice is done")
 local osa2 = osa()
@@ -214,7 +216,7 @@ local cx3 = make_cx({ pane = 9, tern_needs = true })
 status.reset()
 status.notices(cx3, needs, now)
 assert(#cx3.notified == 0 and #cx3.toasts == 0, "nothing posted while Tern notifies it")
-assert(intents_of("notice_ack", "r_nx_1:needs_input")[1].outcome == "skipped", "acknowledged as skipped")
+assert(sent_of("notice_ack", "r_nx_1:needs_input")[1].outcome == "skipped", "acknowledged as skipped")
 local cx4 = make_cx({ pane = 9, tern_needs = false })
 status.reset()
 status.notices(cx4, needs, now)
@@ -288,10 +290,10 @@ print("PASS run.notified from 0.12.4 keeps a run in flight from being notified a
 -- ---------- a click opens the run ----------
 local cx8 = make_cx({})
 assert(status.on_click({ id = id1, pane = 7 }, cx8) == "pane", "Tern already showed the live pane")
-assert(#intents_of("open_run") == 0 and #cx8.actions_run == 0, "nothing else to do")
+assert(#sent_of("open_run") == 0 and #cx8.actions_run == 0, "nothing else to do")
 assert(status.on_click({ id = id1 }, cx8) == "open_run", "a closed pane resumes the run")
-local opened = intents_of("open_run", r1)
-assert(#opened == 1 and opened[1].window == "", "open_run for the run, in this window")
+local opened = sent_of("open_run", r1)
+assert(#opened == 1 and opened[1].window == nil, "open_run for the run; the host takes the window from the message")
 assert(status.on_click({ id = "r_gone_1:failed" }, cx8) == "manager", "a run that's gone opens the manager")
 assert(#cx8.actions_run == 1 and cx8.actions_run[1] == OPEN_MANAGER, "the manager command ran")
 print("PASS a click shows the run's pane, resumes the run, or opens the manager")

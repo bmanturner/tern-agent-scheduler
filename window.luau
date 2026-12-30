@@ -1,6 +1,6 @@
 --!strict
 -- Agent Scheduler window half: palette commands, the status segment, toasts and Carly exports. The clock lives in
--- the host half; this half only reads snapshot.json and writes intent files.
+-- the host half; this half reads its snapshots and sends it requests as Tern plugin messages (lib/link.luau).
 --
 -- Everything loads and registers in this one call, so the commands and the status segment exist on the window's
 -- first frame. Compiling is native and doesn't count toward the 50 ms budget; all of it takes about 20 ms.

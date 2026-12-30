@@ -2,10 +2,9 @@
 # so this adds a daily job first.
 ready
 run "sleep 1" done
-carly lua "local _ = plugins['tern-agent-scheduler'].job_add('Morning check', 'Check the repo for failing tests', 'daily 9am', '/tmp') return 'sent'"
-carly last "sent"
+carly lua "return await(plugins['tern-agent-scheduler'].job_add('Morning check', 'Check the repo for failing tests', 'daily 9am', '/tmp'))"
+carly last "Morning check"
 carly close
-# `plugins expect` lets virtual time run until the host has taken the job.
 plugins run plugin.tern-agent-scheduler.open-manager
 plugins expect "Morning check"
 widgets set tern-agent-scheduler/status

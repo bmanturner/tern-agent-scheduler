@@ -1,11 +1,9 @@
 # Carly: job_add, then the manager lists the job, then jobs_list returns it.
 ready
 run "sleep 1" done
-# Fire and forget: an awaited export times out headless because virtual time stands still in `carly lua`.
-carly lua "local _ = plugins['tern-agent-scheduler'].job_add('Daily review', 'Review the repo for open TODOs', 'manual', '/tmp') return 'sent'"
-carly last "sent"
+carly lua "return await(plugins['tern-agent-scheduler'].job_add('Daily review', 'Review the repo for open TODOs', 'manual', '/tmp'))"
+carly last "Daily review"
 carly close
-# The host takes the job on its next tick; `plugins expect` lets virtual time run until the manager shows it.
 plugins run plugin.tern-agent-scheduler.open-manager
 plugins expect "Daily review"
 shot manager-one-job

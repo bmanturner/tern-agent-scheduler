@@ -2627,25 +2627,31 @@ end
 
 -- ---------- load ----------
 
+-- >>> HostOps: what lib/ops.luau's ops (window messages and intent files) may do here.
 handlers = {
 	run_now = function(id: string, window: string?)
 		return runner.run_now(id, { origin = { window = window } })
 	end,
 	stop = runner.stop,
-	focus_run = function(id: string, window: string?)
+	focus_run = function(id: string, window: string?): boolean
+		local known = S.runs[id] ~= nil or ledger.get(id) ~= nil
 		runner.focus_run(id, { window = window })
+		return known
 	end,
-	open_run = function(id: string, window: string?)
-		runner.open_run(id, nil, { window = window })
+	open_run = function(id: string, window: string?, cb: ((boolean, string?, boolean?) -> ())?)
+		runner.open_run(id, cb, { window = window })
 	end,
 	ack_failed = runner.ack_failed,
 	notice_ack = function(id: string, outcome: string)
 		notify.ack(id, outcome)
 	end,
-	roles_request = function(cwd: string)
+	roles_request = function(cwd: string, cb: (({ string }?, string?) -> ())?)
 		roles.invalidate(cwd)
-		runner.roles(cwd, function()
+		runner.roles(cwd, function(list: { string }?, why: string?)
 			S.pub_dirty = true
+			if cb ~= nil then
+				cb(list, why)
+			end
 		end)
 	end,
 	focus_manager = function(block: string?, window: string?)
@@ -2654,6 +2660,12 @@ handlers = {
 	changed = runner.changed,
 	check_conditions = runner.check_conditions,
 }
+
+-- The handlers the ops run with (host.luau's `message` hook, through ops.listen).
+function runner.handlers(): intents.Handlers
+	return handlers
+end
+-- <<< HostOps
 
 local function restore_runs(now: number)
 	local list = jobs.inflight()

@@ -29,14 +29,14 @@ It's meant to match what other tools already offer, not to stand apart from them
 - A job is a saved prompt plus a schedule, a folder, an omp role, an approval mode and a time limit. A run is one execution of it.
 - Runs start in a background **Scheduled runs** session without taking focus. The user hears about them through the widget bar, toasts and desktop notifications when something needs them or fails.
 - Jobs run only while Tern's session service is running. Nothing runs while the computer is asleep. Missed runs follow the job's catch-up setting.
-- The manager is a Tern block. The palette has Open manager, New job, Run a job now and Go to run that needs you. Carly, Tern's assistant, can create, list, run and pause jobs.
-- Remote hosts each keep their own jobs and manager.
+- The manager is a Tern block. The palette has Open manager, New job, Run a job now, Change a job and Go to run that needs you. Carly, Tern's assistant, can create, list, run, pause and change jobs.
+- Remote hosts each keep their own jobs and manager. The palette, notifications and Carly reach every attached host that runs Agent Scheduler.
 
 ## Capabilities and Constraints
 
 - **Terminology** (use exactly these words): job, run, needs you, needs fixing, Hands-off, Only when, skipped, missed, quiet.
 - **Agent support:** omp only for now. UI wording should stay agent-neutral so other agents can be added later without rewriting copy. Undecided: which agents, and when.
-- **Security model:** only the host half creates or changes jobs and settings. Windows send allowlisted intents only. Hands-off is the default approval mode and always shows its warning.
+- **Security model:** only the host half creates or changes jobs and settings. Windows send it messages for allowlisted operations; the palette and Carly change only a job's name, schedule, role, quiet setting and paused state directly, and every other change (approval, prompt, folder, conditions) opens the manager pre-filled for the user to save. Hands-off is the default approval mode and always shows its warning.
 - **Platform limits:** window-half calls have a 50 ms budget. Views use Tern's built-in node kinds and its CSS subset. Plugin CSS must be scoped to the plugin's surfaces.
 - **Data:** stored in Tern's plugin data folder. The plugin makes no network requests of its own.
 

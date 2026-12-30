@@ -1,0 +1,20 @@
+PASS not running: Agent Scheduler couldn't start on this computer. Check Settings › Setup.
+PASS hello protocol 1 os macos
+PASS sync with and without rev
+PASS run_now ok, then already_running: A run is already in progress.
+PASS run_now paused_all: All jobs are paused. Resume them to run this one.
+PASS run_now no_job: That job no longer exists.
+PASS pause and resume
+PASS job_edit enabled, name, when, role, quiet_ok (changed_by recorded)
+PASS job_edit needs_form for approval, prompt, cwd: That change needs the manager.
+PASS job_edit bad schedule: Couldn't read “whenever you like”. Try “weekdays 9am”, “every 2h”, or a cron like 0 9 * * 1-5.
+PASS job_edit short interval: Agent runs shorter than 5 minutes apart tend to overlap. Use every 5m or more.
+PASS job_edit name taken: A job named “existing” already exists. Pick another name.
+PASS job_edit wrong type: enabled must be true or false.
+PASS job_edit unknown job: That job doesn't exist any more.
+PASS job_edit on a job that needs fixing: resume applies, rename needs the manager
+PASS unknown_op and bad_request
+PASS a raising op answers error: Agent Scheduler couldn't do that. Try again.
+PASS carly_create answers once, later; check_conditions answers
+PASS stop_run no_run: That run has already ended.
+PASS no errors

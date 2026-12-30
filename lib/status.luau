@@ -4,17 +4,19 @@ local timefmt = require("./timefmt")
 -- transitions (UX §7.3). The widget-bar widget is drawn by the host (lib/host_widget.luau); a window registers its
 -- own, which wins in that window, only for what the host can't say: the host has no widget, the scheduler stalled,
 -- or one of this window's hooks is paused. It also posts the notifications the host hands it (status.notices) and
--- answers clicks on them (status.on_click). The formatter only reads an upvalue; a timer
--- refreshes it from the cached snapshot. Nothing here runs at load time.
+-- answers clicks on them (status.on_click). Other attached hosts that run Agent Scheduler add their runs that need
+-- you, their notices and their failure toasts, each naming its host. The formatter only reads an upvalue; a timer
+-- refreshes every host's snapshot (wsnap.sync_all), then the view. Nothing here runs at load time.
 
 local const = require("./const")
 local wsnap = require("./wsnap")
 local fmt = require("./fmt")
-local outbox = require("./outbox")
+local link = require("./link")
 
 local status = {}
 
 local REFRESH_MS = 5000
+local REFRESH_INFLIGHT_MS = 3000
 local FORCE_REFRESH_S = 60
 local STALL_MIN_S = 120
 -- How long a window's chord read stays trusted; a key bound in Settings › Keyboard shows up within it.
@@ -267,6 +269,31 @@ local function build_card(
 	return rows
 end
 
+-- The segment for runs that need you, oldest first. `running`: how many run besides. A run from another host
+-- carries `host_name` (status.update adds it), which its name is shown with.
+local function needs_seg(needs: { any }, running: number, now: number): StatusSegment
+	local text: string
+	if running > 0 then
+		text = string.format("%d needs you · %d running", #needs, running)
+		if #needs > 1 then
+			text = string.format("%d need you · %d running", #needs, running)
+		end
+	elseif #needs == 1 then
+		local r = needs[1]
+		text = "1 needs you · " .. tostring(r.job_name)
+		if type(r.host_name) == "string" then
+			text ..= " on " .. r.host_name
+		end
+		local since: any = r.since
+		if type(since) == "number" then
+			text ..= " · " .. span(math.max(0, now - since))
+		end
+	else
+		text = string.format("%d need you", #needs)
+	end
+	return { text = text, icon = "bell", tone = "warning", command = CMD_NEEDS }
+end
+
 -- Builds the whole view from a snapshot and hot value. Pure: `now` is unix seconds.
 -- `skip_stall` leaves the stall check out of this pass (the window itself was asleep or throttled).
 function status.compute(snap: { [string]: any }?, hot: { [string]: any }?, now: number, skip_stall: boolean?): View
@@ -349,22 +376,7 @@ function status.compute(snap: { [string]: any }?, hot: { [string]: any }?, now: 
 	elseif out.setup_bad then
 		seg = { text = "setup needed", icon = "warn", tone = "warning", command = CMD_OPEN }
 	elseif #needs > 0 then
-		local text: string
-		if #running > 0 then
-			text = string.format("%d needs you · %d running", #needs, #running)
-			if #needs > 1 then
-				text = string.format("%d need you · %d running", #needs, #running)
-			end
-		elseif #needs == 1 then
-			text = "1 needs you · " .. tostring(needs[1].job_name)
-			local since: any = needs[1].since
-			if type(since) == "number" then
-				text ..= " · " .. span(math.max(0, now - since))
-			end
-		else
-			text = string.format("%d need you", #needs)
-		end
-		seg = { text = text, icon = "bell", tone = "warning", command = CMD_NEEDS }
+		seg = needs_seg(needs, #running, now)
 	else
 		local text = fmt.failed_label(math.floor(num(h.failed_unseen)), recent)
 		if text ~= nil then
@@ -451,16 +463,24 @@ type Memo = {
 	created_toasted: { [string]: boolean },
 }
 
-local memo: Memo = {
-	primed = false,
-	runs = {},
-	recent = {},
-	jobs = {},
-	needs_toasted = {},
-	had_history = false,
-	setup_ok = true,
-	created_toasted = {},
-}
+local function fresh_memo(): Memo
+	return {
+		primed = false,
+		runs = {},
+		recent = {},
+		jobs = {},
+		needs_toasted = {},
+		had_history = false,
+		setup_ok = true,
+		created_toasted = {},
+	}
+end
+
+-- Per host: "local", or a remote host's ManagedHost.id as a string.
+local memos: { [string]: Memo } = {}
+
+-- Another host, as status.diff and status.notices name it: `key` keys its memo, `id` is what link.send takes.
+export type Remote = { key: string, id: any, name: string }
 
 local function clip(s: string, max: number): string
 	if #s <= max then
@@ -487,13 +507,22 @@ end
 -- Toasts for what changed since the previous call. The first call only records a baseline. `cx` is the
 -- window they show in, for the key that opens a run that needs you (nil: name the palette command).
 -- `covered`: run and job ids this window just notified about (status.notices); their toasts are left out.
+-- `remote`: the snapshot is another host's: only its needs-you and failure toasts show, naming the host.
 function status.diff(
 	snap: { [string]: any },
 	hot: { [string]: any }?,
 	now: number,
 	cx: WindowCx?,
-	covered: { [string]: boolean }?
+	covered: { [string]: boolean }?,
+	remote: Remote?
 ): { Toast }
+	local mkey = if remote then remote.key else "local"
+	local memo = memos[mkey]
+	if memo == nil then
+		memo = fresh_memo()
+		memos[mkey] = memo
+	end
+	local on = if remote then " on " .. remote.name else ""
 	local out: { Toast } = {}
 	local skip: { [string]: boolean } = covered or {}
 	local needs_sub: string? = nil -- built once, and only when a needs-you toast is due
@@ -530,11 +559,11 @@ function status.diff(
 				end
 				table.insert(out, {
 					level = "info",
-					text = tostring(r.job_name) .. " needs you",
+					text = tostring(r.job_name) .. on .. " needs you",
 					sub = needs_sub,
 				})
 			end
-			if memo.runs[id] == nil and not memo.had_history then
+			if memo.runs[id] == nil and not memo.had_history and remote == nil then
 				table.insert(out, {
 					level = "info",
 					text = tostring(r.job_name) .. " started",
@@ -548,15 +577,15 @@ function status.diff(
 			if fresh then
 				local reason = clip(tostring(r.reason or ""), 120)
 				if r.state == "failed" then
-					table.insert(out, { level = "error", text = tostring(r.job_name) .. " failed", sub = reason })
+					table.insert(out, { level = "error", text = tostring(r.job_name) .. on .. " failed", sub = reason })
 				elseif r.state == "timed_out" then
-					table.insert(out, { level = "error", text = tostring(r.job_name) .. " timed out", sub = reason })
+					table.insert(out, { level = "error", text = tostring(r.job_name) .. on .. " timed out", sub = reason })
 				elseif r.state == "blocked" and r.incident_repeat ~= true then
-					table.insert(out, { level = "error", text = tostring(r.job_name) .. " is blocked", sub = reason })
+					table.insert(out, { level = "error", text = tostring(r.job_name) .. on .. " is blocked", sub = reason })
 				end
 			end
 		end
-		for _, j in jobs do
+		for _, j in (if remote == nil then jobs else {}) :: { any } do
 			local id = tostring(j.id)
 			local before = memo.jobs[id]
 			if before == nil then
@@ -579,7 +608,7 @@ function status.diff(
 				})
 			end
 		end
-		if memo.setup_ok and setup_ok == false then
+		if memo.setup_ok and setup_ok == false and remote == nil then
 			table.insert(out, { level = "error", text = "Agent Scheduler needs attention", sub = "Open the manager to check setup." })
 		end
 	end
@@ -623,11 +652,30 @@ local function pane_of(cx: WindowCx, block: any): number?
 	return if ok and type(pane) == "number" then pane else nil
 end
 
-local function notice_ack(id: string, outcome: string)
-	local _, err = outbox.send("notice_ack", { id = id, outcome = outcome })
-	if err ~= nil then
-		tern.log.warn("tern-agent-scheduler: notice_ack", err)
+-- Answers notice `id` on its host (nil: this machine); a failure is only logged, and the host posts it itself.
+local function notice_ack(cx: WindowCx, host: any, id: string, outcome: string)
+	link.send(cx, host or "local", "notice_ack", { id = id, outcome = outcome })
+end
+
+-- A remote notice's title with its host: "nightly failed" → "nightly on devbox failed" when the title starts with
+-- the run's job name, else "<title> · devbox".
+local function remote_title(snap: { [string]: any }, n: any, title: string, host_name: string): string
+	for _, field in { "inflight", "recent" } do
+		for _, r in (if type(snap[field]) == "table" then snap[field] else {}) :: { any } do
+			if type(r) == "table" and r.run_id == n.run_id and type(r.job_name) == "string" then
+				local name: string = r.job_name
+				if name ~= "" and string.sub(title, 1, #name) == name then
+					return name .. " on " .. host_name .. string.sub(title, #name + 1)
+				end
+			end
+		end
 	end
+	return title .. " · " .. host_name
+end
+
+-- A remote host's notices are posted under "@<host name>/<its id>", so ids from two hosts never collide.
+local function remote_notice_id(remote: Remote, id: string): string
+	return "@" .. remote.name .. "/" .. id
 end
 
 -- The toast for a notice while Tern is active: the one a window has always shown.
@@ -644,30 +692,35 @@ end
 
 -- Posts the notices the host targets at this window under Tern's name (a toast while Tern is active), leaves a
 -- needs-you one to Tern when its Needs attention notification is on, takes back resolved ones, and answers each
--- with a `notice_ack` intent. Clears a run's pane alert once it is marked seen. Returns the run and job ids it
+-- with a `notice_ack` message. Clears a run's pane alert once it is marked seen. Returns the run and job ids it
 -- notified about, whose transition toasts status.diff then leaves out.
-function status.notices(cx: WindowCx, snap: { [string]: any }, now: number): { [string]: boolean }
+-- `remote`: the snapshot is another host's. Its notices are posted with prefixed ids and no pane (its panes aren't
+-- this machine's), by the window they target or else the first window, and answered on that host.
+function status.notices(cx: WindowCx, snap: { [string]: any }, now: number, remote: Remote?): { [string]: boolean }
 	local covered: { [string]: boolean } = {}
 	local okw, wk = pcall(function()
 		return cx:window_key()
 	end)
 	local win = if okw and type(wk) == "string" then wk else ""
+	local host: any = if remote then remote.id else nil
 	local tern_needs: boolean? = nil
 	local list: { any } = if type(snap.notices) == "table" then snap.notices else {}
 	for _, n in list do
 		if type(n) ~= "table" or type(n.id) ~= "string" then
 			continue
 		end
-		local id: string = n.id
+		local host_nid: string = n.id
+		local id: string = if remote then remote_notice_id(remote, host_nid) else host_nid
+		local target = if type(n.window) == "string" then n.window else ""
 		if n.gone == true then
 			if not noticed["-" .. id] then
 				noticed["-" .. id] = true
 				pcall(function()
 					cx:remove_notification(id)
 				end)
-				notice_ack(id, "removed")
+				notice_ack(cx, host, host_nid, "removed")
 			end
-		elseif n.state == "new" and not noticed[id] and (if type(n.window) == "string" then n.window else "") == win
+		elseif n.state == "new" and not noticed[id] and (target == win or (remote ~= nil and win == ""))
 			and now - num(n.at) <= NOTICE_LATE_S
 		then
 			noticed[id] = true
@@ -680,16 +733,21 @@ function status.notices(cx: WindowCx, snap: { [string]: any }, now: number): { [
 				end
 			end
 			if n.key == "needs_input" and tern_needs == true then
-				notice_ack(id, "skipped")
+				notice_ack(cx, host, host_nid, "skipped")
 			else
+				local pane = if remote then nil else pane_of(cx, n.block)
+				local title = tostring(n.title)
+				if remote then
+					title = remote_title(snap, n, title, remote.name)
+				end
 				local okn, posted = pcall(function(): any
-					return cx:notify({ id = id, title = tostring(n.title), body = tostring(n.body or ""), pane = pane_of(cx, n.block) })
+					return cx:notify({ id = id, title = title, body = tostring(n.body or ""), pane = pane })
 				end)
 				if okn and posted == true then
-					notice_ack(id, "posted")
+					notice_ack(cx, host, host_nid, "posted")
 				else
-					notice_toast(cx, n, now)
-					notice_ack(id, "toasted")
+					notice_toast(cx, if remote then { kind = n.kind, level = n.level, title = title, body = n.body } else n, now)
+					notice_ack(cx, host, host_nid, "toasted")
 				end
 				covered[tostring(n.run_id)] = true
 				if n.kind == "paused" and type(n.job_id) == "string" then
@@ -697,6 +755,9 @@ function status.notices(cx: WindowCx, snap: { [string]: any }, now: number): { [
 				end
 			end
 		end
+	end
+	if remote ~= nil then
+		return covered
 	end
 	-- A run marked seen: clear its pane's alert too, so Tern's inbox and tab marks agree.
 	for _, r in (if type(snap.recent) == "table" then snap.recent else {}) :: { any } do
@@ -717,25 +778,39 @@ end
 
 -- A click on one of this plugin's notifications. Tern is already in front, on the run's pane when it is still
 -- open; otherwise the run is opened (its session resumed in this window), or the manager when the run is gone.
--- Returns what it did: "pane", "open_run" or "manager".
+-- A remote host's notification ("@<host>/<id>") opens the run on that host. Returns what it did: "pane",
+-- "open_run" or "manager".
 function status.on_click(ev: NotificationActionEvent, cx: WindowCx): string
 	if ev.pane ~= nil then
 		return "pane"
 	end
-	local run_id = if type(ev.id) == "string" then ev.id:match("^(r_[%w_]+):") else nil
-	if run_id ~= nil then
-		wsnap.poll()
-		local snap = wsnap.get() or {}
+	local id = if type(ev.id) == "string" then ev.id else ""
+	local host: any = "local"
+	local host_name, rest = id:match("^@(.*)/(r_[%w_]+:.*)$")
+	if host_name ~= nil then
+		host = nil
+		for _, h in wsnap.hosts() do
+			if h.kind == "remote" and h.name == host_name then
+				host = h.id
+				break
+			end
+		end
+		id = rest :: string
+	end
+	local run_id = id:match("^(r_[%w_]+):")
+	if run_id ~= nil and host ~= nil then
+		if host == "local" then
+			wsnap.poll()
+		end
+		local snap = wsnap.get(host) or {}
 		for _, field in { "inflight", "recent", "notices" } do
 			for _, r in (if type(snap[field]) == "table" then snap[field] else {}) :: { any } do
 				if type(r) == "table" and r.run_id == run_id then
-					local okw, wk = pcall(function()
-						return cx:window_key()
+					link.send(cx, host, "open_run", { run_id = run_id }, function(reply, rcx)
+						if reply.ok ~= true then
+							(rcx or cx):toast("error", "Agent Scheduler", tostring(reply.error))
+						end
 					end)
-					local _, err = outbox.send("open_run", { run_id = run_id, window = if okw and type(wk) == "string" then wk else nil })
-					if err ~= nil then
-						cx:toast("error", "Agent Scheduler", err)
-					end
 					return "open_run"
 				end
 			end
@@ -746,6 +821,8 @@ function status.on_click(ev: NotificationActionEvent, cx: WindowCx): string
 end
 
 local ready_shown = false
+local remote_stall: { [string]: boolean } = {} -- remote hosts whose stall was toasted, by memo key
+local outdated_shown: { [string]: boolean } = {} -- remote host names told about being out of date
 
 -- Test hook: forgets the toast baseline, the ready toast, the chords read and the notices answered.
 function status.reset()
@@ -754,18 +831,80 @@ function status.reset()
 	noticed = {}
 	seen_runs = {}
 	seen_primed = false
-	memo = {
-		primed = false,
-		runs = {},
-		recent = {},
-		jobs = {},
-		needs_toasted = {},
-		had_history = false,
-		setup_ok = true,
-		created_toasted = {},
-	}
+	memos = {}
 	view = { seg = nil, stalled = false, stall_age = 0, setup_bad = false, needs = {}, context = nil }
 	window_widget = false
+	remote_stall = {}
+	outdated_shown = {}
+end
+
+-- ---- other hosts -----------------------------------------------------------------------------------
+
+type RemoteSnap = { remote: Remote, snap: { [string]: any }, hot: { [string]: any }?, hb_at: number? }
+
+-- The remote hosts whose Agent Scheduler answered, with their cached snapshots.
+local function remotes(): { RemoteSnap }
+	local out: { RemoteSnap } = {}
+	for _, h in wsnap.hosts() do
+		if h.kind == "remote" and h.state == "ok" then
+			local snap, hot = wsnap.get(h.id)
+			if snap ~= nil then
+				table.insert(out, { remote = { key = tostring(h.id), id = h.id, name = h.name }, snap = snap, hot = hot, hb_at = h.hb_at })
+			end
+		end
+	end
+	return out
+end
+
+-- Adds other hosts' runs that need you to the view, after this machine's, as copies carrying `host` (what
+-- link.send takes) and `host_name`. The segment then counts them too, unless it already warns about this machine.
+local function add_remote_needs(v: View, snap: { [string]: any }?, rs: { RemoteSnap }, now: number)
+	local extra: { any } = {}
+	local running = 0
+	for _, r in rs do
+		for _, run in (if type(r.snap.inflight) == "table" then r.snap.inflight else {}) :: { any } do
+			if run.state == "needs_input" then
+				local copy = table.clone(run)
+				copy.host = r.remote.id
+				copy.host_name = r.remote.name
+				table.insert(extra, copy)
+			elseif run.state == "running" or run.state == "launching" then
+				running += 1
+			end
+		end
+	end
+	if #extra == 0 then
+		return
+	end
+	table.sort(extra, function(a, b)
+		return num(a.since) < num(b.since)
+	end)
+	local needs = table.clone(v.needs)
+	for _, r in extra do
+		table.insert(needs, r)
+	end
+	v.needs = needs
+	if v.stalled or v.setup_bad then
+		return
+	end
+	for _, run in (if snap ~= nil and type(snap.inflight) == "table" then snap.inflight else {}) :: { any } do
+		if run.state == "running" or run.state == "launching" then
+			running += 1
+		end
+	end
+	v.seg = needs_seg(needs, running, now)
+end
+
+-- The view of every host: this machine's segment and card, plus other hosts' runs that need you.
+local function build_view(now: number, skip_stall: boolean?): (View, { RemoteSnap })
+	local snap, hot = wsnap.get()
+	local v = status.compute(snap, hot, now, skip_stall)
+	local rs = remotes()
+	add_remote_needs(v, snap, rs, now)
+	if next(paused_hooks) ~= nil then
+		v.seg = PAUSED_SEG
+	end
+	return v, rs
 end
 
 -- ---- upvalue accessors -----------------------------------------------------------------------------
@@ -774,12 +913,9 @@ function status.view(): View
 	return view
 end
 
--- Recomputes only the view (no toasts, no refresh) from the cached snapshot.
+-- Recomputes only the view (no toasts, no refresh) from the cached snapshots.
 function status.recompute(now: number)
-	view = status.compute(wsnap.get(), wsnap.hot(), now)
-	if next(paused_hooks) ~= nil then
-		view.seg = PAUSED_SEG
-	end
+	view = build_view(now)
 end
 
 -- A `budget` event: `hook` paused or resumed. While any hook is paused the segment says so.
@@ -794,7 +930,7 @@ function status.budget(hook: string, state: string)
 	pcall(tern.chrome.refresh)
 end
 
--- Runs that need the user, oldest first.
+-- Runs that need the user: this machine's oldest first, then other hosts' (with `host` and `host_name`).
 function status.needs(): { any }
 	return view.needs
 end
@@ -818,19 +954,63 @@ local function seg_key(seg: StatusSegment?): string
 	return table.concat({ seg.text, seg.icon or "", seg.tone or "", seg.command or "" }, "\0")
 end
 
--- Recomputes the view from the cached snapshot, toasts what changed and refreshes the segment when
+-- Another host's scheduler counts as stalled when this window hasn't seen its heartbeat move for the stall limit
+-- while it has active jobs. Measured on this machine's clock, so the two clocks needn't agree.
+local function remote_stall_age(r: RemoteSnap, now: number): number?
+	if r.hb_at == nil then
+		return nil
+	end
+	local active = false
+	for _, j in (if type(r.snap.jobs) == "table" then r.snap.jobs else {}) :: { any } do
+		if is_active(j) then
+			active = true
+			break
+		end
+	end
+	local age = now - (r.hb_at :: number)
+	if active and age > math.max(STALL_MIN_S, 3 * const.TICK_S) then
+		return age
+	end
+	return nil
+end
+
+-- Other hosts: their notices and toasts, named after the host; a stall toast each; and one quiet note per session
+-- for a host whose Agent Scheduler is too old to answer.
+local function update_remotes(cx: WindowCx, rs: { RemoteSnap }, now: number, asleep: boolean)
+	for _, r in rs do
+		local covered = status.notices(cx, r.snap, now, r.remote)
+		for _, t in status.diff(r.snap, r.hot, now, cx, covered, r.remote) do
+			cx:toast(t.level, t.text, t.sub)
+		end
+		local age = if asleep then nil else remote_stall_age(r, now)
+		if age ~= nil and not remote_stall[r.remote.key] then
+			remote_stall[r.remote.key] = true
+			cx:toast(
+				"error",
+				"Agent Scheduler on " .. r.remote.name .. " hasn't ticked lately",
+				"Last tick seen " .. span(age) .. " ago. If Tern paused it for running too long, it resumes on its own. If not, reload Agent Scheduler on " .. r.remote.name .. "."
+			)
+		elseif age == nil and not asleep then
+			remote_stall[r.remote.key] = nil
+		end
+	end
+	for _, h in wsnap.hosts() do
+		if h.kind == "remote" and h.state == "outdated" and not outdated_shown[h.name] then
+			outdated_shown[h.name] = true
+			cx:toast("info", "Agent Scheduler on " .. h.name .. " is out of date.", "Update it there to see its runs here.")
+		end
+	end
+end
+
+-- Recomputes the view from the cached snapshots, toasts what changed and refreshes the segment when
 -- it differs (and at least once a minute). `cx` may be nil when the timer gave none.
 function status.update(cx: WindowCx?, now: number)
-	local snap = wsnap.get()
-	local hot = wsnap.hot()
+	local snap, hot = wsnap.get()
 	-- A gap much longer than the refresh interval means this window was asleep or throttled; the host
 	-- heartbeat can't be judged until it has had a chance to run again.
 	local asleep = last_update > 0 and now - last_update > 3 * REFRESH_MS / 1000
 	last_update = now
-	local nv = status.compute(snap, hot, now, asleep)
-	if next(paused_hooks) ~= nil then
-		nv.seg = PAUSED_SEG
-	end
+	local nv, rs = build_view(now, asleep)
 	view = nv
 	sync_widget(nv)
 
@@ -857,6 +1037,7 @@ function status.update(cx: WindowCx?, now: number)
 		elseif not nv.stalled then
 			stall_toasted = false
 		end
+		update_remotes(cx, rs, now, asleep)
 	end
 
 	local key = seg_key(nv.seg)
@@ -865,6 +1046,43 @@ function status.update(cx: WindowCx?, now: number)
 		last_refresh = now
 		pcall(tern.chrome.refresh)
 	end
+end
+
+local function after_sync(cx: WindowCx?)
+	local t0 = tern.now()
+	local ok, err = pcall(status.update, cx, os.time())
+	if not ok then
+		tern.log.warn("tern-agent-scheduler: status", err)
+	end
+	local took = tern.now() - t0
+	if took >= const.WINDOW_SLOW_MS then
+		tern.log.warn(string.format("tern-agent-scheduler: status pass took %.1f ms", took))
+	end
+end
+
+-- One refresh: every host's snapshot (wsnap.sync_all), then the view and toasts once all of them answered.
+-- Without a cx this machine's files are read instead.
+function status.pass(cx: WindowCx?)
+	if cx == nil then
+		pcall(wsnap.poll)
+		after_sync(nil)
+		return
+	end
+	local ok, err = pcall(wsnap.sync_all, cx, function(_changed: boolean, rcx: WindowCx?)
+		after_sync(rcx or cx)
+	end)
+	if not ok then
+		tern.log.warn("tern-agent-scheduler: sync", err)
+		after_sync(cx)
+	end
+end
+
+-- Every 5 s, or 3 s while any host has a run in flight.
+local function arm()
+	tern.timer(if wsnap.any_inflight() then REFRESH_INFLIGHT_MS else REFRESH_MS, function(cx: WindowCx?)
+		arm()
+		status.pass(cx)
+	end)
 end
 
 -- Registers the status segment, the window's widget when it needs one (sync_widget), and their refresh timer.
@@ -891,22 +1109,6 @@ function status.register()
 		return { seg }
 	end)
 	sync_widget(view)
-	local function arm()
-		tern.timer(REFRESH_MS, function(cx)
-			local t0 = tern.now()
-			arm()
-			pcall(wsnap.poll)
-			local t1 = tern.now()
-			local ok, err = pcall(status.update, cx, os.time())
-			if not ok then
-				tern.log.warn("tern-agent-scheduler: status", err)
-			end
-			local took = tern.now() - t0
-			if took >= const.WINDOW_SLOW_MS then
-				tern.log.warn(string.format("tern-agent-scheduler: status pass took %.1f ms (snapshot %.1f ms)", took, t1 - t0))
-			end
-		end)
-	end
 	arm()
 end
 

@@ -24,6 +24,7 @@ local rev = 0
 local rev_seeded = false
 local last_snap: { [string]: any }? = nil
 local last_hot: { [string]: any }? = nil
+local last_full: { [string]: any }? = nil -- snapshot.json's table as last published, rev included (snapshot.published)
 local last_text: string? = nil -- snapshot.json as last written, encoded without rev, at and hb
 local last_hot_text: string? = nil -- kv "hot" as last set, encoded without hb
 local serial = 0 -- bumped whenever snapshot.json or "hot" changed beyond the heartbeat (snapshot.serial)
@@ -245,6 +246,7 @@ function snapshot.publish(view: View, now: number)
 		end
 		-- A failed write is tried again by the next publish.
 		last_text = if store.write_text("snapshot.json", text) then content else nil
+		last_full = snap
 	end
 
 	local hot: { [string]: any } = {
@@ -290,6 +292,12 @@ end
 -- The plain snapshot fields and the "hot" table of the last publish (nil before the first).
 function snapshot.last(): ({ [string]: any }?, { [string]: any }?)
 	return last_snap, last_hot
+end
+
+-- What a window reads (lib/ops.luau `sync`): snapshot.json's table and kv "hot" as this VM last published them, nil
+-- before its first publish. Never rebuilt here.
+function snapshot.published(): ({ [string]: any }?, { [string]: any }?)
+	return last_full, last_hot
 end
 
 return snapshot

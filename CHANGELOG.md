@@ -2,6 +2,26 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.14.0 (2026-12-30)
+
+Built and tested on Tern 1.0.7. **Update Agent Scheduler on your other computers too:** windows see and act on a remote host's jobs only when that host runs 0.14 or later; older hosts show as out of date.
+
+### Added
+
+- **Every attached host in one place.** Notifications, the palette's job pickers and Carly cover every remote host you've attached in Tern that runs Agent Scheduler, naming the host ("nightly on devbox failed"). Each host still keeps its own jobs.
+- **Agent Scheduler: Change a job…** in the palette pauses or resumes a job, renames it, or changes its schedule, role or quiet setting. Anything else opens the job in the manager with the change filled in, for you to save.
+- **Carly can change jobs**, on any attached host: name, schedule, role, quiet results and pausing apply at once; approval mode, prompt, folder and conditions open the manager with the change filled in. Her job tools take an optional host.
+
+### Changed
+
+- Run now, pause, resume, stop and the other palette, widget and Carly actions apply at once and say what happened, such as "A run is already in progress.", instead of "Queued".
+- Carly prompts can be as long as the manager allows.
+
+### Fixed
+
+- Clicking a remote host's Agent Scheduler widget opened that host's run that needs you, not this computer's.
+- Saving a job in the manager writes only the fields you changed, so a change made meanwhile from the palette or Carly isn't undone; the save says when that happened.
+
 ## 0.13.0 (2026-12-30)
 
 Built and tested on Tern 1.0.7.

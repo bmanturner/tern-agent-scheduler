@@ -1,0 +1,24 @@
+PASS job pickers list every ok host, grouped by host when there are several
+PASS Run a job now sends to the job's host and shows the host's real answer
+PASS Go to run that needs you uses the window's current host
+change-job Pause -> job_edit {enabled = false} on local
+change-job Resume -> job_edit {enabled = true} on local
+change-job Rename -> job_edit {name = Morning tests} on local
+change-job Change schedule -> job_edit {when = weekdays 8am} on local
+change-job Change role -> job_edit {role = smol} on 7
+change-job Allow quiet results -> job_edit {quiet_ok = true} on local
+change-job Don't allow quiet results -> job_edit {quiet_ok = false} on local
+PASS Change a job… sends job_edit for each direct change
+PASS needs_form and Something else… open the manager's Edit form on the job's host
+jobs_list Nightly tests @ mac: active
+jobs_list Weekly report @ mac: paused
+jobs_list Remote nightly @ devbox: active
+PASS jobs_list gathers every ok host and names each row's host
+PASS Carly job_edit applies direct changes and opens the manager for the rest
+PASS job_add on a focused remote pane targets that host and its folder
+PASS while this machine's host half restarts, jobs are listed from its files and actions say Agent Scheduler is restarting. Try again in a moment.
+PASS a cancelled export still sends its request and only drops the answer
+PASS edit args open the Edit form with the change filled in, unsaved, focus when
+PASS edit args for a job that's gone show the list and say so
+PASS Saved Digest v2 (paused): It was also changed by Carly; those changes were kept.
+PASS a save with no change elsewhere keeps its usual toast

@@ -1,7 +1,8 @@
 --!strict
 -- The Agent Scheduler manager block (host half): list, detail and form modes plus layer sheets. The views live in
 -- lib/mgr_*.luau; this file owns the lifecycle (init/save/title), mode routing and the runner subscription.
--- Args: {"list"}, {"settings", <cwd>} or {"new", <cwd or "">, <prompt?>}.
+-- Args: {"list"}, {"settings", <cwd>}, {"new", <cwd or "">, <prompt?>} or {"edit", <cwd>, <job id>, <changes JSON>}: the
+-- job's Edit form with a palette or Carly change filled in, unsaved.
 
 local ui = tern.ui
 local C = require("../lib/mgr_common")
@@ -41,6 +42,15 @@ local function on_change(state: State)
 	end
 	C.sync_status(state)
 	C.render(state)
+end
+
+-- The changes JSON of {"edit", …} args as a table ({} when it isn't one).
+local function edit_changes(v: any): { [string]: any }
+	if type(v) ~= "string" or v == "" then
+		return {}
+	end
+	local ok, t = pcall(tern.json.decode, v)
+	return if ok and type(t) == "table" then t :: any else {}
 end
 
 local function saved_folds(v: any): { [string]: boolean }
@@ -91,6 +101,13 @@ local def: BlockDef<State> = {
 			S.open_settings(state)
 		elseif saved == nil and args[1] == "new" then
 			F.open_new(state, { cwd = cwd, prompt = if type(args[3]) == "string" and args[3] ~= "" then args[3] else nil })
+		elseif saved == nil and args[1] == "edit" then
+			local job_id = args[3]
+			if type(job_id) == "string" and jobs.get(job_id) ~= nil then
+				F.open_edit(state, job_id, edit_changes(args[4]))
+			else
+				C.notice(state, "That job doesn't exist any more.")
+			end
 		elseif s.mode == "detail" and type(s.selected_id) == "string" then
 			A.open_detail(state, s.selected_id)
 		end

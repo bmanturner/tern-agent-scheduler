@@ -203,6 +203,7 @@ local function materialize(job: Job, d: { [string]: any }, now: number)
 	if job.allow_home == nil then job.allow_home = false end
 	if job.created_by ~= "carly" and job.created_by ~= "script" then job.created_by = "user" end
 	job.created_source = if job.created_by == "script" then validate.source(job.created_source) else nil
+	if type(job.changed_by) ~= "table" or (job.changed_by.who ~= "palette" and job.changed_by.who ~= "carly") then job.changed_by = nil end
 	if job.created_at == nil then job.created_at = now end
 	if job.updated_at == nil then job.updated_at = now end
 	if job.tz == nil then job.tz = tz_record() end
@@ -673,8 +674,13 @@ function jobs.create(input: validate.JobInput, prompt: string, created_by: strin
 	return job, nil
 end
 
--- Applies a patch of the supplied fields. `prompt` nil leaves the prompt file alone.
-function jobs.update(id: string, input: validate.JobInput, prompt: string?, now: number): (Job?, { [string]: string }?)
+-- Who last changed a job from outside the manager (lib/ops.luau `job_edit`): "palette" or "carly", when (unix
+-- seconds) and the fields it changed. Kept until the next such change.
+export type ChangedBy = { who: string, at: number, keys: { string } }
+
+-- Applies a patch of the supplied fields. `prompt` nil leaves the prompt file alone. `changed_by` is stored with the
+-- patch (and rolled back with it).
+function jobs.update(id: string, input: validate.JobInput, prompt: string?, now: number, changed_by: ChangedBy?): (Job?, { [string]: string }?)
 	local job = jobs.get(id)
 	if job == nil then
 		return nil, { name = "That job no longer exists." }
@@ -728,6 +734,11 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 		end
 	end
 	job.updated_at = now
+	if changed_by ~= nil then
+		job.changed_by = { who = changed_by.who, at = changed_by.at, keys = (tern :: any).json.array(table.clone(changed_by.keys)) }
+	else
+		job.changed_by = nil -- a manager save is the latest change: it's yours
+	end
 	local now_enabled = job.enabled ~= false
 	if now_enabled ~= was_enabled then
 		rearm = true

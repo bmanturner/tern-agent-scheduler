@@ -20,7 +20,7 @@ local function window(host_kind, cwd)
 	return {
 		hosts = {
 			current = function(_self)
-				return { kind = host_kind }
+				return { kind = host_kind, id = if host_kind == "remote" then 2 else 1, name = if host_kind == "remote" then "devbox" else "mac" }
 			end,
 		},
 		session = {
@@ -62,9 +62,11 @@ assert(opened[2].args[1] == "new" and opened[2].args[2] == "/home/needz/app", "n
 defs["settings"].run(window("remote", "/home/needz/app"))
 assert(opened[3].args[1] == "settings" and opened[3].how == "tab", "Settings opens its manager sheet")
 
--- Carly creates jobs on this machine, so a remote pane's folder is still refused there.
-local cwd, why = commands.focused_cwd(window("remote", "/home/needz/app"))
-assert(cwd == "" and why ~= nil, "focused_cwd refuses a remote pane")
+-- Carly creates a job with no folder on the focused pane's host, in that pane's folder.
+local target, host_name, dir = commands.focused_target(window("remote", "/home/needz/app"))
+assert(target == 2 and host_name == "devbox" and dir == "/home/needz/app", "focused_target names the remote host and folder")
+local ltarget, _, ldir = commands.focused_target(window("local", "/Users/u/app"))
+assert(ltarget == "local" and ldir == "/Users/u/app", "focused_target on this machine")
 print("PASS Open manager and New job follow the window's current host")
 
 -- The Files button opens a new job in the folder the pane shows.
@@ -92,5 +94,5 @@ for id, def in defs do
 	n_cmds += 1
 	assert(type(def.description) == "string" and def.description ~= "", "no description on " .. id)
 end
-assert(n_cmds == 7, "seven commands, got " .. n_cmds)
-print("PASS all 7 commands have a description")
+assert(n_cmds == 8, "eight commands, got " .. n_cmds)
+print("PASS all 8 commands have a description")
