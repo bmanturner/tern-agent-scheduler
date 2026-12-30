@@ -3,6 +3,10 @@
 -- session lives in a run's session dir, the chat reopens with the run's own omp settings (session dir, approval
 -- mode, config, --allow-home) and without the run's `@…/prompt.md`, so the prompt isn't sent again. Tern appends
 -- the flag (--resume/--restore/--fork) and the session file to the returned command.
+-- A run launched with `--session-id` must never come back with it: omp refuses it next to the flag Tern appends and
+-- exits. When the run's own command can't be built (omp not resolved yet, a path that can't be quoted), Tern's
+-- command is returned without the id and without the run's attachments and positional prompt.
+local const = require("./const")
 local ledger = require("./ledger")
 local bins = require("./bins")
 local launcher = require("./launcher")
@@ -31,6 +35,124 @@ function reopen.quote(s: string): string?
 	return "'" .. s .. "'"
 end
 
+-- Splits a POSIX shell command line into its words: separated by blanks, '…' taken literally, "…" with `\`
+-- escaping " \ $ ` (and a line break), `\` escaping the next character elsewhere. nil for a line that holds
+-- anything a shell would expand or run (`$`, a backquote, `;` `|` `&` `<` `>` `(` `)`, globs, braces, `!`, a leading
+-- `~` `#` `=`) or an unclosed quote: such a line can't be rebuilt word by word.
+function reopen.words(line: string): { string }?
+	local out: { string } = {}
+	local cur: { string } = {}
+	local in_word = false
+	local i, n = 1, #line
+	while i <= n do
+		local c = line:sub(i, i)
+		if c == "'" then
+			local close = line:find("'", i + 1, true)
+			if close == nil then
+				return nil
+			end
+			table.insert(cur, line:sub(i + 1, close - 1))
+			in_word, i = true, close + 1
+		elseif c == '"' then
+			local j = i + 1
+			local closed = false
+			while j <= n do
+				local d = line:sub(j, j)
+				if d == '"' then
+					closed = true
+					break
+				elseif d == "\\" then
+					local e = line:sub(j + 1, j + 1)
+					if e == '"' or e == "\\" or e == "$" or e == "`" then
+						table.insert(cur, e)
+						j += 2
+					elseif e == "\n" then
+						j += 2
+					else
+						table.insert(cur, "\\")
+						j += 1
+					end
+				elseif d == "$" or d == "`" then
+					return nil
+				else
+					table.insert(cur, d)
+					j += 1
+				end
+			end
+			if not closed then
+				return nil
+			end
+			in_word, i = true, j + 1
+		elseif c == "\\" then
+			if i == n then
+				return nil
+			end
+			local e = line:sub(i + 1, i + 1)
+			if e ~= "\n" then
+				table.insert(cur, e)
+				in_word = true
+			end
+			i += 2
+		elseif c == " " or c == "\t" or c == "\n" then
+			if in_word then
+				table.insert(out, table.concat(cur))
+				cur, in_word = {}, false
+			end
+			i += 1
+		elseif c:find("[%$`;|&<>()*?%[{}!]") ~= nil or (not in_word and (c == "~" or c == "#" or c == "=")) then
+			return nil
+		else
+			table.insert(cur, c)
+			in_word, i = true, i + 1
+		end
+	end
+	if in_word then
+		table.insert(out, table.concat(cur))
+	end
+	return out
+end
+
+-- Tern's own command for a pinned run, without `--session-id <id>` and without the run's attachments
+-- (`@<run dir>/…`: prompt.md, trigger.md, images) and fixed positional prompt, so omp resumes instead of exiting
+-- and the prompt isn't sent again. A command that can't be split into words loses only the id, cut from its text.
+function reopen.without_run_args(command: string, run_dir: string, id: string): string
+	local ws = reopen.words(command)
+	if ws ~= nil then
+		local attached = "@" .. run_dir .. "/"
+		local quoted: { string } = {}
+		local k = 1
+		while k <= #ws do
+			local w = ws[k]
+			if w == "--session-id" then
+				k += 2
+			else
+				if w:sub(1, 13) ~= "--session-id=" and w:sub(1, #attached) ~= attached and w ~= const.FIXED_POSITIONAL then
+					local q = reopen.quote(w)
+					if q == nil then
+						quoted = {}
+						break
+					end
+					table.insert(quoted, q)
+				end
+				k += 1
+			end
+		end
+		if #quoted > 0 then
+			return table.concat(quoted, " ")
+		end
+	end
+	for _, form in ipairs({ " --session-id " .. id, " --session-id '" .. id .. "'", ' --session-id "' .. id .. '"', " --session-id=" .. id, " '--session-id' '" .. id .. "'" }) do
+		local s, e = command:find(form, 1, true)
+		if s ~= nil then
+			return command:sub(1, s - 1) .. command:sub(e + 1)
+		end
+	end
+	if command:find("--session-id", 1, true) ~= nil then
+		warn("tern-agent-scheduler: reopen: can't take the session id out of the command")
+	end
+	return command
+end
+
 -- The `reopen` filter: the run's omp command (Tern appends the flag and the session), or nil to keep Tern's.
 function reopen.command(ev: any): string?
 	if type(ev) ~= "table" or ev.agent ~= "omp" or type(ev.session) ~= "string" then
@@ -47,18 +169,36 @@ function reopen.command(ev: any): string?
 	local b = bins.get()
 	if b == nil then
 		warn("tern-agent-scheduler: reopen: omp not resolved yet")
+	else
+		local quoted: { string }? = {}
+		for _, a in launcher.resume_args(run, b) do
+			local q = reopen.quote(a)
+			if q == nil then
+				warn("tern-agent-scheduler: reopen: can't quote the command for", run_id)
+				quoted = nil
+				break
+			end
+			table.insert(quoted :: { string }, q)
+		end
+		if quoted ~= nil then
+			return table.concat(quoted, " ")
+		end
+	end
+	-- Tern's command (an unpinned run's never holds the session id, so it is kept as it is)
+	if run.session_pinned ~= true or type(run.session_id) ~= "string" then
 		return nil
 	end
-	local quoted: { string } = {}
-	for _, a in launcher.resume_args(run, b) do
-		local q = reopen.quote(a)
-		if q == nil then
-			warn("tern-agent-scheduler: reopen: can't quote the command for", run_id)
-			return nil
-		end
-		table.insert(quoted, q)
+	local command: string? = nil
+	if type(ev.command) == "string" and ev.command:find("%S") ~= nil then
+		command = ev.command
+	elseif type(ev.line) == "string" and ev.line:find("%S") ~= nil then
+		command = ev.line
 	end
-	return table.concat(quoted, " ")
+	local run_dir = (ev.session :: string):match("^(.*/runs/j_[%w]+/r_[%w_]+)/session/")
+	if command == nil or run_dir == nil then
+		return nil
+	end
+	return reopen.without_run_args(command, run_dir, run.session_id)
 end
 
 return reopen

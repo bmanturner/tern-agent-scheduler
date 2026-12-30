@@ -3,12 +3,14 @@ local timefmt = require("./timefmt")
 -- Window half: the status segment (UX §2.3, §7.4), the scheduler stall check (EN §5.5) and toasts from snapshot
 -- transitions (UX §7.3). The widget-bar widget is drawn by the host (lib/host_widget.luau); a window registers its
 -- own, which wins in that window, only for what the host can't say: the host has no widget, the scheduler stalled,
--- or one of this window's hooks is paused. The formatter only reads an upvalue; a timer
+-- or one of this window's hooks is paused. It also posts the notifications the host hands it (status.notices) and
+-- answers clicks on them (status.on_click). The formatter only reads an upvalue; a timer
 -- refreshes it from the cached snapshot. Nothing here runs at load time.
 
 local const = require("./const")
 local wsnap = require("./wsnap")
 local fmt = require("./fmt")
+local outbox = require("./outbox")
 
 local status = {}
 
@@ -484,8 +486,16 @@ end
 
 -- Toasts for what changed since the previous call. The first call only records a baseline. `cx` is the
 -- window they show in, for the key that opens a run that needs you (nil: name the palette command).
-function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: number, cx: WindowCx?): { Toast }
+-- `covered`: run and job ids this window just notified about (status.notices); their toasts are left out.
+function status.diff(
+	snap: { [string]: any },
+	hot: { [string]: any }?,
+	now: number,
+	cx: WindowCx?,
+	covered: { [string]: boolean }?
+): { Toast }
 	local out: { Toast } = {}
+	local skip: { [string]: boolean } = covered or {}
 	local needs_sub: string? = nil -- built once, and only when a needs-you toast is due
 	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs else {}
 	local inflight: { any } = if type(snap.inflight) == "table" then snap.inflight else {}
@@ -510,7 +520,9 @@ function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: numb
 	if memo.primed then
 		for _, r in inflight do
 			local id = tostring(r.run_id)
-			if r.state == "needs_input" and not memo.needs_toasted[id] then
+			if r.state == "needs_input" and not memo.needs_toasted[id] and skip[id] then
+				memo.needs_toasted[id] = true
+			elseif r.state == "needs_input" and not memo.needs_toasted[id] then
 				memo.needs_toasted[id] = true
 				if needs_sub == nil then
 					local chord = if cx ~= nil then status.chord(cx, CMD_NEEDS, now) else nil
@@ -532,7 +544,7 @@ function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: numb
 		end
 		for _, r in recent do
 			local id = tostring(r.run_id)
-			local fresh = not memo.recent[id] and (type(r.ended) ~= "number" or now - r.ended <= 600)
+			local fresh = not memo.recent[id] and not skip[id] and (type(r.ended) ~= "number" or now - r.ended <= 600)
 			if fresh then
 				local reason = clip(tostring(r.reason or ""), 120)
 				if r.state == "failed" then
@@ -559,7 +571,7 @@ function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: numb
 						sub = tostring(j.when) .. " · next " .. next_text(j.next_run),
 					})
 				end
-			elseif before ~= "failures" and j.paused_reason == "failures" then
+			elseif before ~= "failures" and j.paused_reason == "failures" and not skip[id] then
 				table.insert(out, {
 					level = "error",
 					text = tostring(j.name) .. " paused after failures",
@@ -589,12 +601,159 @@ function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: numb
 	return out
 end
 
+-- ---- notifications the host hands this window (lib/notify.luau) --------------------------------------
+
+-- A notice older than this is left to the host's own fallback (it posts after notify.FALLBACK_S, 10 s), so the
+-- two never both post one.
+local NOTICE_LATE_S = 8
+local NEEDS_SETTING = "agents.notify_needs_attention"
+
+local noticed: { [string]: boolean } = {} -- notice ids this VM answered ("-" prefix: taken back)
+local seen_runs: { [string]: boolean } = {} -- runs already marked seen when last looked
+local seen_primed = false
+
+-- This window's pane for a run's block, nil when it isn't in this window.
+local function pane_of(cx: WindowCx, block: any): number?
+	if block == nil then
+		return nil
+	end
+	local ok, pane = pcall(function(): any
+		return cx.session:resolve(tostring(block))
+	end)
+	return if ok and type(pane) == "number" then pane else nil
+end
+
+local function notice_ack(id: string, outcome: string)
+	local _, err = outbox.send("notice_ack", { id = id, outcome = outcome })
+	if err ~= nil then
+		tern.log.warn("tern-agent-scheduler: notice_ack", err)
+	end
+end
+
+-- The toast for a notice while Tern is active: the one a window has always shown.
+local function notice_toast(cx: WindowCx, n: any, now: number)
+	local body = tostring(n.body or "")
+	if n.kind == "needs_you" then
+		local hint = key_or_palette(status.chord(cx, CMD_NEEDS, now), "open it", "Go to run that needs you")
+		local sep = if body == "" or body:match("[%.%?!…]$") then " " else ". "
+		cx:toast("info", tostring(n.title), if body == "" then hint else body .. sep .. hint)
+	else
+		cx:toast(if n.level == "info" then "info" else "error", tostring(n.title), if body ~= "" then body else nil)
+	end
+end
+
+-- Posts the notices the host targets at this window under Tern's name (a toast while Tern is active), leaves a
+-- needs-you one to Tern when its Needs attention notification is on, takes back resolved ones, and answers each
+-- with a `notice_ack` intent. Clears a run's pane alert once it is marked seen. Returns the run and job ids it
+-- notified about, whose transition toasts status.diff then leaves out.
+function status.notices(cx: WindowCx, snap: { [string]: any }, now: number): { [string]: boolean }
+	local covered: { [string]: boolean } = {}
+	local okw, wk = pcall(function()
+		return cx:window_key()
+	end)
+	local win = if okw and type(wk) == "string" then wk else ""
+	local tern_needs: boolean? = nil
+	local list: { any } = if type(snap.notices) == "table" then snap.notices else {}
+	for _, n in list do
+		if type(n) ~= "table" or type(n.id) ~= "string" then
+			continue
+		end
+		local id: string = n.id
+		if n.gone == true then
+			if not noticed["-" .. id] then
+				noticed["-" .. id] = true
+				pcall(function()
+					cx:remove_notification(id)
+				end)
+				notice_ack(id, "removed")
+			end
+		elseif n.state == "new" and not noticed[id] and (if type(n.window) == "string" then n.window else "") == win
+			and now - num(n.at) <= NOTICE_LATE_S
+		then
+			noticed[id] = true
+			if n.key == "needs_input" then
+				if tern_needs == nil then
+					local ok, v = pcall(function(): any
+						return cx.settings:get(NEEDS_SETTING)
+					end)
+					tern_needs = ok and v == true
+				end
+			end
+			if n.key == "needs_input" and tern_needs == true then
+				notice_ack(id, "skipped")
+			else
+				local okn, posted = pcall(function(): any
+					return cx:notify({ id = id, title = tostring(n.title), body = tostring(n.body or ""), pane = pane_of(cx, n.block) })
+				end)
+				if okn and posted == true then
+					notice_ack(id, "posted")
+				else
+					notice_toast(cx, n, now)
+					notice_ack(id, "toasted")
+				end
+				covered[tostring(n.run_id)] = true
+				if n.kind == "paused" and type(n.job_id) == "string" then
+					covered[n.job_id] = true
+				end
+			end
+		end
+	end
+	-- A run marked seen: clear its pane's alert too, so Tern's inbox and tab marks agree.
+	for _, r in (if type(snap.recent) == "table" then snap.recent else {}) :: { any } do
+		local rid = tostring(r.run_id)
+		if r.acked == true and not seen_runs[rid] then
+			seen_runs[rid] = true
+			local pane = if seen_primed then pane_of(cx, r.block) else nil
+			if pane ~= nil then
+				pcall(function()
+					cx.session:clear_alert(pane)
+				end)
+			end
+		end
+	end
+	seen_primed = true
+	return covered
+end
+
+-- A click on one of this plugin's notifications. Tern is already in front, on the run's pane when it is still
+-- open; otherwise the run is opened (its session resumed in this window), or the manager when the run is gone.
+-- Returns what it did: "pane", "open_run" or "manager".
+function status.on_click(ev: NotificationActionEvent, cx: WindowCx): string
+	if ev.pane ~= nil then
+		return "pane"
+	end
+	local run_id = if type(ev.id) == "string" then ev.id:match("^(r_[%w_]+):") else nil
+	if run_id ~= nil then
+		wsnap.poll()
+		local snap = wsnap.get() or {}
+		for _, field in { "inflight", "recent", "notices" } do
+			for _, r in (if type(snap[field]) == "table" then snap[field] else {}) :: { any } do
+				if type(r) == "table" and r.run_id == run_id then
+					local okw, wk = pcall(function()
+						return cx:window_key()
+					end)
+					local _, err = outbox.send("open_run", { run_id = run_id, window = if okw and type(wk) == "string" then wk else nil })
+					if err ~= nil then
+						cx:toast("error", "Agent Scheduler", err)
+					end
+					return "open_run"
+				end
+			end
+		end
+	end
+	cx:action(CMD_OPEN)
+	return "manager"
+end
+
 local ready_shown = false
 
--- Test hook: forgets the toast baseline, the ready toast and the chords read.
+-- Test hook: forgets the toast baseline, the ready toast, the chords read and the notices answered.
 function status.reset()
 	ready_shown = false
 	chords = {}
+	noticed = {}
+	seen_runs = {}
+	seen_primed = false
 	memo = {
 		primed = false,
 		runs = {},
@@ -681,7 +840,8 @@ function status.update(cx: WindowCx?, now: number)
 			cx:toast("info", "Agent Scheduler is ready.", key_or_palette(status.chord(cx, CMD_OPEN, now), "open the manager", "Open manager"))
 		end
 		if snap ~= nil then
-			for _, t in status.diff(snap, hot, now, cx) do
+			local covered = status.notices(cx, snap, now)
+			for _, t in status.diff(snap, hot, now, cx, covered) do
 				cx:toast(t.level, t.text, t.sub)
 			end
 		end
@@ -713,6 +873,16 @@ function status.register()
 		return
 	end
 	registered = true
+	-- A click on a notification this plugin posted (status.notices).
+	local okc, cerr = pcall(tern.on, "notification_action", function(ev: NotificationActionEvent, cx: WindowCx)
+		local ok, err = pcall(status.on_click, ev, cx)
+		if not ok then
+			tern.log.warn("tern-agent-scheduler: notification click", err)
+		end
+	end)
+	if not okc then
+		tern.log.debug("tern-agent-scheduler: no notification_action event", cerr)
+	end
 	tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
 		local seg = view.seg
 		if seg == nil then

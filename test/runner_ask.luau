@@ -200,7 +200,7 @@ print("PASS commits + ask: commit subjects reach the prompt as untrusted data, @
 -- 5. unclear answer and timeout: blocked/cond_error, alert once per incident
 local uj = jobs.create({ name = "unclear", prompt = "x", when = "manual", cwd = "/home/u/proj", only_when = { ask = { prompt = QUESTION } } }, "do it", "user", os.time())
 omp.text = "Hard to say."
-local osa5 = #fake.calls_of("osascript")
+local osa5 = fake.banners()
 for i = 1, 2 do
 	assert(runner.run_now(uj.id))
 	settle_until(function()
@@ -210,7 +210,7 @@ end
 local u = rows(uj)
 assert(u[1].reason_code == "cond_error" and u[1].reason == "Blocked: the AI didn't answer run or skip.", "unclear sentence: " .. tostring(u[1].reason))
 assert(u[1].incident_repeat == true and u[2].incident_repeat == nil, "second error is a repeat")
-assert(#fake.calls_of("osascript") == osa5 + 1, "one alert for the incident, got " .. (#fake.calls_of("osascript") - osa5))
+assert(fake.banners() == osa5 + 1, "one alert for the incident, got " .. (fake.banners() - osa5))
 local tj = jobs.create({ name = "slow-ai", prompt = "x", when = "manual", cwd = "/home/u/proj", only_when = { ask = { prompt = QUESTION } } }, "do it", "user", os.time())
 omp.timed_out = true
 assert(runner.run_now(tj.id))

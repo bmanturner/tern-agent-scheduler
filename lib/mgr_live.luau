@@ -8,6 +8,7 @@ local ui = tern.ui
 local C = require("./mgr_common")
 local jobs = require("./jobs")
 local runner = require("./runner")
+local session_tail = require("./session_tail")
 
 local M = {}
 
@@ -55,7 +56,13 @@ function M.agent_row(row: Row, now: number, tier: number, selected: boolean): No
 	local task: string? = nil
 	if needs then
 		status = "idle"
-		task = if msg ~= nil then clip(msg, 90) else "Waiting for you."
+		-- what omp waits for (an approval and its command, or the question), else the agent's last line
+		local wait: any = run.wait
+		if type(wait) == "table" and (wait.kind == "approval" or wait.kind == "question") then
+			task = clip(session_tail.wait_text(wait), 140)
+		else
+			task = if msg ~= nil then clip(msg, 90) else "Waiting for you."
+		end
 	elseif run.state == "launching" then
 		status = "pending"
 		task = "Starting…"

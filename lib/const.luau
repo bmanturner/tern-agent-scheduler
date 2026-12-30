@@ -15,9 +15,7 @@ local const = {
 	TICK_S = 15,
 	LIVE_TAIL_S = 15, -- session-tail refresh cadence for the manager's live run rows
 	CLOCK_SKEW_S = 20, -- wall and monotonic time apart by more than this across a pump: a clock change, or sleep
-	OBS_POLL_S = 3,
-	OBS_HEARTBEAT_S = 30,
-	OBS_STALE_S = 45,
+	INSPECT_S = 60, -- while runs are in flight and the daemon's event stream runs: `tern inspect` this often
 	STATUS_REFRESH_S = 60,
 	WINDOW_SLOW_MS = 20, -- a window timer pass this slow is logged (wall time; the 50 ms budget counts only our Lua, and Tern pauses a hook that runs over it)
 	-- launch
@@ -82,8 +80,6 @@ local const = {
 }
 
 const.INTENT_KINDS = {
-	session_ended = true,
-	obs = true,
 	run_now = true,
 	pause = true,
 	resume = true,
@@ -94,6 +90,7 @@ const.INTENT_KINDS = {
 	open_run = true,
 	roles_request = true,
 	ack_failed = true,
+	notice_ack = true,
 	focus_manager = true,
 	carly_create = true,
 	script_create = true,

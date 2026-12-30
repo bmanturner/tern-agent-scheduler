@@ -157,20 +157,10 @@ tern.json.decode = real_decode
 runner.load()
 fake.advance(1000)
 
-local seq = 0
-local function send(block, state, last_message)
-	seq += 1
-	fake.intent(string.format("%013d-testwin01-%04d", 1760000000000 + seq, seq), {
-		format = 1, kind = "obs", block = block, state = state, last_message = last_message, seen_at = os.time(),
-	})
-end
-local function hold(block, state, last_message, secs)
-	local spent = 0
-	while spent < secs do
-		send(block, state, last_message)
-		fake.advance(3000)
-		spent += 3
-	end
+-- the run pane's state from the daemon's event stream, then `secs` of time
+local function hold(block, state, secs)
+	fake.set_status(block, state)
+	fake.advance(secs * 1000)
 end
 local opening = nil -- what the next run's session file starts with
 local sess = nil
@@ -199,7 +189,7 @@ assert(fake.run_until(function()
 end, 30000, 500), "run reached running")
 assert(sess ~= nil, "session file written")
 fake.omp_subagent(sess, "Scout.jsonl", { fake.omp_reply("Looked.", 0.3), fake.omp_usage("task-completion-probe", 0.02) })
-hold(run.block, "working", "", 21)
+hold(run.block, "working", 21)
 local live = runner.live(run.run_id)
 assert(live ~= nil and near(live.cost, 0.331), "live cost counts the subagent: " .. tostring(live and live.cost))
 fake.omp_append(sess, {
@@ -207,7 +197,7 @@ fake.omp_append(sess, {
 	fake.omp_usage("title", 0.002),
 	fake.omp_reply("Done.\nRESULT: all good", 0.02),
 })
-hold(run.block, "idle", "RESULT: all good", 9)
+hold(run.block, "idle", 9)
 local rec = ledger.get(run.run_id)
 assert(rec.state == "finished" and rec.summary == "all good", "finished: " .. tostring(rec.state) .. "/" .. tostring(rec.summary))
 assert(near(rec.cost, 0.353) and rec.cost_scope == "all" and rec.cost_approx == false, "ledger cost: " .. tostring(rec.cost) .. " " .. tostring(rec.cost_scope))

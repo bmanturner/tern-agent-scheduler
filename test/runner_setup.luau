@@ -7,7 +7,7 @@ fake.dirs["/home/u/proj"] = true
 fake.write(fake.omp_bin, "binary")
 fake.set_wall(fake.chicago(2026, 10, 13, 9, 0, 0))
 
-local INFO = { roles = true, keepalive = true, notifications = true }
+local INFO = { roles = true, login = true, notifications = true }
 local function failing(): string
 	local bad = {}
 	for _, r in ipairs(runner.health().setup) do

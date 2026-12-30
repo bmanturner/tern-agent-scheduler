@@ -84,7 +84,7 @@ local function default_settings(): { [string]: any }
 		bin_dirs = {},
 		session_name = const.SESSION_NAME_DEFAULT,
 		show_next_in_status = true,
-		keep_awake = false,
+		keep_awake = "off",
 		welcomed = false,
 		first_scheduled_toast_done = false,
 		max_jobs = const.MAX_JOBS,
@@ -230,6 +230,12 @@ function jobs.load(now: number): string
 			settings_tbl[k] = v
 		end
 		fill_defaults(settings_tbl, default_settings())
+	end
+	-- Keep awake during runs: a new install (not welcomed yet, never chosen) starts at While plugged in. Settings
+	-- saved before it existed hold `false` or nothing there, which reads as off (keepawake.mode).
+	local saved: any = if type(s) == "table" then s else {}
+	if saved.welcomed ~= true and type(saved.keep_awake) ~= "string" then
+		settings_tbl.keep_awake = "plugged_in"
 	end
 
 	time_host.configure(settings_tbl.time_format)
@@ -404,8 +410,10 @@ local function need(ok: boolean, msg: string): string?
 end
 
 local function check_setting(k: string, v: any): string?
-	if k == "paused_all" or k == "show_next_in_status" or k == "keep_awake" or k == "welcomed" or k == "first_scheduled_toast_done" then
+	if k == "paused_all" or k == "show_next_in_status" or k == "welcomed" or k == "first_scheduled_toast_done" then
 		return need(type(v) == "boolean", k .. " must be true or false.")
+	elseif k == "keep_awake" then
+		return need(in_enum(v, { "off", "plugged_in", "always" }), "Pick Off, While plugged in or Always.")
 	elseif k == "time_format" then
 		return need(in_enum(v, { "automatic", "12h", "24h" }), "Pick Automatic, 12-hour or 24-hour.")
 	elseif k == "manager_layout" then

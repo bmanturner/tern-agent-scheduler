@@ -76,7 +76,7 @@ print("PASS run records carry string block ids")
 local dir_a = "/d/runs/" .. a.id .. "/" .. ra.run_id
 assert(fake.read(dir_a .. "/prompt.md") == "Do thing A\nwith 'quotes' and $vars", "prompt snapshot verbatim")
 local ov_a = fake.read(dir_a .. "/omp.yml")
-assert(ov_a == 'ask:\n  enabled: false\nplan:\n  defaultOnStartup: false\nrecap:\n  enabled: false\nproviders:\n  cacheWarming: "off"\n', "hands-off overlay disables ask, plan review, recap and cache warming: " .. ov_a)
+assert(ov_a == 'ask:\n  enabled: false\nplan:\n  defaultOnStartup: false\nrecap:\n  enabled: false\nproviders:\n  cacheWarming: "off"\ncomposer:\n  predictions: false\n', "hands-off overlay disables ask, plan review, recap, cache warming and predictions: " .. ov_a)
 local ov_b = fake.read("/d/runs/" .. b.id .. "/" .. rb.run_id .. "/omp.yml")
 assert(ov_b:find("    bash: prompt\n", 1, true) and ov_b:find("    debug: prompt\n", 1, true) and ov_b:find("bash:\n  patterns: []\n", 1, true), "ask-mode overlay pins exec tier, drops bash rules")
 local pre = fake.read(dir_a .. "/preamble.md")

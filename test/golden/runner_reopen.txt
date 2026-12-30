@@ -1,3 +1,4 @@
 PASS reopen keeps the run's settings
 PASS reopen leaves other chats alone
 PASS reopen quoting
+PASS a pinned run reopens without its session id, attachments or prompt while omp is unresolved

@@ -1,5 +1,5 @@
--- runner.live(run_id): tail-driven live detail (tool in progress, counts, cost), obs fields, change-only
--- notifications, and nil once the run leaves flight.
+-- runner.live(run_id): tail-driven live detail (tool in progress, counts, cost), the state from the daemon's event
+-- stream, change-only notifications, and nil once the run leaves flight.
 local jobs, runner, ledger = __mods.jobs, __mods.runner, __mods.ledger
 
 fake.dirs["/home/u/proj"] = true
@@ -7,20 +7,10 @@ fake.set_wall(fake.chicago(2026, 10, 12, 10, 0, 0))
 runner.load()
 fake.advance(1000)
 
-local seq = 0
-local function send(block, state, last_message, model)
-	seq += 1
-	fake.intent(string.format("%013d-testwin01-%04d", 1760000000000 + seq, seq), {
-		format = 1, kind = "obs", block = block, state = state, last_message = last_message, model = model, seen_at = os.time(),
-	})
-end
-local function hold(block, state, last_message, secs, model)
-	local spent = 0
-	while spent < secs do
-		send(block, state, last_message, model)
-		fake.advance(3000)
-		spent += 3
-	end
+-- the run pane's state as Tern reports it (status_changed), then `secs` of time
+local function hold(block, state, secs)
+	fake.set_status(block, state)
+	fake.advance(secs * 1000)
 end
 local function jsonl(lines)
 	local out = {}
@@ -113,11 +103,10 @@ assert(live.tool == nil, "tool cleared after its toolResult")
 assert(live.tools == 2 and math.abs(live.cost - 0.03) < 1e-9, "totals retained")
 print("PASS tool replaced then cleared after toolResult")
 
--- 5. obs fields flow into Live; a state change refreshes the tail immediately
-hold(run.block, "working", "Reading the readme.\n1.0s · 5 tok · $0.01 this turn", 3, "Opus 5.5")
+-- 5. the stream's state flows into Live; a state change refreshes the tail immediately
+hold(run.block, "working", 3)
 live = runner.live(run.run_id)
-assert(live.obs == "working" and live.model == "Opus 5.5", "obs/model in live")
-assert(live.last_message == "Reading the readme.", "last_message without the per-turn cost line: " .. tostring(live.last_message))
+assert(live.obs == "working", "state in live: " .. tostring(live.obs))
 fake.write(file, jsonl({
 	head,
 	call("c1", "grep", { pattern = "TODO", path = "src" }, 0.01),
@@ -127,7 +116,7 @@ fake.write(file, jsonl({
 	call("c3", "web_search", { query = "luau strict mode" }, 0.01),
 }))
 local calls0 = #fake.calls_of("tail")
-hold(run.block, "waiting_input", "Reading the readme.", 3, "Opus 5.5")
+hold(run.block, "waiting_input", 3)
 assert(#fake.calls_of("tail") > calls0, "obs state change triggered a tail now")
 live = runner.live(run.run_id)
 assert(live.obs == "waiting_input" and live.tools == 3 and live.tool.name == "web_search" and live.tool.detail == "luau strict mode", "refreshed on state change")
@@ -135,8 +124,8 @@ print("PASS obs fields and immediate refresh on state change")
 
 -- 6. finish: Live is nil afterwards
 fake.write(file, jsonl({ head, call("c1", "bash", { command = "true" }, 0.01), result("c1", "bash"), say("All done.\nRESULT: pong", 0.02) }))
-hold(run.block, "working", "", 3, "Opus 5.5")
-hold(run.block, "idle", "RESULT: pong\n2.1s · 8 tok · $0.01 this turn", 12, "Opus 5.5")
+hold(run.block, "working", 3)
+hold(run.block, "idle", 12)
 local rec = ledger.get(run.run_id)
 assert(rec.state == "finished", "finished: " .. tostring(rec.state))
 assert(runner.live(run.run_id) == nil, "live is nil after the run finished")

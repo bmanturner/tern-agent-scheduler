@@ -59,7 +59,7 @@ for id, b in pairs(fake.blocks) do
 end
 assert(lost_block_id, "orphan pane exists")
 fake.blocks[tonumber(block_restart)].args = { "-l" } -- command still shows the old line, but ownership is by args[3]
-for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted" }) do
+for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted", "daemon_events" }) do
 	rawset(__mods, name, nil)
 end
 jobs, runner, ledger = modules()
@@ -84,11 +84,11 @@ assert(s.reason:find("over the 3h limit", 1, true), "missed sentence: " .. tostr
 assert(#fake.calls_of("new") == 3, "nothing was launched twice")
 print("PASS reconcile: tracked, interrupted, adopted, missed")
 
--- samples still reach the restored run
-fake.intent("1760000000001-testwin01-0001", { format = 1, kind = "obs", block = block_keep, state = "working", seen_at = os.time() })
+-- the new VM's event stream reaches the restored run
+fake.set_status(block_keep, "working")
 fake.advance(3000)
-assert(runner.inflight()[1].observed == true or get(run_keep.run_id).observed == true, "obs applied after reload")
-print("PASS obs after reload")
+assert(runner.inflight()[1].observed == true or get(run_keep.run_id).observed == true, "state applied after reload")
+print("PASS stream states reach the restored run after reload")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

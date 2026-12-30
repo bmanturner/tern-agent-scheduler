@@ -1,0 +1,8 @@
+leftover checks ended: /bin/kill -TERM 4242
+PASS leftover checks end at load and their exits are ignored
+PASS a quiet tick writes no snapshot, only the heartbeat
+PASS the widget isn't recomputed without a change
+PASS a real change writes once
+PASS a running check is listed until it ends
+PASS a due run starts on the next pump
+PASS no errors

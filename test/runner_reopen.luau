@@ -58,3 +58,26 @@ assert(reopen.quote("x'y") == nil, "single quote refused")
 assert(reopen.quote("a\nb") == nil, "control character refused")
 assert(reopen.quote("--config") == "--config", "plain arg as is")
 print("PASS reopen quoting")
+
+-- A run launched with --session-id whose own command can't be built (omp not resolved yet) gets Tern's command back
+-- without the id (omp refuses it next to --resume), its attachments and its prompt; never nil.
+local ID = "0b3f5c1e-8d2a-4c6b-9e7f-1a2b3c4d5e6f"
+run.session_pinned, run.session_id = true, ID
+__mods.bins.invalidate()
+local kept = fake.omp_bin .. " --model @default --approval-mode yolo --session-dir " .. dir .. "/session --config " .. dir .. "/omp.yml"
+local single = fake.omp_bin .. " --model @default --approval-mode yolo --session-dir " .. dir .. "/session --session-id " .. ID
+	.. " --config " .. dir .. "/omp.yml @" .. dir .. "/prompt.md @" .. dir .. "/images/1.png 'Run the scheduled job described in the attached file.'"
+got = filter(ev({ how = "resume", command = single }))
+assert(got == kept, "single-quoted prompt: " .. tostring(got))
+local escaped = fake.omp_bin .. ' --model @default --approval-mode yolo --session-dir "' .. dir .. '/session" --session-id "' .. ID .. '" --config '
+	.. dir .. '/omp.yml "@' .. dir .. '/prompt.md" Run\\ the\\ scheduled\\ job\\ described\\ in\\ the\\ attached\\ file.'
+got = filter(ev({ how = "resume", command = escaped }))
+assert(got == kept, "double quotes and backslashes: " .. tostring(got))
+got = filter(ev({ how = "resume", command = "", line = single }))
+assert(got == kept, "the pane's line when the command is blank: " .. tostring(got))
+local expands = fake.omp_bin .. " --session-id " .. ID .. ' --config "$HOME/x.yml" @' .. dir .. "/prompt.md"
+got = filter(ev({ how = "resume", command = expands }))
+assert(got == fake.omp_bin .. ' --config "$HOME/x.yml" @' .. dir .. "/prompt.md", "a line a shell would expand loses only the id: " .. tostring(got))
+run.session_pinned, run.session_id = nil, nil
+assert(filter(ev({ how = "resume", command = single })) == nil, "an unpinned run keeps Tern's command while omp is unresolved")
+print("PASS a pinned run reopens without its session id, attachments or prompt while omp is unresolved")

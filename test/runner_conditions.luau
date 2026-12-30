@@ -221,7 +221,7 @@ print("PASS check says no => skipped with its reason")
 
 -- 9/10. check errors: one alert per incident, then paused after three
 check.status, check.stdout = 2, ""
-local osa9 = #fake.calls_of("osascript")
+local osa9 = fake.banners()
 for i = 1, 2 do
 	assert(runner.run_now(kj.id))
 	settle_until(function()
@@ -232,7 +232,7 @@ local l9 = rows(kj)
 assert(l9[1].reason_code == "cond_error" and l9[2].reason_code == "cond_error", "two blocked/cond_error rows")
 assert(l9[1].reason == "Blocked: your check failed to run (exit 2).", "error sentence: " .. tostring(l9[1].reason))
 assert(l9[1].incident_repeat == true and l9[2].incident_repeat == nil, "second error is a repeat")
-assert(#fake.calls_of("osascript") == osa9 + 1, "one notification for the incident, got " .. (#fake.calls_of("osascript") - osa9))
+assert(fake.banners() == osa9 + 1, "one notification for the incident, got " .. (fake.banners() - osa9))
 print("PASS check errors alert once per incident")
 assert(runner.run_now(kj.id))
 settle_until(function()

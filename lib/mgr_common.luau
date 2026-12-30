@@ -154,9 +154,9 @@ export type State = {
 
 C.SPLIT_COLS = 150
 
-C.AVAILABILITY = "Jobs run while Tern's session service is running. It keeps running after you close windows as long as a terminal or run is still open. Nothing runs while your "
+C.AVAILABILITY = "Jobs run while Tern's session service is running, and Agent Scheduler keeps it running while it's installed. After a restart nothing runs until you open Tern, unless Start at login is on in Tern's Settings › Sessions. Nothing runs while your "
 	.. platform.machine()
-	.. " is asleep, or after a restart until you open Tern."
+	.. " is asleep; Keep awake during runs holds it awake for runs already in progress."
 
 C.NO_WINDOW =
 	"With no Tern window open, a run that stops for approval waits until you open one or its time limit ends. Failed starts, early exits, time-outs and blocked jobs still notify you."

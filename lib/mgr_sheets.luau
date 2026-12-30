@@ -16,6 +16,7 @@ local jobs = require("./jobs")
 local bins = require("./bins")
 local runner = require("./runner")
 local platform = require("./platform")
+local keepawake = require("./keepawake")
 local cond_eval = require("./cond_eval")
 local R = require("./mgr_run")
 
@@ -25,7 +26,7 @@ type State = C.State
 type Sheet = C.Sheet
 
 -- Setup checks that inform but never mean the scheduler is broken (UX §6.2).
-local INFO_ROWS: { [string]: boolean } = { roles = true, keepalive = true, notifications = true }
+local INFO_ROWS: { [string]: boolean } = { roles = true, login = true, notifications = true }
 
 local FALLBACK_ROLES = { "default", "smol", "task", "plan", "slow" }
 
@@ -569,6 +570,7 @@ local DEFAULTS: { [string]: any } = {
 	max_concurrent = const.MAX_CONCURRENT_DEFAULT,
 	max_finished_panes = const.MAX_FINISHED_PANES,
 	catchup_window_s = const.CATCHUP_DEFAULT_S // 3600,
+	keep_awake = "plugged_in", -- what a new install starts with; settings from before it read as off
 }
 
 local CATCHUP_LABELS: { [string]: string } = {
@@ -645,6 +647,11 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 	local layout = s.manager_layout or "timeline"
 	local results = s.manager_results or "fade"
 	local focus_on = def.focus == "front"
+	local keep_awake = keepawake.mode()
+	local awake_hint = if platform.is_mac()
+		then "Holds your Mac awake while a run is in progress, so it can finish. While plugged in holds it only on power; closing the lid still puts it to sleep."
+		elseif platform.keep_awake_argv("always", 1) == nil then "Needs systemd-inhibit, which isn't on this computer, so it does nothing here."
+		else "Holds your computer awake while a run is in progress, so it can finish. Linux can't tell power from battery here, so both choices hold it awake."
 
 	-- Setup checks: a blocking failure means jobs won't run; INFO_ROWS only inform.
 	local blocking = false
@@ -663,7 +670,7 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 				line ..= " " .. NEXT_STEP[r.id]
 			end
 			table.insert(problems, line)
-			availability = availability or r.id == "heartbeat" or r.id == "keepalive"
+			availability = availability or r.id == "heartbeat"
 		end
 	end
 	if availability then
@@ -810,6 +817,22 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 					warning = warn.catchup_window_s,
 					control = number_control(sheet, "catchup_window_s", window_h, { unit = "h", labels = CATCHUP_LABELS }),
 				}, window_h, "3 h"),
+				with_default({
+					id = "keep_awake",
+					label = "Keep awake during runs",
+					hint = awake_hint,
+					warning = warn.keep_awake,
+					control = {
+						k = "choice",
+						style = "segmented",
+						value = keep_awake,
+						options = {
+							{ value = "off", label = "Off" },
+							{ value = "plugged_in", label = "While plugged in" },
+							{ value = "always", label = "Always" },
+						},
+					},
+				}, keep_awake, "While plugged in"),
 			},
 		},
 		{
@@ -879,7 +902,7 @@ end
 -- Applies the settings row `id` with `value`; a problem is shown on the row. True when the value was saved.
 local function apply_setting(state: State, sheet: Sheet, id: string, value: any): boolean
 	local patch: { [string]: any }
-	if id == "manager_layout" or id == "manager_results" or id == "time_format" then
+	if id == "manager_layout" or id == "manager_results" or id == "time_format" or id == "keep_awake" then
 		patch = { [id] = value }
 	elseif id == "placement" then
 		patch = { defaults = { placement = { where = value } } }
@@ -903,6 +926,8 @@ local function apply_setting(state: State, sheet: Sheet, id: string, value: any)
 		if id == "omp_path" then
 			bins.invalidate()
 			run_setup_check(state, sheet)
+		elseif id == "keep_awake" then
+			pcall(keepawake.sync)
 		end
 		return true
 	end

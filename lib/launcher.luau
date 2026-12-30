@@ -43,6 +43,8 @@ local RETRY_MS = 15000
 local MAX_ATTEMPTS = 3
 local MAX_IMAGES = 10
 local MAX_IMAGE_BYTES = 20 * 1024 * 1024 -- omp's own image limit
+local SESSION_ID_OMP = "19.4.2" -- the first omp with `--session-id`
+local UUID_PAT = "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"
 
 local function warn(...: any)
 	local args = table.pack(...)
@@ -96,6 +98,10 @@ function launcher.omp_argv(req: LaunchRequest): { string }
 		"--config",
 		dir .. "/omp.yml",
 	}
+	if req.run.session_pinned == true and type(req.run.session_id) == "string" then
+		table.insert(a, "--session-id")
+		table.insert(a, req.run.session_id)
+	end
 	if field(req, "allow_home") == true then
 		table.insert(a, "--allow-home")
 	end
@@ -344,7 +350,7 @@ function launcher.overlay(approval: string, allows: { roles.ProjectAllow }?): st
 			end
 		end
 	end
-	for _, l in ipairs({ "plan:", "  defaultOnStartup: false", "recap:", "  enabled: false", "providers:", '  cacheWarming: "off"' }) do
+	for _, l in ipairs({ "plan:", "  defaultOnStartup: false", "recap:", "  enabled: false", "providers:", '  cacheWarming: "off"', "composer:", "  predictions: false" }) do
 		table.insert(lines, l)
 	end
 	return table.concat(lines, "\n") .. "\n"
@@ -517,6 +523,22 @@ local function project_allows(req: LaunchRequest, cb: ({ roles.ProjectAllow }?) 
 	end)
 end
 
+-- On omp 19.4.2 and later the run's omp gets its own session id (`--session-id`), so the run's session file is
+-- known before omp writes it (session_tail reads exactly that file). A run launched again keeps its id: a pane an
+-- earlier try opened with it may be adopted. Older omp: no id, and the newest file in the run's folder is read.
+function launcher.pin_session(req: LaunchRequest)
+	local run = req.run
+	if bins_mod.omp_at_least(req.bins, SESSION_ID_OMP) then
+		local kept = run.session_pinned == true and type(run.session_id) == "string" and run.session_id:match(UUID_PAT) ~= nil
+		if not kept then
+			run.session_id = ids.uuid4()
+			run.session_pinned = true
+		end
+	elseif run.session_pinned == true then
+		run.session_id, run.session_pinned = nil, nil
+	end
+end
+
 -- ---------- the queue ----------
 
 local queue: { { req: LaunchRequest, cb: (LaunchResult?, LaunchError?) -> () } } = {}
@@ -683,6 +705,7 @@ local function pump()
 		end, req.window)
 	end
 	-- images are staged once, before the files: launch retries reuse them
+	launcher.pin_session(req)
 	launcher.stage_images(req, function()
 		project_allows(req, function(allows)
 			local okw, werr = launcher.write_files(req, allows)
@@ -707,7 +730,8 @@ function launcher.queued(): number
 end
 
 -- omp's argv for reopening a run's chat, without the flag and the session: the run's session dir, approval
--- mode and config, and no `@…/prompt.md`. Shared by "Open run" and the `reopen` filter (lib/reopen.luau).
+-- mode and config, and no `@…/prompt.md`. Shared by "Open run" and the `reopen` filter (lib/reopen.luau). Never
+-- `--session-id`: omp refuses it next to `--resume`, `--restore` and `--fork`.
 function launcher.resume_args(run: { [string]: any }, bins: Bins): { string }
 	local dir = store.path(tostring(run.run_dir))
 	local argv: { string } = {

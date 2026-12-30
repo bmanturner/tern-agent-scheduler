@@ -7,9 +7,9 @@ PASS host deadline => timed_out/max_runtime, pane closed
 PASS model error at the host deadline => timed_out/max_runtime
 PASS stop => cancelled/user_stop
 PASS pane closed by the user => cancelled/closed_by_user
-PASS session_ended re-reads Tern's state at once
+PASS pane_exited from the stream re-reads Tern's state at once
 PASS finished-pane cap closes the oldest panes
-PASS agent_finished done => finished without the idle hold
-PASS agent_finished failed => failed/agent_failed
-PASS unknown finished value waits for the idle hold
+PASS outcome done => finished without the idle hold
+PASS outcome error => failed/agent_failed
+PASS unknown outcome waits for the idle hold
 PASS no errors

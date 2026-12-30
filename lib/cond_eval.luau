@@ -67,6 +67,30 @@ end
 -- Checks spawned and not yet exited; stop_all ends them.
 local children: { [any]: boolean } = {}
 
+-- The same checks by pid, each with its last argument (its own tmp/ input file, so no other process has it), kept in
+-- tmp/checks.json: Tern's in-place upgrade skips `unload` and `spawn` has no timeout, so the next VM ends what the file
+-- lists (cond_eval.reap). A reload's `unload` ends them itself (stop_all) and leaves the file, so the next VM still
+-- knows to ignore their exits.
+local CHECKS_FILE = "tmp/checks.json"
+local CHECKS_CAP = 65536
+local running: { [number]: string } = {}
+local orphans: { [number]: boolean } = {}
+
+local function save_running()
+	local list: { any } = {}
+	for pid, cmd in running do
+		table.insert(list, { pid = pid, cmd = cmd })
+	end
+	if #list == 0 then
+		store.remove(CHECKS_FILE)
+		return
+	end
+	table.sort(list, function(a: any, b: any): boolean
+		return a.pid < b.pid
+	end)
+	store.write_text(CHECKS_FILE, T().json.encode(list))
+end
+
 -- Runs argv through tern.process.spawn and calls cb once with a process.run-shaped result
 -- ({status, stdout, stderr, timed_out, raised}). stdout keeps only lines passing `keep` (all when nil), joined by
 -- "\n", and at most `max_bytes` of them; the child is killed after `timeout_ms`.
@@ -96,6 +120,11 @@ local function spawn_collect(
 				ended = true
 				if child ~= nil then
 					children[child] = nil
+					local pid = tonumber(child.pid)
+					if pid ~= nil and running[pid] ~= nil then
+						running[pid] = nil
+						save_running()
+					end
 				end
 				local out = table.concat(parts, "\n")
 				if opts.max_bytes ~= nil then
@@ -110,6 +139,11 @@ local function spawn_collect(
 		return
 	end
 	children[child] = true
+	local pid = tonumber(child.pid)
+	if pid ~= nil then
+		running[pid] = argv[#argv]
+		save_running()
+	end
 	T().timer(opts.timeout_ms, function()
 		if not ended then
 			timed_out = true
@@ -128,6 +162,41 @@ function cond_eval.stop_all()
 		end)
 	end
 	table.clear(children)
+end
+
+-- At load: ends the checks a previous VM left running (tmp/checks.json), forgets the file, and remembers their pids
+-- so their `process_exit` is ignored (cond_eval.orphan). A pid is signalled only while its command line still has the
+-- check's argument: after a restart it may belong to something else.
+function cond_eval.reap()
+	local text = store.read_text(CHECKS_FILE, CHECKS_CAP)
+	if text == nil then
+		return
+	end
+	store.remove(CHECKS_FILE)
+	local ok, list = pcall(T().json.decode, text)
+	if not ok or type(list) ~= "table" then
+		return
+	end
+	for _, e in list do
+		local pid = if type(e) == "table" then tonumber(e.pid) else nil
+		local cmd = if type(e) == "table" then e.cmd else nil
+		if pid ~= nil and pid > 1 and pid == math.floor(pid) and type(cmd) == "string" and cmd ~= "" then
+			orphans[pid] = true
+			local p = string.format("%d", pid)
+			proc({ "/bin/ps", "-ww", "-o", "command=", "-p", p }, { timeout_ms = 5000 }, function(r: any)
+				if r.status == 0 and string.find(tostring(r.stdout), cmd, 1, true) ~= nil then
+					T().log.info("tern-agent-scheduler: ending a check left running by the previous load, pid " .. p)
+					proc({ "/bin/kill", "-TERM", p }, { timeout_ms = 5000 }, function() end)
+				end
+			end)
+		end
+	end
+end
+
+-- True for a check a previous VM left running (cond_eval.reap): its `process_exit` belongs to nobody.
+function cond_eval.orphan(pid: any): boolean
+	local n = tonumber(pid)
+	return n ~= nil and orphans[n] == true
 end
 
 local function home(): string

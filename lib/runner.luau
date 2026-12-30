@@ -16,6 +16,7 @@ local snapshot = require("./snapshot")
 local bins = require("./bins")
 local roles = require("./roles")
 local tern_state = require("./tern_state")
+local daemon_events = require("./daemon_events")
 local launcher = require("./launcher")
 local images = require("./images")
 local session_tail = require("./session_tail")
@@ -25,14 +26,15 @@ local intents = require("./intents")
 local cond_eval = require("./cond_eval")
 local reopen = require("./reopen")
 local host_widget = require("./host_widget")
+local keepawake = require("./keepawake")
 
 type Run = { [string]: any }
 type RT = {
 	stage: string?, -- nil -> "checking" -> "ready" -> "queued"
 	bins: any?,
 	prompt: string?,
-	obs: { state: string, since: number, seen_at: number }?,
-	last_message: string?,
+	obs: { state: string, since: number, gen: number }?, -- the pane's state from the daemon's event stream (`gen`: which child said it)
+	vanished: number?, -- wall time its pane was missing from `tern inspect` with no `pane_closed` heard (decided next pump)
 	finishing: boolean?,
 	exiting: boolean?,
 	deadline: boolean?,
@@ -96,17 +98,23 @@ local S = {
 	cap_check_due = false,
 	cap_over = false,
 	pub_dirty = true,
+	hb_dirty = false, -- only the heartbeat is due: publish sets kv "hot" alone (slow_tick)
+	min_next = math.huge, -- the earliest next_run due_scan would act on (next_due), while min_dirty is false
+	min_dirty = true,
 	sub_dirty = false,
 	failed_unseen = nil :: number?, -- the published failed count managers last heard about
 	dirty_runs = {} :: { [string]: boolean },
 	last_catchup_launch = 0,
 	welcome_until = nil :: number?,
 	welcome_done = false,
-	keepalive = nil :: { ok: boolean, text: string }?,
+	login = nil :: string?, -- Start at login (Availability): "on" | "off" | "unknown"; nil until first checked
+	login_busy = false,
 	data_probe = nil :: boolean?,
 	roles_probe = nil :: boolean?,
 	last_window = nil :: string?, -- the window key the user last acted from (manager, palette, Carly); kv "last_window"
+	notice_armed = false, -- a timer waits to post, from the host, a notification no window answered (lib/notify.luau)
 	refresh_due = false, -- re-read tern state on the next pump (a launch finished after a reload)
+	last_inspect = 0, -- wall time of the last `tern inspect` read (refresh_state)
 }
 
 -- ---------- small helpers ----------
@@ -247,8 +255,53 @@ end
 
 -- ---------- outcome bookkeeping ----------
 
+-- Posts, from the host, the notifications no window answered in time; re-arms while any still waits for one.
+local function arm_notices()
+	if S.notice_armed then
+		return
+	end
+	local wait = notify.next_due(wall())
+	if wait == nil then
+		return
+	end
+	S.notice_armed = pcall(function()
+		T().timer(math.max(wait, 1) * 1000, function()
+			S.notice_armed = false
+			notify.fallback_due(wall())
+			arm_notices()
+		end)
+	end)
+end
+
+notify.set_changed(function()
+	S.pub_dirty = true
+end)
+
+local NOTICE_TITLE: { [string]: string } = {
+	needs_input = "%s needs you",
+	needs_input_reminder = "%s still needs you",
+	failed = "%s failed",
+	timed_out = "%s timed out",
+	blocked = "%s is blocked",
+	cond_error = "%s is blocked",
+	paused = "%s paused",
+}
+
+-- A run's notification, once per (run, `key`): `key` is the transition, `text` the line under the title. Its window
+-- (the run's, else the last one used) posts it under Tern's name; lib/notify.luau falls back to posting it here.
 local function alert(run: Run, key: string, text: string)
-	notify.send(run, key, "Agent Scheduler · " .. tostring(run.job_name), text)
+	if (key == "needs_input" or key == "needs_input_reminder") and type(run.wait) == "table" then
+		local ok, w = pcall(function(): any
+			return (session_tail :: any).wait_text(run.wait)
+		end)
+		if ok and type(w) == "string" and w ~= "" then
+			text = w
+		end
+	end
+	local title = string.format(NOTICE_TITLE[key] or "%s", tostring(run.job_name))
+	if notify.send(run, key, title, text, run_window(run) or S.last_window) then
+		arm_notices()
+	end
 end
 
 -- Updates last_run / streak / incident / auto-pause for a terminal run (EN §6.5) and sends the
@@ -298,7 +351,7 @@ local function record_outcome(run: Run)
 		local limit = tonumber(job.pause_after_failures) or 3
 		if limit ~= 0 and (tonumber(st.failure_streak) or 0) >= limit and job.enabled ~= false then
 			jobs.pause(job.id, state == "blocked" and "blocked" or "failures")
-			alert(run, "paused", string.format("%s paused after %d failures.", tostring(job.name), limit))
+			alert(run, "paused", string.format("Paused after %d failures in a row. Fix the problem, then resume it.", limit))
 		end
 	elseif state == "failed" or (state == "blocked" and not CONFIG_BLOCKS[code] and code ~= "cond_error") then
 		-- not counted (interrupted, data_unwritable, tern_missing): still host-visible
@@ -346,6 +399,10 @@ end
 
 local function on_terminal(run: Run)
 	local id = tostring(run.run_id)
+	if run.wait ~= nil then
+		run.wait = nil -- an ended run waits for nothing
+		mark(run)
+	end
 	S.runs[id] = nil
 	S.rt[id] = nil
 	if run.block ~= nil then
@@ -370,6 +427,7 @@ local function on_terminal(run: Run)
 		maybe_close_after(run)
 	end
 	mark(nil)
+	pcall(keepawake.sync) -- Availability: keep awake while runs are in progress (a run ended)
 end
 
 local function transition(run: Run, state: string, code: string?, fields: { [string]: any }?): boolean
@@ -403,7 +461,9 @@ local function read_facts(run: Run, cb: (session_tail.Facts?) -> ())
 	local id = tostring(run.run_id)
 	local r = readers[id]
 	if r == nil then
-		r = session_tail.reader(store.path(tostring(run.run_dir)))
+		-- a run launched with `--session-id` reads exactly that session's file
+		local pinned = if run.session_pinned == true and type(run.session_id) == "string" then run.session_id else nil
+		r = session_tail.reader(store.path(tostring(run.run_dir)), pinned)
 		if S.runs[id] ~= nil then
 			readers[id] = r
 		end
@@ -413,12 +473,48 @@ local function read_facts(run: Run, cb: (session_tail.Facts?) -> ())
 	end)
 end
 
+local function same_wait(a: any, b: session_tail.Wait): boolean
+	return type(a) == "table" and a.kind == b.kind and a.tool == b.tool and a.detail == b.detail
+end
+
+-- What omp waits for (run.wait: kind "approval" | "question", tool, detail, since; nil once answered), the model of
+-- its last reply (run.model) and how it last exited (run.exit_reason, run.exit_kind; nil while the session goes on
+-- after it). True when any of them changed.
+local function apply_run_facts(run: Run, facts: session_tail.Facts): boolean
+	local changed = false
+	local w = facts.wait
+	if w == nil then
+		if run.wait ~= nil then
+			run.wait, changed = nil, true
+		end
+	elseif not same_wait(run.wait, w) then
+		run.wait = { kind = w.kind, tool = w.tool, detail = w.detail, since = w.since or wall() }
+		changed = true
+	elseif w.since ~= nil and run.wait.since ~= w.since then
+		run.wait.since, changed = w.since, true
+	end
+	if facts.model ~= nil and run.model ~= facts.model then
+		run.model, changed = facts.model, true
+	end
+	local reason = if facts.exit ~= nil then facts.exit.reason else nil
+	local kind = if facts.exit ~= nil then facts.exit.kind else nil
+	if run.exit_reason ~= reason or run.exit_kind ~= kind then
+		run.exit_reason, run.exit_kind, changed = reason, kind, true
+	end
+	return changed
+end
+
 local function apply_facts(run: Run, facts: session_tail.Facts?)
 	if facts == nil then
 		return
 	end
+	if apply_run_facts(run, facts) then
+		mark(run)
+	end
 	run.session_file = facts.session_file
-	run.session_id = facts.session_id
+	if run.session_pinned ~= true then
+		run.session_id = facts.session_id -- a pinned id is the file's by construction
+	end
 	if facts.cost ~= nil then
 		run.cost = facts.cost
 		run.cost_approx = facts.cost_approx
@@ -435,38 +531,6 @@ local function apply_facts(run: Run, facts: session_tail.Facts?)
 	end
 	if facts.quiet == true then
 		run.quiet = true
-	end
-end
-
--- Summary from a window sample when no session file could be read.
-local function apply_sample_message(run: Run, rt: RT)
-	local lm = rt.last_message
-	if lm == nil or lm == "" then
-		return
-	end
-	if run.last_message == nil then
-		run.last_message = clip(lm, const.LAST_MESSAGE_MAX)
-	end
-	local cost_line = nil
-	for line in lm:gmatch("[^\n]+") do
-		if line:find("·", 1, true) and line:find("tok", 1, true) then
-			cost_line = line
-		end
-	end
-	if cost_line ~= nil then
-		run.cost_line = cost_line
-	end
-	if run.summary == nil or run.summary == "" then
-		local summary, failed, quiet = session_tail.summarize(lm)
-		if summary ~= "" then
-			run.summary = summary
-		end
-		if quiet == true then
-			run.quiet = true
-		end
-		if failed ~= nil and run.detail == nil then
-			run.detail = failed
-		end
 	end
 end
 
@@ -513,7 +577,6 @@ local function finish_with(run: Run, facts: session_tail.Facts?, unobserved: boo
 	end
 	local rt = rt_of(run)
 	apply_facts(run, facts)
-	apply_sample_message(run, rt)
 	if run.detail ~= nil or rt.reported_failed == true then
 		transition(run, "failed", "agent_failed", {})
 		return
@@ -580,7 +643,6 @@ local function handle_exit(run: Run, status: number)
 			return
 		end
 		apply_facts(run, facts)
-		apply_sample_message(run, rt)
 		if elapsed >= limit - const.EXIT_NEAR_LIMIT_S then
 			if facts ~= nil and facts.completed_turn and facts.failed_reason == nil then
 				run.observed = run.observed == true
@@ -634,7 +696,8 @@ local function enforce_cap(st: tern_state.State)
 	for id, blk in pairs(st.blocks) do
 		local key = blk.run_key
 		local run_id = if key ~= nil then key:match("/(r_[%w_]+)$") else nil
-		if run_id ~= nil and S.runs[run_id] == nil then
+		-- a pane known only from `tern inspect` lives in a window that isn't attached: left as 0.12 left it
+		if run_id ~= nil and S.runs[run_id] == nil and blk.elsewhere ~= true then
 			local run = ledger.get(run_id)
 			-- the run's own pane: a copy someone reopened from its session is theirs
 			if run ~= nil and tostring(run.block) == id then
@@ -743,16 +806,13 @@ local function process_liveness(st: tern_state.State, asked_at: number)
 		local b = st.blocks[tostring(run.block)]
 		local ours = b ~= nil and b.run_key == key
 		if not ours then
-			if run.close_requested ~= true and run.cancel_requested ~= true then
-				-- EN §7.3: a daemon/heartbeat gap before the pane vanished => interrupted, else the user closed it
-				if gap_precedes(run) then
-					transition(run, "failed", "interrupted", {})
-				else
-					run.cancel_requested = true
-					transition(run, "cancelled", "closed_by_user", {})
-				end
+			-- Gone with no `pane_closed` heard (that would have recorded it already): the daemon lost it, a restart.
+			-- The event may still be on its way, so it is decided on the next pump (settle_vanished).
+			if run.close_requested ~= true and run.cancel_requested ~= true and rt.vanished == nil then
+				rt.vanished = now
 			end
 		else
+			rt.vanished = nil
 			local ex: number? = b.exited
 			if ex == nil and rt.exit_status ~= nil then
 				ex = rt.exit_status
@@ -785,18 +845,37 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 	S.ls_busy = true
 	S.refresh_due = false
 	local asked = wall()
+	S.last_inspect = asked
+	-- `tern inspect` alone covers liveness; each window's `tern ls` is read only when the cap needs to know who
+	-- looks at a pane
+	local lean = not (S.cap_check_due or S.cap_over)
 	tern_state.snapshot_all(b, function(st)
 		S.ls_busy = false
 		if st ~= nil then
+			local prev = S.tstate
+			if prev ~= nil and not st.all_windows then
+				-- a lean read can't say which window holds another window's pane: keep what the last full read said
+				for id, blk in pairs(st.blocks) do
+					local old = prev.blocks[id]
+					if blk.window == nil and old ~= nil then
+						blk.window = old.window
+					end
+				end
+			end
 			S.tstate = st
+			pcall(daemon_events.note_clients, st.clients)
 			local ok, err = pcall(function()
 				process_liveness(st, asked)
-				enforce_cap(st)
+				if st.all_windows then
+					enforce_cap(st)
+				end
 			end)
 			if not ok then
 				log_error("runner: liveness", tostring(err))
 			end
-			S.cap_check_due = false
+			if st.all_windows then
+				S.cap_check_due = false
+			end
 		end
 		if cb then
 			cb(st)
@@ -806,7 +885,7 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 		for _, w in ipairs(waiters) do
 			w(st)
 		end
-	end)
+	end, lean)
 end
 
 -- ---------- preflight and admission (EN §5.6, §6.4) ----------
@@ -921,6 +1000,7 @@ function start_launch(run: Run, rt: RT)
 	if job == nil or b == nil or rt.prompt == nil then
 		return
 	end
+	pcall(keepawake.sync) -- Availability: keep awake while runs are in progress (a run started)
 	local settings = jobs.settings()
 	local defaults = type(settings.defaults) == "table" and settings.defaults or {}
 	local where = (type(defaults.placement) == "table" and defaults.placement.where) or "session"
@@ -1094,7 +1174,7 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 			local limit = tonumber(job.pause_after_failures) or 3
 			if limit ~= 0 and before + 1 >= limit and job.enabled ~= false then
 				jobs.pause(job.id, "conditions")
-				alert(run, "paused", string.format("%s paused: its conditions couldn't be checked %d times in a row.", tostring(job.name), before + 1))
+				alert(run, "paused", string.format("Its conditions couldn't be checked %d times in a row. Fix them, then resume it.", before + 1))
 			end
 			jobs.save_state()
 		else
@@ -1332,7 +1412,27 @@ local function due_scan(now: number)
 	if touched then
 		jobs.save_state()
 		S.pub_dirty = true
+		S.min_dirty = true
 	end
+end
+
+-- The earliest next_run of the jobs due_scan acts on (math.huge when none), cached until a due scan or a publish may
+-- have moved it. A job still without a next_run waits for the slow tick's scan to arm it.
+local function next_due(): number
+	if S.min_dirty then
+		S.min_dirty = false
+		local m = math.huge
+		for _, job in ipairs(jobs.list()) do
+			if job.enabled ~= false and job.schedule.kind ~= "manual" then
+				local n = tonumber(jobs.state(job.id).next_run)
+				if n ~= nil and n < m then
+					m = n
+				end
+			end
+		end
+		S.min_next = m
+	end
+	return S.min_next
 end
 
 -- ---------- live view (manager rows / detail) ----------
@@ -1360,10 +1460,7 @@ local function build_live(run_id: string): { [string]: any }?
 	end
 	local lt = rt.live_tail
 	local lm: string? = nil
-	local raw = rt.last_message
-	if raw ~= nil and raw ~= "" then
-		lm = raw
-	elseif lt ~= nil and lt.last_message ~= nil then
+	if lt ~= nil and lt.last_message ~= nil then
 		lm = lt.last_message
 	elseif type(run.last_message) == "string" then
 		lm = run.last_message :: string
@@ -1402,7 +1499,11 @@ local function check_live(run: Run)
 	end
 end
 
-local function apply_live_facts(rt: RT, facts: session_tail.Facts)
+local function apply_live_facts(run: Run, facts: session_tail.Facts)
+	local rt = rt_of(run)
+	if apply_run_facts(run, facts) then
+		mark(run) -- the wait drives the needs-you state and its notice
+	end
 	rt.live_tail = { cost = facts.cost, tools = facts.tools, requests = facts.requests, last_message = facts.last_message }
 	local t = facts.tool
 	if t == nil then
@@ -1431,7 +1532,7 @@ local function refresh_live_one(run: Run, now: number)
 			return
 		end
 		if facts ~= nil then
-			apply_live_facts(rt, facts)
+			apply_live_facts(run, facts)
 		end
 		check_live(run)
 	end)
@@ -1453,46 +1554,39 @@ local function refresh_live(now: number)
 	end
 end
 
--- ---------- window samples (R9: raw in, host decides) ----------
+-- ---------- the daemon's event stream (R2; R9: raw in, host decides) ----------
 
-local function on_obs(p: { [string]: any })
-	local run_id = S.by_block[tostring(p.block)]
+-- The stream's latest state for a run's pane is current: heard from the child running now, and its omp wasn't
+-- stopped under it since (rt.restarted). Otherwise the session tail decides (poll_unobserved).
+local function stream_fresh(rt: RT): boolean
+	local o = rt.obs
+	return o ~= nil and o.gen == daemon_events.gen() and daemon_events.up() and rt.restarted ~= true
+end
+
+-- A `status_changed` for a run's pane: "working", "waiting_input" or "idle". `finished` is "done" or "failed" when
+-- the report says a turn ended (Tern's `outcome`).
+local function on_obs(block: string, state: string, finished: string?)
+	local run_id = S.by_block[block]
 	local run = run_id and S.runs[run_id]
 	if run == nil then
 		return
 	end
 	local rt = rt_of(run)
 	local now = wall()
+	local g = daemon_events.gen()
 	local prev = rt.obs
-	if prev == nil or prev.state ~= p.state then
-		rt.obs = { state = tostring(p.state), since = now, seen_at = now }
-		if prev ~= nil then
+	if prev == nil or prev.state ~= state or prev.gen ~= g then
+		-- a resync repeating the state keeps how long it has held
+		rt.obs = { state = state, since = if prev ~= nil and prev.state == state then prev.since else now, gen = g }
+		if prev ~= nil and prev.state ~= state then
 			refresh_live_one(run, now) -- state change: refresh the tail now
 		end
-	else
-		prev.seen_at = now
 	end
 	if run.observed ~= true then
 		run.observed = true
 		mark(run)
 	end
-	if type(p.model) == "string" and p.model ~= "" and run.model ~= p.model then
-		run.model = p.model
-		mark(run)
-	end
-	if type(p.last_message) == "string" then
-		rt.last_message = p.last_message
-		if p.last_message ~= "" and run.busy_seen ~= true then
-			run.busy_seen = true
-			mark(run)
-		end
-	end
-	if p.delivery_error ~= nil and run.state ~= "launching" then
-		run.detail = p.delivery_error
-		transition(run, "failed", "delivery_error", {})
-		return
-	end
-	if p.state == "working" then
+	if state == "working" then
 		if run.busy_seen ~= true then
 			run.busy_seen = true
 			run.first_work_at = now
@@ -1505,10 +1599,9 @@ local function on_obs(p: { [string]: any })
 	if S.runs[tostring(run.run_id)] ~= nil then
 		check_live(run)
 	end
-	-- agent_finished: omp itself reported the end of its turn, so no idle hold is needed
-	local finished = p.finished
+	-- omp itself reported the end of its turn, so no idle hold is needed
 	if
-		(finished == "done" or finished == "failed")
+		finished ~= nil
 		and S.runs[tostring(run.run_id)] ~= nil
 		and (run.state == "running" or run.state == "needs_input")
 	then
@@ -1523,9 +1616,93 @@ local function on_obs(p: { [string]: any })
 	end
 end
 
+-- `pane_closed`: a run's pane was closed. Our own `tern close` (stop, time limit, cap, after-run close) sets
+-- close_requested or cancel_requested before it asks, and the run's outcome is recorded already. Any other closer
+-- is the user: a window (the event's `by_kind`), or their own `tern close`.
+local function on_pane_closed(block: string)
+	local id = S.by_block[block]
+	local run = id and S.runs[id]
+	if run == nil then
+		return
+	end
+	S.refresh_due = true
+	rt_of(run).vanished = nil
+	if run.close_requested == true or run.cancel_requested == true then
+		return
+	end
+	run.cancel_requested = true
+	transition(run, "cancelled", "closed_by_user", {})
+end
+
+-- One event from the stream (lib/daemon_events.luau). Pane ids are decimal strings.
+local function on_stream(ev: { [string]: any })
+	local kind = ev.event
+	local block = ev.pane
+	if type(block) ~= "string" then
+		return
+	end
+	if kind == "status_changed" then
+		local state = ev.state
+		if state == "working" or state == "waiting_input" or state == "idle" then
+			local outcome = if state == "idle" then ev.outcome else nil
+			on_obs(block, state, if outcome == "done" then "done" elseif outcome == "error" then "failed" else nil)
+		end
+	elseif kind == "pane_closed" then
+		on_pane_closed(block)
+	elseif kind == "pane_exited" then
+		-- as the host's own pane_exited hook does: the pump reads the exit status, then Tern's state
+		if S.by_block[block] ~= nil then
+			table.insert(S.events, { pane = tonumber(block), status = tonumber(ev.status) or 0 })
+		end
+	elseif kind == "pane_hibernated" then
+		-- the pane keeps its id and stays the run's; its omp is stopped, so the run follows the asleep rule
+		local id = S.by_block[block]
+		local run = id and S.runs[id]
+		if run ~= nil and (run.state == "running" or run.state == "needs_input") then
+			settle_restarted(run, rt_of(run))
+		end
+	elseif kind == "pane_woke" then
+		if S.by_block[block] ~= nil then
+			S.refresh_due = true
+		end
+	end
+end
+
+-- A run pane missing from `tern inspect` (process_liveness) with still no `pane_closed` a pump later: the daemon
+-- lost it (it restarted, or Tern quit), so the run was cut off. "Closed by you" takes a `pane_closed`.
+local function settle_vanished(now: number)
+	for _, run in ipairs(sorted_runs()) do
+		local rt = S.rt[tostring(run.run_id)]
+		local at = if rt ~= nil then rt.vanished else nil
+		if rt ~= nil and at ~= nil and now > at then
+			rt.vanished = nil
+			if run.close_requested ~= true and run.cancel_requested ~= true and const.TERMINAL[tostring(run.state)] ~= true then
+				-- a daemon/heartbeat gap before it (EN §7.3): Tern was closed; otherwise the daemon restarted
+				transition(run, "failed", "interrupted", if gap_precedes(run) then {} else { detail = "tern_restarted" })
+			end
+		end
+	end
+end
+
+-- Tern's state is read every slow tick while the stream is down or a launch waits for its pane, else every
+-- INSPECT_S while runs are in flight: the stream reports states, closes and exits as they happen.
+local function poll_due(now: number): boolean
+	local any = false
+	for _, run in pairs(S.runs) do
+		if run.state == "launching" then
+			return true
+		elseif run.state == "running" or run.state == "needs_input" then
+			any = true
+		end
+	end
+	return any and (not daemon_events.up() or now - S.last_inspect >= const.INSPECT_S)
+end
+
 -- ---------- advancing runs ----------
 
 local function advance_runs(now: number)
+	daemon_events.tick()
+	settle_vanished(now)
 	for _, run in ipairs(sorted_runs()) do
 		local state = tostring(run.state)
 		if state ~= "running" and state ~= "needs_input" then
@@ -1533,7 +1710,7 @@ local function advance_runs(now: number)
 		end
 		local rt = rt_of(run)
 		local obs = rt.obs
-		local fresh = obs ~= nil and now - obs.seen_at <= const.OBS_STALE_S
+		local fresh = stream_fresh(rt)
 		local awake = awake_s(run, now) -- the time limit and no_response count time awake only
 		local limit = tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S
 		if awake >= limit + const.MAXRUN_GRACE_S then
@@ -1556,8 +1733,7 @@ local function advance_runs(now: number)
 			and run.state == "running"
 			and run.observed == true
 			and run.busy_seen ~= true
-			and fresh -- stale samples prove nothing: leave unobserved runs to the tail and deadline tiers
-			and (rt.last_message == nil or rt.last_message == "")
+			and fresh -- old states prove nothing: leave such runs to the tail and deadline tiers
 			and awake >= const.NO_RESPONSE_S
 		then
 			transition(run, "failed", "no_response", {})
@@ -1565,15 +1741,14 @@ local function advance_runs(now: number)
 	end
 end
 
--- No window watching: the session tail shows a completed assistant turn that has not grown for 15 s (EN §7.3 T2).
+-- The stream says nothing current about a run (it is down, omp was stopped under the run, or omp doesn't report
+-- its state): the session tail shows a completed assistant turn that has not grown for 15 s (EN §7.3 T2).
 -- The same read refreshes the run's live facts, so refresh_live skips its own read this round.
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
 			local rt = rt_of(run)
-			local obs = rt.obs
-			local fresh = obs ~= nil and now - obs.seen_at <= const.OBS_STALE_S
-			if not fresh and not rt.tail_busy and not rt.finishing and now - (tonumber(run.started) or now) >= 20 then
+			if not stream_fresh(rt) and not rt.tail_busy and not rt.finishing and now - (tonumber(run.started) or now) >= 20 then
 				rt.tail_busy = true
 				rt.live_at = now
 				read_facts(run, function(facts)
@@ -1582,7 +1757,7 @@ local function poll_unobserved(now: number)
 						return
 					end
 					if facts ~= nil then
-						apply_live_facts(rt, facts)
+						apply_live_facts(run, facts)
 						check_live(run)
 					end
 					if facts ~= nil and facts.completed_turn then
@@ -1629,7 +1804,10 @@ local function setup_ok(): boolean
 	return f.tern ~= nil and f.omp ~= nil and store.health() == "ok"
 end
 
-local function publish(now: number)
+-- `hb_only` (pump, when only S.hb_dirty is set): just the heartbeat, in kv "hot", unless something published changed
+-- on its own (snapshot.heartbeat). Otherwise a full publish, which still writes snapshot.json only when it changed.
+local function publish(now: number, hb_only: boolean?)
+	S.pub_dirty, S.hb_dirty = false, false
 	local welcome = false
 	local settings = jobs.settings()
 	if settings.welcomed ~= true and not S.welcome_done then
@@ -1645,21 +1823,28 @@ local function publish(now: number)
 		end
 	end
 	local inflight: { Run } = {}
-	for _, r in ipairs(sorted_runs()) do
-		table.insert(inflight, r)
-	end
-	local ok, err = pcall(snapshot.publish, {
+	local view = {
 		inflight = inflight,
 		managers = S.managers,
 		setup_ok = setup_ok(),
 		scheduler = "ok",
 		welcome = welcome,
 		host_widget = host_widget.active(),
-	}, now)
+	}
+	if hb_only then
+		local okh, done = pcall(snapshot.heartbeat, view, now)
+		if okh and done then
+			return
+		end
+	end
+	for _, r in ipairs(sorted_runs()) do
+		table.insert(inflight, r)
+	end
+	S.min_dirty = true -- whatever made this publish may have moved a next_run
+	local ok, err = pcall(snapshot.publish, view, now)
 	if not ok then
 		log_error("runner: publish", tostring(err))
 	end
-	S.pub_dirty = false
 end
 
 local function notify_subs()
@@ -1870,7 +2055,7 @@ local function slow_tick(now: number, gap: boolean)
 	if S.ready then
 		due_scan(now)
 	end
-	if next(S.runs) ~= nil or S.cap_check_due or S.cap_over then
+	if S.cap_check_due or S.cap_over or poll_due(now) then
 		refresh_state(nil)
 	end
 	if now - S.last_house >= HOUSEKEEPING_S then
@@ -1878,7 +2063,7 @@ local function slow_tick(now: number, gap: boolean)
 		housekeeping(now)
 	end
 	poll_unobserved(now)
-	S.pub_dirty = true -- heartbeat
+	S.hb_dirty = true
 	-- A manager drew the setup rows and they've changed since (a "needs attention" line drawn in the second after a
 	-- reload or a wake, or a real problem that cleared): redraw it now, not when someone next presses a key in it.
 	if S.health_seen ~= nil and next(S.subs) ~= nil and rows_sig(setup_rows()) ~= S.health_seen then
@@ -1910,13 +2095,21 @@ function pump()
 				exited_any = true
 			end
 		end
-		if gap or now - S.last_slow >= const.TICK_S then
+		local ticked = gap or now - S.last_slow >= const.TICK_S
+		if ticked then
 			S.last_slow = now
 			slow_tick(now, gap)
 		elseif exited_any or S.refresh_due then
 			refresh_state(nil)
 		elseif S.cap_check_due then
 			refresh_state(nil)
+		end
+		-- A slot that came due since the last slow tick is claimed now, so its run starts within a pump of its minute.
+		if not ticked and S.ready and now >= next_due() then
+			due_scan(now)
+			if now >= next_due() then
+				S.min_next = math.huge -- still due (unhealthy data holds the slot): leave it to the slow tick
+			end
 		end
 		drop_deleted()
 		if S.ready then
@@ -1932,8 +2125,8 @@ function pump()
 			end
 			S.dirty_runs[id] = nil
 		end
-		if S.pub_dirty then
-			publish(now)
+		if S.pub_dirty or S.hb_dirty then
+			publish(now, not S.pub_dirty)
 			-- Acks and the 7-day expiry change the failed count without a run change; managers mirror it.
 			local _, hot = snapshot.last()
 			local failed = if hot ~= nil then tonumber(hot.failed_unseen) else nil
@@ -2146,13 +2339,25 @@ function runner.focus_run(run_id: string, origin: Origin?)
 	if run == nil or b == nil then
 		return
 	end
-	-- where the last tern state saw its pane (parked, or relaunched after a restart), else its block
-	local st = S.tstate
-	local blk = if st ~= nil then run_pane(run, st) else nil
-	if blk ~= nil then
-		show_pane(b, blk, function() end)
-	elseif run.block ~= nil then
-		proc(tern_state.with_window({ b, "focus", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
+	-- where Tern's state shows its pane (parked, or relaunched after a restart), else its block. The stream reports
+	-- no parking, and Tern is re-read only every INSPECT_S while it runs: an older state is read again first.
+	local function go(st: tern_state.State?)
+		local blk = if st ~= nil then run_pane(run, st) else nil
+		if blk ~= nil and blk.elsewhere == true and blk.window == nil then
+			blk = nil -- known only from `tern inspect`'s panes, window unknown: name the run's window instead
+		end
+		if blk ~= nil then
+			show_pane(b, blk, function() end)
+		elseif run.block ~= nil then
+			proc(tern_state.with_window({ b, "focus", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
+		end
+	end
+	if S.tstate ~= nil and wall() - S.last_inspect < const.TICK_S then
+		go(S.tstate)
+	else
+		refresh_state(function(st)
+			go(st or S.tstate)
+		end)
 	end
 end
 
@@ -2199,6 +2404,7 @@ function runner.ack_failed(run_id: string)
 		ledger.save(run)
 		S.pub_dirty = true
 	end
+	notify.seen(run_id) -- its failure banner is taken back
 end
 
 -- cb(list) or cb(nil, why). Cache first, then omp.
@@ -2269,6 +2475,20 @@ local function version_at_least(v: string, major: number, minor: number, patch: 
 	return n ~= nil and n >= major * 1000000 + minor * 1000 + patch
 end
 
+-- Start at login (Tern Settings › Sessions) decides whether jobs run after a restart before Tern is opened. Read in
+-- the background the first time the rows are drawn and cached; Check again reads it afresh. Advisory: setup_ok
+-- never looks at it.
+local function check_login(done: (() -> ())?)
+	S.login_busy = true
+	platform.login_state(function(on: boolean?)
+		S.login_busy = false
+		S.login = if on == true then "on" elseif on == false then "off" else "unknown"
+		if done ~= nil then
+			done()
+		end
+	end)
+end
+
 setup_rows = function(): { SetupRow }
 	local f = bins.found()
 	local rows: { SetupRow } = {}
@@ -2329,13 +2549,30 @@ setup_rows = function(): { SetupRow }
 			text = "Saved by a newer Agent Scheduler. Reinstall that version to run your jobs; nothing was changed.",
 		})
 	end
-	local ka = S.keepalive
+	-- Tern's daemon stays up while any client is attached; the plugin's own `tern events` child is one, for as long
+	-- as the plugin is loaded.
+	local following = daemon_events.up()
 	table.insert(rows, {
 		id = "keepalive",
 		label = "Keep-alive",
-		ok = ka ~= nil and ka.ok or nil,
-		text = ka ~= nil and ka.text
-			or "Checking whether anything keeps Tern's session service alive…",
+		ok = if following then true else nil,
+		text = if following
+			then "Agent Scheduler keeps Tern's session service running while it's installed, so jobs run after you close every window."
+			else "Agent Scheduler isn't following Tern's session service right now. It tries again on its own.",
+	})
+	if S.login == nil and not S.login_busy then
+		check_login(nil)
+	end
+	local login = S.login
+	table.insert(rows, {
+		id = "login",
+		label = "Runs after a restart",
+		ok = if login == "on" then true elseif login == "off" then false else nil,
+		text = if login == "on"
+			then "Start at login is on in Tern, so jobs run after a restart without opening Tern."
+			elseif login == "off" then "Jobs don't run after a restart until you open Tern. Turn on Settings › Sessions › Start at login in Tern to change that."
+			elseif login == "unknown" then "Couldn't tell whether Tern starts at login. If Settings › Sessions › Start at login is off in Tern, jobs don't run after a restart until you open Tern."
+			else "Checking whether Tern starts at login…",
 	})
 	local notify_ok, notify_text = platform.notify_status()
 	table.insert(rows, {
@@ -2359,7 +2596,7 @@ function runner.health(): { health: string, hb: number, setup: { SetupRow } }
 	return { health = store.health(), hb = S.last_hb, setup = rows }
 end
 
--- Re-runs the asynchronous checks (binaries, roles, keep-alive, data probe), then cb(rows).
+-- Re-runs the asynchronous checks (binaries, roles, Start at login, data probe), then cb(rows).
 function runner.check_setup(cb: ({ SetupRow }) -> ())
 	local settings = jobs.settings()
 	local probe = "probe.txt"
@@ -2367,43 +2604,13 @@ function runner.check_setup(cb: ({ SetupRow }) -> ())
 	S.data_probe = wrote and store.read_text(probe, 64) ~= nil
 	store.remove(probe)
 	bins.resolve(settings, function(b)
-		local function after_keepalive()
-			cb(setup_rows())
-		end
-		local function keepalive()
-			local tb = tern_bin()
-			if tb == nil then
-				S.keepalive = { ok = false, text = "Tern's command-line tool wasn't found." }
-				return after_keepalive()
-			end
-			tern_state.snapshot_all(tb, function(st)
-				if st == nil then
-					S.keepalive = { ok = false, text = "Tern's session service isn't reachable." }
-					return after_keepalive()
-				end
-				local live = 0
-				local mgr: { [string]: boolean } = {}
-				for _, m in ipairs(S.managers) do
-					mgr[m] = true
-				end
-				for id, blk in pairs(st.blocks) do
-					if blk.live ~= false and not mgr[id] then
-						live += 1
-					end
-				end
-				if live > 0 then
-					S.keepalive = { ok = true, text = "A terminal or run is open, so Tern's session service stays up after you close windows." }
-				else
-					S.keepalive = {
-						ok = false,
-						text = "Nothing is keeping Tern's session service alive. It may stop when you close the last window; jobs won't fire until you open Tern. Keep a terminal open, or leave a Tern window open.",
-					}
-				end
-				after_keepalive()
+		local function finish()
+			check_login(function()
+				cb(setup_rows())
 			end)
 		end
 		if b == nil then
-			return keepalive()
+			return finish()
 		end
 		-- roles: any job folder, else home
 		local cwd = home()
@@ -2413,7 +2620,7 @@ function runner.check_setup(cb: ({ SetupRow }) -> ())
 		end
 		roles.list(b.omp, cwd, function(list)
 			S.roles_probe = list ~= nil
-			keepalive()
+			finish()
 		end)
 	end, true)
 end
@@ -2421,10 +2628,6 @@ end
 -- ---------- load ----------
 
 handlers = {
-	session_ended = function()
-		refresh_state(nil)
-	end,
-	obs = on_obs,
 	run_now = function(id: string, window: string?)
 		return runner.run_now(id, { origin = { window = window } })
 	end,
@@ -2436,6 +2639,9 @@ handlers = {
 		runner.open_run(id, nil, { window = window })
 	end,
 	ack_failed = runner.ack_failed,
+	notice_ack = function(id: string, outcome: string)
+		notify.ack(id, outcome)
+	end,
 	roles_request = function(cwd: string)
 		roles.invalidate(cwd)
 		runner.roles(cwd, function()
@@ -2514,6 +2720,7 @@ function runner.load()
 	end
 	local settings = jobs.settings()
 	restore_runs(now)
+	pcall(keepawake.load, S.runs) -- Availability: end a leftover inhibitor, hold one for runs still in progress
 	load_gaps()
 	note_start_gap(now)
 	S.last_wall, S.last_mono = now, T().now()
@@ -2551,10 +2758,27 @@ function runner.load()
 			S.last_window = w
 		end
 	end)
+	-- Notifications a previous VM left waiting for a window: post them from here if none answers in time.
+	pcall(function()
+		notify.load()
+		arm_notices()
+	end)
+	-- Checks a previous VM left running (Tern's in-place upgrade skips `unload`) end here; their exits are ignored.
+	pcall(cond_eval.reap)
+	-- >>> DaemonEvents: the `tern events` child (lib/daemon_events.luau). It runs for as long as the plugin is loaded,
+	-- which also keeps Tern's session daemon running. A leftover from a VM that skipped `unload` ends here; the
+	-- pump starts the child once the tern binary is known, and each start re-reads Tern's state.
+	pcall(daemon_events.start, tern_bin, on_stream, function()
+		S.refresh_due = true
+	end)
+	-- <<< DaemonEvents
 	-- A `tern new` that outlived the previous VM (a reload mid-launch) reports here instead of its callback: look
 	-- for its pane now rather than on the next slow tick.
 	pcall(function()
 		T().on("process_exit", function(ev: any)
+			if type(ev) == "table" and cond_eval.orphan(ev.pid) then
+				return
+			end
 			if type(ev) == "table" and tostring(ev.stdout or ""):find('"block"%s*:%s*%d') ~= nil then
 				S.refresh_due = true
 			end
@@ -2564,6 +2788,8 @@ function runner.load()
 	pcall(function()
 		T().on("unload", function(_cx: any)
 			pcall(cond_eval.stop_all)
+			pcall(daemon_events.stop) -- DaemonEvents: the child outlives this VM otherwise
+			pcall(keepawake.stop) -- Availability: the next VM holds a new one if runs are still in progress
 			for _, run in pairs(S.runs) do
 				pcall(ledger.save, run)
 			end

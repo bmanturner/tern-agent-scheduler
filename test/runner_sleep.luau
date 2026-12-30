@@ -8,18 +8,11 @@ fake.set_wall(fake.chicago(2026, 10, 12, 10, 0, 0))
 runner.load()
 fake.advance(1000)
 
-local seq = 0
-local function send(block, state, last_message)
-	seq += 1
-	fake.intent(string.format("%013d-testwin01-%04d", 1760000000000 + seq, seq), {
-		format = 1, kind = "obs", block = block, state = state, last_message = last_message, seen_at = os.time(),
-	})
-end
--- keep sending the same raw sample every 3 s (window observer cadence) for `secs`
-local function hold(block, state, last_message, secs)
+-- the run pane's state from the daemon's event stream, then `secs` of time in 3 s steps
+local function hold(block, state, _last_message, secs)
+	fake.set_status(block, state)
 	local spent = 0
 	while spent < secs do
-		send(block, state, last_message)
 		fake.advance(3000)
 		spent += 3
 	end

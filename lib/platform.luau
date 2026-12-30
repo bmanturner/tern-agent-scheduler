@@ -126,6 +126,105 @@ function platform.notify_status(): (boolean?, string)
 	return false, "notify-send isn't installed (libnotify), so there are no desktop banners. Toasts still work."
 end
 
+-- ---------- availability: Start at login, keep awake ----------
+
+-- Tern's Start at login item (Tern Settings › Sessions): launch agent `so.stencil.tern.login` on macOS, the XDG
+-- autostart entry `<label>.desktop` on Linux.
+local LOGIN_LABEL = "so.stencil.tern.login"
+
+-- $XDG_CONFIG_HOME, else ~/.config (Linux only).
+local function config_home(): string
+	local x = T().getenv("XDG_CONFIG_HOME") :: string?
+	if type(x) == "string" and x:sub(1, 1) == "/" then
+		return x
+	end
+	return home() .. "/.config"
+end
+
+-- Whether an autostart entry is turned off: `Hidden=true` or `X-GNOME-Autostart-enabled=false` in its
+-- [Desktop Entry] group, which desktop settings apps write and Tern reads as off.
+local function autostart_off(text: string): boolean
+	local in_entry = false
+	for raw in string.gmatch(text, "[^\r\n]+") do
+		local line = string.match(raw, "^%s*(.-)%s*$") or ""
+		if string.sub(line, 1, 1) == "[" then
+			in_entry = line == "[Desktop Entry]"
+		elseif in_entry then
+			local k, v = string.match(line, "^(.-)%s*=%s*(.-)$")
+			if (k == "Hidden" and v == "true") or (k == "X-GNOME-Autostart-enabled" and v == "false") then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function run(argv: { string }, cb: (any) -> ())
+	local ok = pcall(function()
+		T().process.run(argv, { timeout_ms = 3000 }, cb)
+	end)
+	if not ok then
+		cb(nil)
+	end
+end
+
+local uid: string? = nil
+
+-- Whether Tern starts its session service at login: cb(true) on, cb(false) off, cb(nil) when it can't tell.
+function platform.login_state(cb: (boolean?) -> ())
+	if not platform.is_mac() then
+		local path = config_home() .. "/autostart/" .. LOGIN_LABEL .. ".desktop"
+		if not exists(path) then
+			return cb(false)
+		end
+		local ok, text = pcall(function()
+			return T().fs.read(path, 65536)
+		end)
+		if not ok or type(text) ~= "string" then
+			return cb(nil)
+		end
+		return cb(not autostart_off(text))
+	end
+	local function ask(id: string)
+		run({ "/bin/launchctl", "print", "gui/" .. id .. "/" .. LOGIN_LABEL }, function(res: any)
+			-- 0: the login agent is registered; 113: it isn't (Start at login off, or Tern's background item off)
+			local status = if type(res) == "table" then res.status else nil
+			cb(if status == 0 then true elseif status == 113 then false else nil)
+		end)
+	end
+	local known = uid
+	if known ~= nil then
+		return ask(known)
+	end
+	run({ "/usr/bin/id", "-u" }, function(res: any)
+		local id = if type(res) == "table" and res.status == 0 then string.match(tostring(res.stdout or ""), "^%s*(%d+)%s*$") else nil
+		if id == nil then
+			return cb(nil)
+		end
+		uid = id
+		ask(id)
+	end)
+end
+
+-- argv that keeps this computer awake for `secs` seconds, or nil when it has no way to. `mode` "plugged_in" holds a
+-- Mac awake only on power (`caffeinate -s`), "always" on battery too (`-i`); Linux's systemd-inhibit can't tell
+-- power from battery, so there both hold it awake.
+function platform.keep_awake_argv(mode: string, secs: number): { string }?
+	local t = tostring(math.max(1, math.ceil(secs)))
+	if platform.is_mac() then
+		if not exists("/usr/bin/caffeinate") then
+			return nil
+		end
+		return { "/usr/bin/caffeinate", if mode == "always" then "-i" else "-s", "-t", t }
+	end
+	for _, bin in { "/usr/bin/systemd-inhibit", "/bin/systemd-inhibit" } do
+		if exists(bin) then
+			return { bin, "--what=idle:sleep", "--why=Agent Scheduler run", "sleep", t }
+		end
+	end
+	return nil
+end
+
 -- argv that opens a folder in the file manager, or nil.
 function platform.open_argv(path: string): { string }?
 	if platform.is_mac() then

@@ -26,7 +26,7 @@ A job can also wait for something worth doing: new commits on a branch, working 
 Built and tested on Tern 1.0.7. Runs on macOS or Linux (not Windows yet) and needs [omp](https://github.com/can1357/oh-my-pi). On Linux, desktop notifications use `notify-send` (libnotify).
 
 > [!IMPORTANT]
-> Jobs run while Tern's session service is running. It keeps running after you close every window, as long as a terminal or a run tab is open. Nothing runs while your computer is asleep, or after a restart until you open Tern; missed runs then follow each job's **If your Mac was asleep** setting.
+> Jobs run while Tern's session service is running. While Agent Scheduler is installed, that service doesn't stop on its own, even after you close every window. After a restart nothing runs until you open Tern, unless **Start at login** is on in Tern's **Settings › Sessions**. A sleeping computer runs nothing, unless **Keep awake during runs** holds it awake for runs already in progress. Missed runs then follow each job's **If your Mac was asleep** setting.
 
 ```sh
 tern plugin install github.com/bmanturner/tern-agent-scheduler
@@ -171,8 +171,8 @@ Press `,` in the manager, or pick **Agent Scheduler: Settings** in the palette.
 | Status | Whether Agent Scheduler is ready to run jobs, and what to fix if it isn't. |
 | Display | **Time format** (automatic, 12- or 24-hour, used everywhere including notifications and Carly), **Layout** (Timeline, or the **Classic job list** grouped into Needs you, Needs fixing, Running, Upcoming and Paused & finished), and **New results** (fade, or stay until marked seen). |
 | Where runs start | Which session runs appear in, its name, and whether it comes to the front. |
-| Limits | How many jobs run at once (2), how many finished run tabs to keep (5), and how late a missed run may still start. |
-| Setup | omp's path, if it's somewhere unusual, the data folder, and **Version**: the Agent Scheduler version and commit you're running. **Copy** puts them on the clipboard with Tern's and omp's versions, for bug reports. |
+| Limits | How many jobs run at once (2), how many finished run tabs to keep (5), how late a missed run may still start, and **Keep awake during runs**: Off, While plugged in or Always. It holds your computer awake while a run is in progress (`caffeinate` on macOS, `systemd-inhibit` on Linux). New installs start at While plugged in; if you used Agent Scheduler before it existed, it's Off until you turn it on. |
+| Setup | omp's path, if it's somewhere unusual, the data folder, and **Version**: the Agent Scheduler version and commit you're running. **Copy** puts them on the clipboard with Tern's and omp's versions, for bug reports. **Status** also says whether jobs run after a restart: they do only while Tern's **Start at login** is on. |
 
 ### Carly
 
@@ -198,11 +198,12 @@ As with Carly, the job is active immediately with your default approval. [docs/s
 
 ## Good to know
 
-- **A run waiting for your approval** is only noticed while a desktop Tern window is open.
+- **Tern's session service keeps running while Agent Scheduler is installed,** so jobs keep running, and runs that need you are still noticed, after you close every Tern window. It stops on its own again once you turn Agent Scheduler off or uninstall it.
 - **In the browser (`tern web serve`) and on iPhone and iPad,** the manager works, but palette commands, the widget, notices of runs that need you and Carly's job tools need a desktop Tern window.
 - **With several Tern windows,** each window has its own sessions. A run you start (manager, palette or Carly) opens in that window's **Scheduled runs** session, and scheduled runs open in the window you last used Agent Scheduler from (the first window until you have). **Open run** shows a run's tab in whichever window holds it; a tab can't move between windows, so if it's in another window the manager says so. A run whose tab is gone reopens in the window you opened it from.
 - **Remote hosts:** jobs run on the machine the plugin is installed on. To schedule runs on a remote host you've attached in Tern, install the plugin there too (run the install command in a pane on that host). It keeps its own jobs and manager, which **Open manager** and **New job…** open while you're in one of that host's sessions, and the widget shows the jobs of the host your focused pane is on when that host runs Agent Scheduler 0.10.0 or later.
-- **Remote host limits:** notifications, Carly and the other palette commands cover only this computer's jobs, and a run on a remote host that waits for your approval isn't noticed.
+- **Remote host limits:** notifications, Carly and the other palette commands cover only this computer's jobs. Each host still notices when its own runs need you.
+- **Notifications** come from Tern, under its name, when a run needs you, fails, times out or is blocked, or a job pauses itself. Click one to go to the run: Tern comes forward on its tab, or the run's session resumes in a new tab if that tab has closed. While Tern is the active app you get a toast instead. When a run is waiting for your approval or answer, Tern's own **Needs attention** notification (**Settings › Agents › Notifications**, on by default) tells you, so Agent Scheduler doesn't send a second one; turn that setting off to get Agent Scheduler's instead. A notification is taken back once you answer the run or mark the failure seen. With no Tern window open, Agent Scheduler sends the notification itself (with `notify-send` on Linux).
 - **Failures:** a run that hits its time limit is stopped. Time your computer spends asleep doesn't count toward that limit. After three failures in a row the job pauses itself and tells you.
 - **Finished run tabs:** the 5 most recent are kept and older ones are closed (**Settings › Limits** changes the number); their sessions can still be resumed.
 - **Agent Scheduler paused · it ran too long** in the widget means Tern paused one of the plugin's hooks for exceeding its time budget. It resumes on its own within seconds to minutes; click it to reload the plugin sooner.

@@ -1,8 +1,9 @@
 --!strict
 -- lib/host_widget.luau : the widget-bar widget, drawn by the host. Its render only reads an upvalue; the pump
--- recomputes it from the last publish (snapshot.last) and refreshes when it changed: at once for a new state, at
--- most every MIN_REFRESH_MS for a clock or countdown. Windows step aside (lib/status.luau sync_widget) unless they
--- have a warning the host can't give. Nothing here runs at require time.
+-- recomputes it from the last publish (snapshot.last) when that changed (snapshot.serial) or every MIN_REFRESH_MS for a
+-- clock or countdown, and refreshes when the result changed: at once for a new state, at most every MIN_REFRESH_MS
+-- otherwise. Windows step aside (lib/status.luau sync_widget) unless they have a warning the host can't give. Nothing
+-- here runs at require time.
 local status = require("./status")
 local snapshot = require("./snapshot")
 local jobs = require("./jobs")
@@ -16,6 +17,8 @@ local current: WidgetView? = nil
 local last_key = ""
 local last_ident = ""
 local last_refresh = -math.huge
+local last_serial = -1 -- snapshot.serial() at the last recompute that settled
+local last_compute = -math.huge
 
 local function warn(...: any)
 	local args = table.pack(...)
@@ -89,6 +92,11 @@ function host_widget.update(now: number)
 	if not active then
 		return
 	end
+	local serial = snapshot.serial()
+	local mono = (tern :: any).now()
+	if serial == last_serial and mono - last_compute < MIN_REFRESH_MS then
+		return
+	end
 	local snap, hot = snapshot.last()
 	-- No stall check: only a window can see the host stall.
 	local v = status.compute(snap, hot, now, true)
@@ -100,14 +108,15 @@ function host_widget.update(now: number)
 		key = (w.text or "") .. "\0" .. ident .. "\0" .. card_text(w.card)
 	end
 	if key == last_key then
+		last_serial, last_compute = serial, mono
 		return
 	end
-	local mono = (tern :: any).now()
 	if ident == last_ident and mono - last_refresh < MIN_REFRESH_MS then
-		return
+		return -- held back: computed again on the next pump until it may refresh
 	end
 	current = w
 	last_key, last_ident, last_refresh = key, ident, mono
+	last_serial, last_compute = serial, mono
 	pcall((tern :: any).chrome.refresh)
 end
 
@@ -118,6 +127,8 @@ function host_widget.reset()
 	last_key = ""
 	last_ident = ""
 	last_refresh = -math.huge
+	last_serial = -1
+	last_compute = -math.huge
 end
 
 return host_widget

@@ -19,6 +19,7 @@ export type Block = {
 	session_shown: boolean,
 	parked: boolean?, -- among its session's parked panes: in no tab, its program still running
 	detached: boolean?, -- the daemon runs it, but no tab holds it and no session parks it
+	elsewhere: boolean?, -- known only from `tern inspect`'s panes: a session of a window that wasn't read holds it
 	cwd: string?,
 	command: string?,
 	args: { string }?,
@@ -42,6 +43,8 @@ export type State = {
 	by_run: { [string]: Block }, -- "<job>/<run>" -> its pane: the one carrying the launch marker, else the lowest id
 	windows: { string }, -- keys of the attached windows (`tern inspect` only; empty from `tern ls`)
 	panes: { [string]: any }?, -- pane id -> what `tern inspect` reports about it (nil from `tern ls`)
+	clients: { any }?, -- `tern inspect`'s clients ({conn, kind, window, …}); nil from `tern ls`
+	all_windows: boolean?, -- every attached window's sessions were read (snapshot_all), so focus is known
 }
 
 local tern_state = {}
@@ -178,6 +181,7 @@ function tern_state.parse(stdout: string, window: string?): State?
 	end
 	local st: State = { sessions = j.sessions, session_ids = {}, blocks = {}, by_run = {}, windows = {} }
 	if type(j.clients) == "table" then
+		st.clients = j.clients
 		local seen: { [string]: boolean } = {}
 		for _, c in ipairs(j.clients) do
 			if type(c) == "table" and c.kind == "window" and type(c.window) == "string" and not seen[c.window] then
@@ -223,6 +227,23 @@ function tern_state.parse(stdout: string, window: string?): State?
 			end
 		end
 	end
+	-- panes `tern inspect` lists that no session above holds: another window's (inspect lists only the first
+	-- window's sessions) or a window that isn't attached. Their argv and session file still say whose they are.
+	if st.panes ~= nil then
+		for id, p in pairs(st.panes) do
+			if st.blocks[id] == nil then
+				local args = if type(p.args) == "table" then p.args else nil
+				st.blocks[id] = {
+					id = id,
+					args = args,
+					exited = if type(p.exited) == "number" then p.exited else nil,
+					tab_shown = false,
+					session_shown = false,
+					elsewhere = true,
+				}
+			end
+		end
+	end
 	index(st)
 	return st
 end
@@ -259,8 +280,9 @@ end
 
 -- Every window's sessions, each block labelled with its window's key. Sessions/session_ids are the first
 -- window's. cb(nil, result) when any window couldn't be read: a partial picture would make the panes of the
--- unread window look closed.
-function tern_state.snapshot_all(tern_bin: string, cb: (State?, any) -> ())
+-- unread window look closed. `lean` reads `tern inspect` alone: every pane is there (other windows' as
+-- `elsewhere` blocks, with no window or focus), enough for liveness; `all_windows` says whether focus is known.
+function tern_state.snapshot_all(tern_bin: string, cb: (State?, any) -> (), lean: boolean?)
 	read(tern_bin, { "inspect", "--json" }, nil, function(first, r)
 		if first == nil then
 			return cb(nil, r)
@@ -269,10 +291,14 @@ function tern_state.snapshot_all(tern_bin: string, cb: (State?, any) -> ())
 		if #keys == 1 then
 			-- the first window is the only one
 			for _, b in pairs(first.blocks) do
-				b.window = keys[1]
+				if not b.elsewhere then
+					b.window = keys[1]
+				end
 			end
+			first.all_windows = true
 			return cb(first)
-		elseif #keys == 0 then
+		elseif #keys == 0 or lean then
+			first.all_windows = #keys == 0
 			return cb(first)
 		end
 		local pending = #keys
@@ -298,6 +324,7 @@ function tern_state.snapshot_all(tern_bin: string, cb: (State?, any) -> ())
 					end
 				end
 				index(first) -- the other windows' blocks get what `tern inspect` reports about their panes
+				first.all_windows = true
 				cb(first)
 			end, key)
 		end

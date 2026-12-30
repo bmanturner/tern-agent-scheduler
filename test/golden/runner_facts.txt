@@ -1,0 +1,22 @@
+approval: Approve bash: git push origin main
+PASS an approval wait appears with the call's command and clears once resolved
+PASS a wait also ends with the call's result or when omp exits
+PASS the detail is cleaned and clipped to 120 characters
+question: Deploy & tag? Which branch should I deploy? main
+PASS a question waits until it is answered
+model claude-sonnet-5-6, exit dispose/normal
+PASS the model and exit reason are read
+PASS the reader opens the file named for the run's session id
+PASS omp 18.9.1 gets no --session-id
+PASS omp 19.9.0 gets --session-id <uuid>, recorded on the run
+PASS a reopened chat gets no --session-id
+PASS the runner reads the file named for the run's id
+run waits: Approve bash: git push
+PASS the run carries its wait and drops it once answered
+row: Approve bash: git push origin main
+row: Approve edit
+row: Which branch should I deploy?
+row: Answer the agent's question
+row: Done for now.
+PASS the needs-you row shows the approval or the question
+PASS no errors

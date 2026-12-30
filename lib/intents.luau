@@ -2,7 +2,7 @@
 local timefmt = require("./timefmt")
 -- lib/intents.luau : host side of the window -> host protocol (EN §2.3 + plan overrides 8-9).
 -- Files `intents/<t_ms13>-<win8>-<seq4>.json`, applied in name order inside a time budget and removed
--- after applying. 16 allowlisted kinds (const.INTENT_KINDS); everything else (create/update/delete/
+-- after applying. Allowlisted kinds only (const.INTENT_KINDS); everything else (create/update/delete/
 -- settings included) is dropped at once. `carly_create` and `script_create` make a job directly and
 -- answer through `replies/<reply>.json`. `script_create` is a public contract (docs/script-api.md):
 -- add fields only as optional, never rename or remove one.
@@ -16,13 +16,12 @@ local validate = require("./validate")
 
 -- `window` arguments: the key of the window that sent the intent (`cx:window_key()`), nil when it didn't say.
 export type Handlers = {
-	obs: ({ [string]: any }) -> (),
-	session_ended: () -> (),
 	run_now: (string, string?) -> (boolean, string?),
 	stop: (string) -> boolean,
 	focus_run: (string, string?) -> (),
 	open_run: (string, string?) -> (),
 	ack_failed: (string) -> (),
+	notice_ack: (string, string) -> (), -- notice id, outcome (lib/notify.luau)
 	roles_request: (string) -> (),
 	focus_manager: (string?, string?) -> (),
 	changed: () -> (),
@@ -34,7 +33,11 @@ local intents = {}
 -- name -> os.time() of the first undecodable read (EN §2.3: retried for INTENT_RETRY_S, then dropped)
 local first_failed: { [string]: number } = {}
 
-local OBS_STATES: { [string]: boolean } = { working = true, idle = true, waiting_input = true, exited = true }
+-- Kinds 0.12.x windows sent (the window observer's `obs` samples and `session_ended`): the host now hears the daemon
+-- itself. A window still on old code for a few seconds after an update may leave some; they are dropped, logged once.
+local RETIRED: { [string]: boolean } = { obs = true, session_ended = true }
+local retired_logged: { [string]: boolean } = {}
+
 local FIELD_ORDER = {
 	"name", "prompt", "when",
 	"only_when.branch", "only_when.folders", "only_when.days", "only_when.hours", "only_when.limits", "only_when.script",
@@ -57,6 +60,8 @@ local APPROVAL_LABEL: { [string]: string } = {
 -- Kinds with an `expires` stamp (unix seconds) are dropped once it has passed: the window told its
 -- caller they failed, so applying them later would duplicate or surprise.
 local EXPIRING: { [string]: boolean } = { carly_create = true, script_create = true, run_now = true, check_conditions = true }
+
+local NOTICE_OUTCOMES: { [string]: boolean } = { posted = true, toasted = true, skipped = true, removed = true }
 
 local function home(): string
 	return ((tern :: any).getenv("HOME") :: string?) or ""
@@ -365,29 +370,7 @@ local function window_of(p: { [string]: any }): string?
 end
 
 local function apply(kind: string, p: { [string]: any }, h: Handlers)
-	if kind == "obs" then
-		local block = p.block
-		if type(block) == "number" then
-			block = string.format("%.0f", block)
-		end
-		if type(block) ~= "string" or not block:match("^%d+$") or #block > 24 then
-			return
-		end
-		local state = str(p.state, 20)
-		if state == nil or not OBS_STATES[state] then
-			return
-		end
-		local finished = p.finished
-		h.obs({
-			block = block,
-			state = state,
-			model = str(p.model, 120),
-			last_message = str(p.last_message, const.LAST_MESSAGE_MAX),
-			delivery_error = str(p.delivery_error, 400),
-			finished = (finished == "done" or finished == "failed") and finished or nil,
-			seen_at = type(p.seen_at) == "number" and p.seen_at or nil,
-		})
-	elseif kind == "run_now" then
+	if kind == "run_now" then
 		local id = job_id_of(p)
 		if id ~= nil then
 			local ok, why = h.run_now(id, window_of(p))
@@ -435,6 +418,13 @@ local function apply(kind: string, p: { [string]: any }, h: Handlers)
 		if id ~= nil then
 			h.ack_failed(id)
 		end
+	elseif kind == "notice_ack" then
+		-- A window's answer for a notification it was given: `<run id>:<transition>`, and what it did.
+		local id = str(p.id, 160)
+		local outcome = str(p.outcome, 20)
+		if id ~= nil and id:match("^r_[%w_]+:[%w_]+$") and NOTICE_OUTCOMES[outcome or ""] then
+			h.notice_ack(id, outcome :: string)
+		end
 	elseif kind == "roles_request" then
 		local cwd = str(p.cwd, 1100)
 		if cwd ~= nil then
@@ -451,8 +441,6 @@ local function apply(kind: string, p: { [string]: any }, h: Handlers)
 			block = string.format("%.0f", block)
 		end
 		h.focus_manager(if type(block) == "string" and block:match("^%d+$") and #block <= 24 then block else nil, window_of(p))
-	elseif kind == "session_ended" then
-		h.session_ended()
 	elseif kind == "carly_create" then
 		carly_create(p, h)
 	elseif kind == "script_create" then
@@ -519,7 +507,12 @@ function intents.drain(deadline_ms: number, h: Handlers): number
 				else
 					first_failed[name] = nil
 					local kind = p.kind
-					if p.format ~= 1 or type(kind) ~= "string" or const.INTENT_KINDS[kind] ~= true then
+					if type(kind) == "string" and RETIRED[kind] then
+						if not retired_logged[kind] then
+							retired_logged[kind] = true
+							log_warn("intents: dropping", kind, "intents from a window on an older version")
+						end
+					elseif p.format ~= 1 or type(kind) ~= "string" or const.INTENT_KINDS[kind] ~= true then
 						log_warn("intents: dropping intent", name, tostring(kind))
 					elseif EXPIRING[kind] and type(p.expires) == "number" and p.expires < os.time() then
 						log_warn("intents: dropping expired intent", name, kind)

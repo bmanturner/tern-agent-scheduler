@@ -194,3 +194,22 @@ do
  assert(#toasts == 1 and toasts[1].level == "success" and toasts[1].text == "Copied" and toasts[1].sub == want, "toast")
  print("PASS Setup shows the version and commit; Copy puts them on the clipboard with Tern's and omp's")
 end
+
+-- h. Limits › Keep awake during runs: a new install starts at While plugged in; a choice saves; Reset goes back
+do
+ local state = fresh()
+ local r = row(state, "keep_awake")
+ local labels = {}
+ for _, o in r.control.options do table.insert(labels, o.label) end
+ assert(r.label == "Keep awake during runs" and r.control.style == "segmented", "a segmented row")
+ assert(table.concat(labels, ",") == "Off,While plugged in,Always", table.concat(labels, ","))
+ assert(r.control.value == "plugged_in" and not r.changed and r.defaultLabel == "While plugged in", "new install: While plugged in, " .. tostring(r.control.value))
+ assert(r.hint == "Holds your Mac awake while a run is in progress, so it can finish. While plugged in holds it only on power; closing the lid still puts it to sleep.", tostring(r.hint))
+ focus_on(state, "keep_awake")
+ key(state, "left")
+ assert(jobs.settings().keep_awake == "off", "Left selects Off: " .. tostring(jobs.settings().keep_awake))
+ assert(row(state, "keep_awake").changed == true, "Off differs from the default")
+ S.event(state, { ev = "change", item = "keep_awake", value = tern.json.null })
+ assert(jobs.settings().keep_awake == "plugged_in", "Reset: " .. tostring(jobs.settings().keep_awake))
+ print("PASS Keep awake during runs: While plugged in for a new install, Left saves Off, Reset goes back")
+end

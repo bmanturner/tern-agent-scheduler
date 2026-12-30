@@ -6,8 +6,18 @@
 -- `usage.cost.total` and each `model_usage` side request (titles, predictions, recaps, …).
 -- Layout (verified): `<run>/session/<ISO>_<id>.jsonl` flat; ignore names starting with "." (lock files). Subagents:
 -- `<session file without .jsonl>/<id>.jsonl`, nested ones as `<id>.<child>.jsonl`; `changes.jsonl` there is omp's
--- edit journal, not a transcript.
+-- edit journal, not a transcript. A run launched with `--session-id` (omp 19.4.2 and later) reads exactly
+-- `<run>/session/*_<id>.jsonl`.
+-- What a run waits for comes from omp's own entries (omp 19.1.0 and later): `tool_approval_requested` until its
+-- `tool_approval_resolved` or the call's result, and a pending `ask` call (omp writes no entry of its own for a
+-- question). Neither entry carries the call's arguments, so the detail comes from `tool_execution_start` or the
+-- assistant's tool call.
 local const = require("./const")
+local fmt = require("./fmt")
+
+-- What a run waits for: an approval (kind "approval", the tool and its arguments) or a question (kind "question",
+-- tool "ask", the question). `since`: epoch seconds when omp asked, nil when it recorded no time.
+export type Wait = { kind: string, tool: string?, detail: string?, since: number? }
 
 export type Facts = {
 	session_file: string,
@@ -23,9 +33,16 @@ export type Facts = {
 	requests: number,
 	tool: { id: string?, name: string, detail: string? }?, -- last toolCall with no later toolResult
 	quiet: boolean?,
+	wait: Wait?, -- what omp waits for now (nil once answered, and after omp exited)
+	model: string?, -- the model of the last assistant reply
+	exit: { reason: string, kind: string }?, -- omp's last `session_exit`, unless the session went on after it
 }
 
-type Call = { id: string?, name: string, detail: string? }
+-- `ask`: what the call would wait for as a question (the question text, `ask` calls only); `args`: the argument that
+-- says most about it, as sent; `at`: when the assistant sent it (epoch seconds).
+type Call = { id: string?, name: string, detail: string?, args: string?, ask: string?, at: number? }
+
+type Approval = { id: string, parent: string?, tool: string?, detail: string?, since: number? }
 
 -- What the run's own transcript says so far.
 type Transcript = {
@@ -36,6 +53,10 @@ type Transcript = {
 	last_text: string?,
 	last_is_final: boolean,
 	model_error: string?,
+	approvals: { Approval }, -- requested and not yet resolved, oldest first
+	last_start: { id: string, detail: string? }?, -- the newest `tool_execution_start`
+	model: string?,
+	exit: { reason: string, kind: string }?,
 }
 
 -- How far one file has been read, and the cost found in it.
@@ -53,6 +74,7 @@ type FileState = {
 -- A run's reading state, kept between reads. A new Reader (after a reload) reads every file from the start once.
 export type Reader = {
 	dir: string, -- the run's session folder
+	id: string?, -- the run's `--session-id`: only `*_<id>.jsonl` is its session file
 	main: string?, -- the run's session file, once chosen
 	files: { [string]: FileState },
 	order: { string }, -- file paths in the order first read, the session file first
@@ -161,8 +183,39 @@ local DETAIL_KEYS: { [string]: { string } } = {
 	web_search = { "query" },
 }
 
--- Short single-line human text for a tool call's arguments (<= 120 bytes).
-local function tool_detail(name: string, args: any): string?
+-- One line of display text: terminal escapes, control characters and bidi/zero-width marks removed, runs of
+-- spaces made one.
+local function one_line(s: string): string
+	if #s > 4096 then
+		s = clip(s, 4096) -- far more than any caller keeps: cleaning a huge argument would cost for nothing
+	end
+	s = s:gsub("\27%[[%d;?]*[%a]", "")
+	s = s:gsub("%c", " ")
+	s = s:gsub("\xC2[\x80-\x9F]", " ") -- C1 controls
+	s = s:gsub("\xE2\x80[\xAA-\xAE]", "")
+	s = s:gsub("\xE2\x81[\xA6-\xA9]", "")
+	s = s:gsub("\xE2\x80[\x8B-\x8F]", "")
+	s = s:gsub("\xEF\xBB\xBF", "")
+	return trim((s:gsub("%s+", " ")))
+end
+
+local WAIT_DETAIL_MAX = 120 -- characters, an ending "…" included
+
+-- At most n characters, the last one "…" when s was longer.
+local function clip_chars(s: string, n: number): string
+	local len = utf8.len(s)
+	if len == nil then
+		return clip(s, n) -- not UTF-8: bytes, never inside a multi-byte sequence
+	end
+	if len <= n then
+		return s
+	end
+	return s:sub(1, (utf8.offset(s, n) :: number) - 1) .. "…"
+end
+
+-- The argument that says most about a call: the tool's own key (a bash command, a path), else the first text
+-- argument by name.
+local function arg_text(name: string, args: any): string?
 	if type(args) ~= "table" then
 		return nil
 	end
@@ -188,14 +241,57 @@ local function tool_detail(name: string, args: any): string?
 			found = args[names[1]]
 		end
 	end
+	return found
+end
+
+-- Short single-line human text for a tool call's arguments (<= 120 bytes).
+local function tool_detail(name: string, args: any): string?
+	local found = arg_text(name, args)
 	if found == nil then
 		return nil
 	end
-	local one = trim((found:gsub("%s+", " ")))
+	local one = one_line(found)
 	if one == "" then
 		return nil
 	end
 	return clip(one, 120)
+end
+
+-- A waiting call's arguments as one clean line of at most WAIT_DETAIL_MAX characters.
+local function wait_detail(text: string?): string?
+	if text == nil then
+		return nil
+	end
+	local one = one_line(text)
+	if one == "" then
+		return nil
+	end
+	return clip_chars(one, WAIT_DETAIL_MAX)
+end
+
+local ENTITIES: { [string]: string } = { amp = "&", lt = "<", gt = ">", quot = '"', apos = "'", nbsp = " ", ["#39"] = "'" }
+
+-- The question an `ask` call puts to the user: its form's text without markup (omp 19), or the first of its
+-- `questions` (older omp).
+local function ask_text(args: any): string?
+	if type(args) ~= "table" then
+		return nil
+	end
+	if type(args.html) == "string" then
+		local s: string = clip(args.html, 16384) -- the question comes first; a form's tail never reaches the detail
+		s = s:gsub("<!%-%-.-%-%->", " ")
+		for _, tag in ipairs({ "style", "script", "svg" }) do
+			s = s:gsub("<" .. tag .. "[%s>].-</" .. tag .. ">", " ")
+		end
+		s = s:gsub("<[^>]*>", " ")
+		s = s:gsub("&(#?%w+);", ENTITIES)
+		return wait_detail(s)
+	end
+	local q = args.question
+	if type(q) ~= "string" and type(args.questions) == "table" and type(args.questions[1]) == "table" then
+		q = args.questions[1].question
+	end
+	return wait_detail(if type(q) == "string" then q else nil)
 end
 
 local function text_of(content: any): (string, boolean)
@@ -224,7 +320,7 @@ local PENDING_MAX = 32 -- tool calls kept while they wait for a result; only the
 local HEAD_BYTES = 512 -- a message line's start: omp writes its role (and a tool result's call id) there
 
 local function new_transcript(): Transcript
-	return { pending = {}, tools = 0, requests = 0, last_is_final = false }
+	return { pending = {}, tools = 0, requests = 0, last_is_final = false, approvals = {} }
 end
 
 local function new_file(main: boolean): FileState
@@ -255,8 +351,18 @@ local function add_cost(fs: FileState, usage: any)
 	end
 end
 
-local function on_assistant(t: Transcript, msg: any)
+-- `at`: the entry's time (epoch seconds).
+local function on_assistant(t: Transcript, msg: any, at: number?)
 	t.requests += 1
+	-- a reply starts a new turn: every call of the last one has its result, so nothing waits on approval, and a
+	-- session that exited before has been resumed
+	if #t.approvals > 0 then
+		t.approvals = {}
+	end
+	t.exit = nil
+	if type(msg.model) == "string" and msg.model ~= "" then
+		t.model = msg.model
+	end
 	if type(msg.content) == "table" then
 		for _, c in ipairs(msg.content) do
 			if type(c) == "table" and c.type == "toolCall" then
@@ -269,6 +375,9 @@ local function on_assistant(t: Transcript, msg: any)
 					id = if type(c.id) == "string" then c.id else nil,
 					name = tname,
 					detail = intent or tool_detail(tname, c.arguments),
+					args = arg_text(tname, c.arguments),
+					ask = if tname == "ask" then ask_text(c.arguments) else nil,
+					at = at,
 				})
 				if #t.pending > PENDING_MAX then
 					table.remove(t.pending, 1)
@@ -298,10 +407,94 @@ local function on_message(t: Transcript, role: string?, rid: string?, rname: str
 				break
 			end
 		end
+		-- a result ends the approval its call (or a call an eval made from it) waited on
+		if rid ~= nil then
+			for i = #t.approvals, 1, -1 do
+				local a = t.approvals[i]
+				if a.id == rid or a.parent == rid then
+					table.remove(t.approvals, i)
+				end
+			end
+		end
+	elseif role == "user" and #t.approvals > 0 then
+		t.approvals = {}
 	end
 	t.last_is_final = false
 	t.model_error = nil
+	t.exit = nil
 end
+
+local function pending_call(t: Transcript, id: string?): Call?
+	if id == nil then
+		return nil
+	end
+	for i = #t.pending, 1, -1 do
+		if t.pending[i].id == id then
+			return t.pending[i]
+		end
+	end
+	return nil
+end
+
+local function text_or_nil(v: any): string?
+	return if type(v) == "string" and v ~= "" then v else nil
+end
+
+-- The custom entries a run's facts use (CUSTOM_ENTRIES); `at`: the entry's time.
+local function on_custom(t: Transcript, kind: string, data: any, at: number?)
+	if type(data) ~= "table" then
+		return
+	end
+	local id = text_or_nil(data.toolCallId)
+	if kind == "tool_execution_start" then
+		if id ~= nil then
+			t.last_start = { id = id, detail = wait_detail(arg_text(tostring(data.toolName or ""), data.args)) }
+		end
+	elseif kind == "tool_approval_requested" then
+		if id == nil then
+			return
+		end
+		for i = #t.approvals, 1, -1 do
+			if t.approvals[i].id == id then
+				table.remove(t.approvals, i)
+			end
+		end
+		local start = t.last_start
+		local call = pending_call(t, id)
+		local detail = if start ~= nil and start.id == id then start.detail else nil
+		if detail == nil and call ~= nil then
+			detail = wait_detail(call.args)
+		end
+		table.insert(t.approvals, {
+			id = id,
+			parent = text_or_nil(data.parentToolCallId),
+			tool = wait_detail(text_or_nil(data.toolName) or (if call ~= nil then call.name else nil)),
+			detail = detail or wait_detail(text_or_nil(data.reason)),
+			since = (if type(data.requestedAt) == "string" then fmt.epoch(data.requestedAt) else nil) or at,
+		})
+		if #t.approvals > PENDING_MAX then
+			table.remove(t.approvals, 1)
+		end
+	elseif kind == "tool_approval_resolved" then
+		for i = #t.approvals, 1, -1 do
+			if t.approvals[i].id == id then
+				table.remove(t.approvals, i)
+			end
+		end
+	elseif kind == "session_exit" then
+		-- omp is gone: nothing it asked can be answered in this process
+		t.approvals = {}
+		t.exit = { reason = text_or_nil(data.reason) or "", kind = text_or_nil(data.kind) or "" }
+	end
+end
+
+-- Custom entries worth decoding; every other custom entry is skipped by its prefix.
+local CUSTOM_ENTRIES: { [string]: boolean } = {
+	tool_execution_start = true,
+	tool_approval_requested = true,
+	tool_approval_resolved = true,
+	session_exit = true,
+}
 
 -- One complete line, text[i..j]. omp writes `{"type":"<kind>"` first, so that prefix tells what a line is and only
 -- lines that can matter are decoded. A tool result (most of a transcript's bytes) is read from its head alone. A
@@ -327,8 +520,16 @@ local function take(fs: FileState, text: string, i: number, j: number)
 			end
 			return
 		end
+	elseif kind == "custom" then
+		if t == nil then
+			return
+		end
+		local ct = string.match(text, '^{"type":"custom","customType":"([^"]*)"', i)
+		if ct ~= nil and not CUSTOM_ENTRIES[ct] then
+			return -- an extension's or another subsystem's record
+		end
 	elseif kind ~= nil and kind ~= "model_usage" and (kind ~= "session" or t == nil) then
-		return -- titles, model changes, custom entries, …: nothing a run's facts use
+		return -- titles, model changes, …: nothing a run's facts use
 	end
 	local ok, m = pcall(function()
 		return (tern :: any).json.decode(string.sub(text, i, j))
@@ -343,7 +544,7 @@ local function take(fs: FileState, text: string, i: number, j: number)
 		if msg.role == "assistant" then
 			add_cost(fs, msg.usage)
 			if t ~= nil then
-				on_assistant(t, msg)
+				on_assistant(t, msg, if type(m.timestamp) == "string" then fmt.epoch(m.timestamp) else nil)
 			end
 		elseif t ~= nil then
 			on_message(
@@ -355,7 +556,28 @@ local function take(fs: FileState, text: string, i: number, j: number)
 		end
 	elseif m.type == "session" and t ~= nil and type(m.id) == "string" then
 		t.session_id = m.id
+	elseif m.type == "custom" and t ~= nil and type(m.customType) == "string" and CUSTOM_ENTRIES[m.customType] then
+		on_custom(t, m.customType, m.data, if type(m.timestamp) == "string" then fmt.epoch(m.timestamp) else nil)
 	end
+end
+
+-- What omp waits for now: the newest approval it asked for, else a question (`ask`) with no answer yet. Nothing
+-- once omp has exited.
+local function wait_of(t: Transcript): Wait?
+	if t.exit ~= nil then
+		return nil
+	end
+	local a = t.approvals[#t.approvals]
+	if a ~= nil then
+		return { kind = "approval", tool = a.tool, detail = a.detail, since = a.since }
+	end
+	for i = #t.pending, 1, -1 do
+		local p = t.pending[i]
+		if p.name == "ask" then
+			return { kind = "question", tool = "ask", detail = p.ask, since = p.at }
+		end
+	end
+	return nil
 end
 
 local function facts_from(file: string, t: Transcript, cost: number?, approx: boolean): Facts
@@ -368,8 +590,14 @@ local function facts_from(file: string, t: Transcript, cost: number?, approx: bo
 		completed_turn = t.last_is_final,
 		tools = t.tools,
 		requests = t.requests,
-		tool = t.pending[#t.pending],
+		wait = wait_of(t),
+		model = t.model,
+		exit = t.exit,
 	}
+	local top = t.pending[#t.pending]
+	if top ~= nil then
+		facts.tool = { id = top.id, name = top.name, detail = top.detail }
+	end
 	if t.last_text ~= nil then
 		facts.last_message = clip(t.last_text, const.LAST_MESSAGE_MAX)
 		local summary, failed, quiet = session_tail.summarize(t.last_text)
@@ -488,9 +716,26 @@ local function read_file(path: string, fs: FileState, done: (boolean) -> ())
 	end
 end
 
--- `run_dir` is the absolute run directory.
-function session_tail.reader(run_dir: string): Reader
-	return { dir = run_dir .. "/session", files = {}, order = {}, busy = false, queued = {} }
+-- `run_dir` is the absolute run directory; `session_id` the run's `--session-id`, when it was launched with one.
+function session_tail.reader(run_dir: string, session_id: string?): Reader
+	return { dir = run_dir .. "/session", id = session_id, files = {}, order = {}, busy = false, queued = {} }
+end
+
+-- The file in `dir` named for session `id` (omp names it `<ISO time>_<id>.jsonl`).
+local function file_for_id(dir: string, id: string): string?
+	local ok, names = pcall(function()
+		return (tern :: any).fs.list(dir)
+	end)
+	if not ok or type(names) ~= "table" then
+		return nil
+	end
+	local suffix = "_" .. id .. ".jsonl"
+	for _, name in ipairs(names :: { string }) do
+		if name:sub(1, 1) ~= "." and #name > #suffix and name:sub(-#suffix) == suffix then
+			return name
+		end
+	end
+	return nil
 end
 
 local function exists(path: string): boolean
@@ -501,12 +746,17 @@ local function exists(path: string): boolean
 end
 
 -- The run's session file: the one being read, else the one the ledger knows, else the newest in its folder. Once
--- chosen it stays, so a sibling file another omp opened on the same session is never taken for the run's.
+-- chosen it stays, so a sibling file another omp opened on the same session is never taken for the run's. A run
+-- launched with a session id has exactly one: the file named for it, and none until omp writes it.
 local function main_file(r: Reader, known: string?): string?
 	if r.main ~= nil then
 		return r.main
 	end
 	local prefix = r.dir .. "/"
+	if r.id ~= nil then
+		local name = file_for_id(r.dir, r.id)
+		return if name ~= nil then prefix .. name else nil
+	end
 	if
 		known ~= nil
 		and known:sub(1, #prefix) == prefix
@@ -544,6 +794,18 @@ local function subagent_files(main: string): { string }
 		end
 	end
 	return out
+end
+
+-- What a run waits for, as the manager and notifications say it: "Approve bash: git push", or the question.
+function session_tail.wait_text(w: Wait): string
+	if w.kind == "question" then
+		return w.detail or "Answer the agent's question"
+	end
+	local tool = w.tool or "a tool call"
+	if w.detail ~= nil then
+		return string.format("Approve %s: %s", tool, w.detail)
+	end
+	return "Approve " .. tool
 end
 
 local function facts_of(r: Reader, main: string, short: boolean): Facts

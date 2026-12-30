@@ -32,7 +32,7 @@ intent carly_create
 intent check_conditions
 intent focus_manager
 intent focus_run
-intent obs
+intent notice_ack
 intent open_run
 intent pause
 intent pause_all
@@ -41,7 +41,6 @@ intent resume_all
 intent roles_request
 intent run_now
 intent script_create
-intent session_ended
 intent stop_run
 script_create fields expires folder format kind name only_when prompt quiet_ok reply role source when
 script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
@@ -97,5 +96,6 @@ data runs/j_<job>/r_<run>/prompt.md
 data snapshot.json
 data state.json
 data state.json.bak
+data tmp/<scratch>
 kv hot
 PASS no errors

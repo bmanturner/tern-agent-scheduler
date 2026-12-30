@@ -94,7 +94,7 @@ assert(cleaned == "fix ＠~/.ssh/id_rsa for dev@example.com", "clean drops menti
 print("PASS no_mentions: emails kept; line start, tab, (, \" and / forms and clean's output become ＠")
 
 -- 2. the overlay per mode
-local COMMON = 'plan:\n  defaultOnStartup: false\nrecap:\n  enabled: false\nproviders:\n  cacheWarming: "off"\n'
+local COMMON = 'plan:\n  defaultOnStartup: false\nrecap:\n  enabled: false\nproviders:\n  cacheWarming: "off"\ncomposer:\n  predictions: false\n'
 local HEAD = "bash:\n  patterns: []\ntools:\n  approval:\n"
 local EXEC = "    bash: prompt\n    eval: prompt\n    task: prompt\n    debug: prompt\n    github: prompt\n    gitlab: prompt\n    dsm: prompt\n    browser: prompt\n    computer: prompt\n    python: prompt\n"
 local WRITE = "    edit: prompt\n    write: prompt\n    notebook: prompt\n    ast_edit: prompt\n    lsp: prompt\n    media: prompt\n"

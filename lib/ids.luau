@@ -74,6 +74,23 @@ function ids.nonce(): string
 	return rand(16)
 end
 
+-- A random RFC 4122 version 4 UUID, lowercase (omp's `--session-id` form).
+function ids.uuid4(): string
+	seed()
+	local b = table.create(16)
+	for i = 1, 16 do
+		b[i] = math.random(0, 255)
+	end
+	b[7] = 0x40 + b[7] % 16 -- version 4
+	b[9] = 0x80 + b[9] % 64 -- RFC 4122 variant
+	local hex = table.create(16)
+	for i = 1, 16 do
+		hex[i] = string.format("%02x", b[i])
+	end
+	local h = table.concat(hex)
+	return string.format("%s-%s-%s-%s-%s", h:sub(1, 8), h:sub(9, 12), h:sub(13, 16), h:sub(17, 20), h:sub(21, 32))
+end
+
 -- FNV-1a 64-bit hash as 16 hex chars, computed on two 32-bit lanes.
 function ids.fnv64(s: string): string
 	local hi, lo = 0xcbf29ce4, 0x84222325

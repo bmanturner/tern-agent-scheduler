@@ -6,3 +6,4 @@ PASS number rows: typing validates, Esc cancels, a whole number saves
 PASS Tab and Shift+Tab move row focus
 PASS open_setup opens Settings at Status; Esc closes
 PASS Setup shows the version and commit; Copy puts them on the clipboard with Tern's and omp's
+PASS Keep awake during runs: While plugged in for a new install, Left saves Off, Reset goes back

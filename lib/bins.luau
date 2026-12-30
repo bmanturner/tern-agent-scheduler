@@ -51,6 +51,32 @@ function bins.get(): Bins?
 	return nil
 end
 
+-- The x.y.z numbers in a `--version` line ("omp/19.9.0" -> {19, 9, 0}); nil when it has none.
+function bins.parse_version(text: string?): { number }?
+	if text == nil then
+		return nil
+	end
+	local a, b, c = text:match("(%d+)%.(%d+)%.(%d+)")
+	if a == nil then
+		return nil
+	end
+	return { tonumber(a) :: number, tonumber(b) :: number, tonumber(c) :: number }
+end
+
+-- True when the resolved omp reports version `want` ("19.4.2") or newer; false when its version is unknown.
+function bins.omp_at_least(b: Bins, want: string): boolean
+	local have, need = bins.parse_version(b.omp_version), bins.parse_version(want)
+	if have == nil or need == nil then
+		return false
+	end
+	for i = 1, 3 do
+		if have[i] ~= need[i] then
+			return have[i] > need[i]
+		end
+	end
+	return true
+end
+
 -- Forget the resolved paths (a spawn raised, or settings changed).
 function bins.invalidate()
 	found = {}

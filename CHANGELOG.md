@@ -2,6 +2,32 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.13.0 (2026-12-30)
+
+Built and tested on Tern 1.0.7.
+
+### Added
+
+- **Runs that need you are noticed with no Tern window open.** Agent Scheduler now follows Tern's own record of what each run is doing, so a run waiting for your approval is noticed, and a finished run is recorded within a second or two instead of up to 45 seconds later.
+- A run that needs you says what it's waiting for, such as "Approve bash: git push", in the manager and in its notification.
+- **Notifications come from Tern.** Clicking one opens the run's tab, or resumes the run if its tab is gone, and a notification is taken back once the run stops waiting or you've seen the failure. Tern's own **Needs attention** setting covers runs waiting for your approval, so you aren't told twice.
+- **Settings › Limits › Keep awake during runs:** Off, While plugged in or Always. It keeps the computer awake while a run is in progress. New installs start with While plugged in; if you've used Agent Scheduler before, it stays off until you turn it on.
+- **Settings › Setup › Runs after a restart** says whether jobs run after a restart before you open Tern, and how to turn on Tern's **Start at login** so they do.
+
+### Changed
+
+- **Agent Scheduler keeps Tern's session service running while it's installed**, so jobs keep running after you close every window. Tern's service no longer stops on its own while Agent Scheduler is installed.
+- Scheduled runs start within about 2 seconds of their time, instead of up to 15 seconds late.
+- Agent Scheduler does much less work in the background: it rewrites its status file only when something changed, and checks Tern's state once a minute while runs are in progress instead of every 15 seconds.
+- Palette commands and the status segment are ready as soon as a window opens.
+- On omp 19.4.2 and later, each run's conversation file is named after the run, so Agent Scheduler always reads the right one.
+
+### Fixed
+
+- A run whose tab disappeared while Tern was restarting is recorded as interrupted, not as closed by you.
+- A script or AI check still running when Tern updated itself is stopped instead of running on.
+- Scheduled runs no longer pay for omp's predictions of your next message, which nobody types into a scheduled run.
+
 ## 0.12.4 (2026-12-30)
 
 Built and tested on Tern 1.0.7. **Update Tern to 1.0.7:** on an older Tern, Settings › Setup flags the Tern version. **On a PC keyboard** (Linux, or macOS with Tern's PC shortcuts), Tern's own shortcuts take all of Agent Scheduler's: bind your own in Settings › Keyboard.

@@ -232,7 +232,7 @@ Host-written. Also holds the host-owned first-run flags (R11, R25). Binary paths
 | `bin_dirs` | `{}` | Extra dirs the launcher tries (UX "Extra PATH folders"; use per `LA` §1). |
 | `session_name` | `"Scheduled runs"` | The dedicated run session (R22). Validated `[%w _.-]{1,40}`. Palette group and manager tab stay "Schedule". |
 | `show_next_in_status` | `true` | Status segment shows the next run (RC C31). |
-| `keep_awake` | `false` | M2: `caffeinate` while a run is active (ux §6.4). |
+| `keep_awake` | `"off"`; `"plugged_in"` for a new install (`welcomed` unset) | `off \| plugged_in \| always`: one inhibitor (`caffeinate -s`/`-i`, or `systemd-inhibit`) while any run is in progress (`lib/keepawake.luau`). The `false` that 0.12 and earlier saved reads as off. |
 | `watchdog` | `"notify"` | `notify \| reload`, §5.5. |
 | `welcomed`, `first_scheduled_toast_done` | `false` | R25 flags: the one-time "Schedule is ready. Press ctrl+alt+shift+s." toast and the first-ever scheduled-run toast. |
 | `max_jobs` | `50` | Carly/Claude cap 50 (PA §1b); bounds file sizes. |

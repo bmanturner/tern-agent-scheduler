@@ -7,6 +7,7 @@ local ledger = require("./ledger")
 local store = require("./store")
 local validate = require("./validate")
 local conditions = require("./conditions")
+local notify = require("./notify")
 
 local snapshot = {}
 
@@ -23,6 +24,10 @@ local rev = 0
 local rev_seeded = false
 local last_snap: { [string]: any }? = nil
 local last_hot: { [string]: any }? = nil
+local last_text: string? = nil -- snapshot.json as last written, encoded without rev, at and hb
+local last_hot_text: string? = nil -- kv "hot" as last set, encoded without hb
+local serial = 0 -- bumped whenever snapshot.json or "hot" changed beyond the heartbeat (snapshot.serial)
+local unseen_until = math.huge -- when the oldest unacknowledged failure leaves the 7-day count
 local RECENT_MAX = 30
 local FAILED_UNSEEN_DAYS = 7
 
@@ -99,9 +104,12 @@ local function job_entries(paused_all: boolean, home: string): ({ any }, { id: s
 	return out, nxt
 end
 
-local function recent_entries(now: number): ({ any }, number)
+-- The recent terminal runs, the count of unacknowledged failures in the last 7 days, and when the oldest of those
+-- leaves that count (math.huge when none).
+local function recent_entries(now: number): ({ any }, number, number)
 	local out: { any } = {}
 	local unseen = 0
+	local expires = math.huge
 	local cutoff = now - FAILED_UNSEEN_DAYS * 86400
 	for _, r in ipairs(ledger.recent(nil, 80)) do
 		if const.TERMINAL[r.state] == true then
@@ -118,6 +126,7 @@ local function recent_entries(now: number): ({ any }, number)
 					trigger = r.trigger,
 					incident_repeat = r.incident_repeat,
 					acked = r.acked == true or nil,
+					block = if r.block ~= nil then tostring(r.block) else nil, -- a window clears its pane's alert once seen
 				})
 			end
 			if
@@ -126,20 +135,53 @@ local function recent_entries(now: number): ({ any }, number)
 				and (tonumber(r.ended) or 0) >= cutoff
 			then
 				unseen += 1
+				expires = math.min(expires, (tonumber(r.ended) or 0) + FAILED_UNSEEN_DAYS * 86400)
 			end
 		end
 	end
-	return out, unseen
+	return out, unseen, expires
 end
 
--- Writes snapshot.json and kv "hot" (bumps rev). Safe to call often; kv failures are swallowed.
+local function set_hot(hot: { [string]: any })
+	last_hot = hot
+	pcall(function()
+		(tern :: any).kv.set("hot", hot)
+	end)
+end
+
+-- Sets kv "hot" with a new heartbeat `hb`; rev and snapshot.json stay as they are. False, doing nothing, when a full
+-- publish is due instead: none yet, or a field the host doesn't mark dirty changed on its own (setup, data health,
+-- the welcome hold, a failure leaving the 7-day count).
+function snapshot.heartbeat(view: View, now: number): boolean
+	local hot = last_hot
+	if
+		hot == nil
+		or now >= unseen_until
+		or hot.setup_ok ~= view.setup_ok
+		or hot.welcome ~= view.welcome
+		or hot.host_widget ~= (view.host_widget == true)
+		or hot.scheduler ~= view.scheduler
+		or hot.health ~= store.health()
+	then
+		return false
+	end
+	hot.hb = now
+	if last_snap ~= nil then
+		(last_snap :: any).hb = now
+	end
+	set_hot(hot)
+	return true
+end
+
+-- Writes snapshot.json when its content changed (bumping rev) and always sets kv "hot" with the heartbeat. Safe to
+-- call often; kv failures are swallowed.
 function snapshot.publish(view: View, now: number)
 	seed_rev()
-	rev += 1
 	local home = jobs.home()
 	local paused_all = jobs.paused_all()
 	local job_rows, nxt = job_entries(paused_all, home)
-	local recent, failed_unseen = recent_entries(now)
+	local recent, failed_unseen, expires = recent_entries(now)
+	unseen_until = expires
 
 	local inflight: { any } = {}
 	local running, needs_input = 0, 0
@@ -169,14 +211,12 @@ function snapshot.publish(view: View, now: number)
 	if type(defaults.placement) == "table" and (defaults.placement :: any).where == "tab" then
 		placement_where = "tab"
 	end
+	-- rev, at and hb are added only when the rest changed: a tick with nothing new writes no file.
 	local snap: { [string]: any } = {
 		format = 1,
 		time_format = timefmt.get(),
-		rev = rev,
-		at = now,
 		paused_all = paused_all,
 		health = health,
-		hb = now,
 		setup_ok = view.setup_ok,
 		jobs = array(job_rows),
 		inflight = array(inflight),
@@ -184,23 +224,32 @@ function snapshot.publish(view: View, now: number)
 		managers = array(view.managers),
 		session_name = type(settings.session_name) == "string" and settings.session_name or const.SESSION_NAME_DEFAULT,
 		placement = placement_where,
+		-- Notifications waiting for their window, or posted and to be taken back once resolved (lib/notify.luau).
+		notices = array(notify.published(view.inflight, now)),
 	}
-	local limit = math.floor(const.CAP_SNAPSHOT * const.WRITE_CAP_RATIO)
-	local text = (tern :: any).json.encode(snap)
-	-- EN §2.2.8: shrink snapshot.json recent-run entries until it fits
-	while #text > limit and #recent > 0 do
-		for _ = 1, math.max(1, #recent // 2) do
-			table.remove(recent)
+	local json = (tern :: any).json
+	local content = json.encode(snap)
+	local changed = content ~= last_text
+	if changed then
+		rev += 1
+		snap.rev, snap.at, snap.hb = rev, now, now
+		local limit = math.floor(const.CAP_SNAPSHOT * const.WRITE_CAP_RATIO)
+		local text = json.encode(snap)
+		-- EN §2.2.8: shrink snapshot.json recent-run entries until it fits
+		while #text > limit and #recent > 0 do
+			for _ = 1, math.max(1, #recent // 2) do
+				table.remove(recent)
+			end
+			snap.recent = array(recent)
+			text = json.encode(snap)
 		end
-		snap.recent = array(recent)
-		text = (tern :: any).json.encode(snap)
+		-- A failed write is tried again by the next publish.
+		last_text = if store.write_text("snapshot.json", text) then content else nil
 	end
-	store.write_text("snapshot.json", text)
 
 	local hot: { [string]: any } = {
 		v = 1,
 		rev = rev,
-		hb = now,
 		paused_all = paused_all,
 		running = running,
 		needs_input = needs_input,
@@ -212,19 +261,30 @@ function snapshot.publish(view: View, now: number)
 		welcome = view.welcome,
 		host_widget = view.host_widget == true,
 	}
-	-- The host widget (lib/host_widget.luau) computes from these, as a window does from snapshot.json and "hot".
-	last_snap = {
-		jobs = job_rows,
-		inflight = inflight,
-		recent = recent,
-		paused_all = paused_all,
-		hb = now,
-		setup_ok = view.setup_ok,
-	}
-	last_hot = hot
-	pcall(function()
-		(tern :: any).kv.set("hot", hot)
-	end)
+	local hot_text = json.encode(hot)
+	hot.hb = now
+	if changed or hot_text ~= last_hot_text or last_snap == nil then
+		serial += 1
+		last_hot_text = hot_text
+		-- The host widget (lib/host_widget.luau) computes from these, as a window does from snapshot.json and "hot".
+		last_snap = {
+			jobs = job_rows,
+			inflight = inflight,
+			recent = recent,
+			paused_all = paused_all,
+			hb = now,
+			setup_ok = view.setup_ok,
+		}
+	else
+		(last_snap :: any).hb = now
+	end
+	set_hot(hot)
+end
+
+-- Bumped by every publish that changed something beyond the heartbeat: the host widget recomputes only then (or when
+-- its clock is due).
+function snapshot.serial(): number
+	return serial
 end
 
 -- The plain snapshot fields and the "hot" table of the last publish (nil before the first).

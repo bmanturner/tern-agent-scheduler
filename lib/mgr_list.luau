@@ -41,7 +41,7 @@ export type Model = {
 }
 
 -- Setup checks that inform but never mean the scheduler is broken (UX §6.2).
-local INFO_ROWS: { [string]: boolean } = { roles = true, keepalive = true, notifications = true }
+local INFO_ROWS: { [string]: boolean } = { roles = true, login = true, notifications = true }
 
 local SEC_TITLES: { [string]: string } = {
 	needs = "NEEDS YOU",

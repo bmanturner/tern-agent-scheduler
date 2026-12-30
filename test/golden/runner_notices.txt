@@ -1,0 +1,15 @@
+posted: nightly failed · pane 7
+PASS the run's window posts the notice under Tern's name on its pane; the host doesn't post it too
+PASS marking a failure seen takes its banner back and clears the pane's alert
+toast: error · weekly failed
+PASS while Tern is active the window shows its toast instead, once
+needs you: triage needs you · Approve bash: git push
+needs you, toast: triage needs you · Approve bash: git push. To open it, run “Agent Scheduler: Go to run that needs you” from the palette, or bind a key to it in Settings › Keyboard.
+PASS needs-you notices are skipped while Tern's Needs attention is on, posted otherwise, only in their window
+PASS a needs-you banner is taken back once the run stops waiting
+fallback: Agent Scheduler · hourly failed
+PASS with no answer in 10 s the host posts the notice itself, once
+PASS with no window attached the host posts the notice at once, once
+PASS run.notified from 0.12.4 keeps a run in flight from being notified again
+PASS a click shows the run's pane, resumes the run, or opens the manager
+PASS no errors

@@ -1,0 +1,32 @@
+new install: plugged_in
+0.12 settings (keep_awake false, welcomed): off
+settings without the key (welcomed): off
+settings without the key (not welcomed yet): plugged_in
+chosen off before the welcome: off
+keep_awake true refused: false Pick Off, While plugged in or Always.
+leftover ended at load: 4242
+inhibitors with no runs: 0, pid file false
+first run: /usr/bin/caffeinate -s -t 780
+pid file names the inhibitor: true
+longer second run: /usr/bin/caffeinate -s -t 3780 (spawned 2)
+one run left: /usr/bin/caffeinate -s -t 3780 (spawned 2)
+last run ended: none, pid file false
+Always, mid-run: /usr/bin/caffeinate -i -t <left>
+Off, mid-run: none
+Off, new run: none, spawned 0
+Linux, no systemd-inhibit: none
+Linux: /usr/bin/systemd-inhibit --what=idle:sleep --why=Agent Scheduler run sleep 780
+Linux, last run ended: none
+keep-alive: true Agent Scheduler keeps Tern's session service running while it's installed, so jobs run after you close every window.
+mac off: false Jobs don't run after a restart until you open Tern. Turn on Settings › Sessions › Start at login in Tern to change that.
+asks /bin/launchctl print gui/501/so.stencil.tern.login
+mac on, before Check again (cached): false Jobs don't run after a restart until you open Tern. Turn on Settings › Sessions › Start at login in Tern to change that.
+mac on: true Start at login is on in Tern, so jobs run after a restart without opening Tern.
+mac unknown: nil Couldn't tell whether Tern starts at login. If Settings › Sessions › Start at login is off in Tern, jobs don't run after a restart until you open Tern.
+linux missing: false Jobs don't run after a restart until you open Tern. Turn on Settings › Sessions › Start at login in Tern to change that.
+linux on: true Start at login is on in Tern, so jobs run after a restart without opening Tern.
+linux hidden: false Jobs don't run after a restart until you open Tern. Turn on Settings › Sessions › Start at login in Tern to change that.
+linux gnome off: false Jobs don't run after a restart until you open Tern. Turn on Settings › Sessions › Start at login in Tern to change that.
+linux hidden in another group: true Start at login is on in Tern, so jobs run after a restart without opening Tern.
+linux unknown: nil Couldn't tell whether Tern starts at login. If Settings › Sessions › Start at login is off in Tern, jobs don't run after a restart until you open Tern.
+not ours or already over: killed 0, pid file false

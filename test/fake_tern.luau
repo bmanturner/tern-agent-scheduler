@@ -512,6 +512,7 @@ end
 -- What Tern 1.0 reports about a fake block's pane in `tern inspect`.
 function fake.set_hibernated(id, on)
 	fake.blocks[id].hibernated = on ~= false
+	fake.events_emit({ event = if on ~= false then "pane_hibernated" else "pane_woke", pane = id }) -- DaemonEvents
 end
 function fake.set_session_file(id, path)
 	fake.blocks[id].omp_session_file = path
@@ -568,6 +569,7 @@ function fake.block_for_run(run_id)
 end
 function fake.exit_block(id, status)
 	fake.blocks[id].exited = status
+	fake.events_emit({ event = "pane_exited", pane = id, status = status }) -- DaemonEvents
 end
 function fake.remove_block(id)
 	fake.blocks[id] = nil
@@ -771,6 +773,9 @@ local function respond(argv, opts)
 		return ok(fake.ls_json(window))
 	elseif key == "inspect" then
 		return ok(fake.inspect_json())
+	elseif key == "events" then
+		-- DaemonEvents: a child that runs until killed (fake.events_attach streams its lines)
+		return { status = 0, stdout = "", stderr = "", timed_out = true, stream = fake.events_attach }
 	elseif key == "new" then
 		return tern_new(args, window)
 	elseif key == "rename" then
@@ -823,6 +828,7 @@ local function respond(argv, opts)
 			table.remove(deck.parked, table.find(deck.parked, id))
 		end
 		fake.remove_block(id)
+		fake.events_cli_close(id) -- DaemonEvents: the stream hears this cli client close it
 		return ok()
 	elseif key == "capture" then
 		if not here(tonumber(args[3])) then
@@ -849,6 +855,9 @@ local function respond(argv, opts)
 		return ok(#f > n and f:sub(-n) or f)
 	elseif key == "sh" and argv[2] == "-c" and argv[3] == "command -v omp" then
 		return ok(fake.omp_bin .. "\n")
+	end
+	if fake.availability[key] ~= nil then -- Availability: launchctl, id, caffeinate, systemd-inhibit, ps, kill
+		return fake.availability[key](argv)
 	end
 	return ok() -- osascript, open, git, …
 end
@@ -1007,6 +1016,9 @@ tern = {
 					end)
 				end
 			end
+			if result.stream ~= nil then
+				result.stream(child, opts, finish) -- DaemonEvents: `tern events`
+			end
 			table.insert(fake.children, child)
 			if not hanging then
 				fake.at(fake.latency, function()
@@ -1124,6 +1136,160 @@ end
 function fake.omp_usage(purpose, cost)
 	return { type = "model_usage", purpose = purpose, usage = { cost = { total = cost } } }
 end
+-- ---------- SessionFacts: omp --version variants and omp's custom session entries ----------
+-- omp 18.9.1 (the default here) predates `--session-id` (19.4.2); 19.9.0 has it. Sets what `omp --version` prints;
+-- a test that already resolved the binaries calls bins.invalidate() so the next resolve reads it.
+fake.OMP_OLD, fake.OMP_NEW = "18.9.1", "19.9.0"
+function fake.set_omp_version(v)
+	fake.installed[fake.omp_bin] = "omp/" .. v .. "\n"
+end
+-- A `custom` entry as omp writes it (`{"type":"custom","customType":…,"data":…}`), at ISO time `at` when given.
+function fake.omp_custom(kind, data, at)
+	return { type = "custom", customType = kind, data = data, timestamp = at }
+end
+-- ---------- Availability: Start at login, keep awake ----------
+-- `fake.login_agent`: what `launchctl print gui/<uid>/so.stencil.tern.login` finds ("on" exits 0, nil exits 113,
+-- "broken" exits 5). The inhibitors (`caffeinate`, `systemd-inhibit`) run until killed; they spawn only when their
+-- binary is in fake.installed. `fake.procs[pid] = name` is what `ps -o comm= -p PID` prints; `kill` records the pid.
+fake.login_agent = nil
+fake.procs = {}
+fake.killed_pids = {}
+fake.inhibitor_argv = {} -- pid -> argv of every inhibitor spawned
+local function inhibitor(argv)
+	fake.inhibitor_argv[next_pid + 1] = argv -- spawn numbers the child right after respond
+	return { status = 0, stdout = "", stderr = "", timed_out = true }
+end
+fake.availability = {
+	id = function(argv)
+		return if argv[2] == "-u" then ok("501\n") else ok()
+	end,
+	launchctl = function(_argv)
+		local status = if fake.login_agent == "on" then 0 elseif fake.login_agent == "broken" then 5 else 113
+		return { status = status, stdout = "", stderr = "", timed_out = false }
+	end,
+	caffeinate = inhibitor,
+	["systemd-inhibit"] = inhibitor,
+	ps = function(argv)
+		local pid = argv[#argv]
+		local name = fake.procs[pid]
+		return if name ~= nil then ok(name .. "\n") else { status = 1, stdout = "", stderr = "", timed_out = false }
+	end,
+	kill = function(argv)
+		table.insert(fake.killed_pids, argv[#argv])
+		return ok()
+	end,
+}
+-- The inhibitors still running (spawned and not killed), oldest first, as { child, argv }.
+function fake.inhibitors()
+	local out = {}
+	for _, c in ipairs(fake.children) do
+		local argv = fake.inhibitor_argv[c.pid]
+		if argv ~= nil and not c.ended and c.killed == nil then
+			table.insert(out, { child = c, argv = argv })
+		end
+	end
+	return out
+end
+
+-- TernNotices: notifications the host decided on, each counted once whether a window still has it waiting (kv
+-- "notices", state "new") or the host already posted it itself (osascript). The sum never moves when the host's
+-- fallback posts a waiting one.
+function fake.banners()
+	local n = 0
+	for _, c in ipairs(fake.calls) do
+		if c.key == "osascript" then
+			n += 1
+		end
+	end
+	for _, e in ipairs(fake.kv.notices or {}) do
+		if e.state == "new" then
+			n += 1
+		end
+	end
+	return n
+end
+
+-- ---------- DaemonEvents: the daemon's event stream ----------
+-- `tern events` (spawned) runs until killed or fake.events_exit(). fake.events_emit(ev) writes one JSON line to it
+-- (pane, by and conn as numbers, as Tern writes them), delivered on the next fake.advance. A new subscriber first
+-- hears every live pane's state (fake.set_status). The host's own `tern close` reaches the stream as a cli client's
+-- close (client_connected, pane_closed by it, client_left); fake.close_by_window(id) is a window (its inspect
+-- client conn) closing a pane.
+fake.events_child = nil -- { child, opts, finish } of the running `tern events`, nil when none runs
+fake.events_spawned = 0
+local next_conn = 200
+local function events_line(me, ev)
+	local copy = {}
+	for k, v in pairs(ev) do
+		if (k == "pane" or k == "by" or k == "conn") and type(v) == "string" then
+			v = tonumber(v)
+		end
+		copy[k] = v
+	end
+	local line = json.encode(copy)
+	fake.at(0, function()
+		if fake.events_child == me and me.opts.stdout ~= nil then
+			me.opts.stdout(line)
+		end
+	end)
+end
+function fake.events_attach(child, opts, finish)
+	local me = { child = child, opts = opts, finish = finish }
+	fake.events_child = me
+	fake.events_spawned += 1
+	local kill = child.kill
+	child.kill = function(self, signal)
+		if fake.events_child == me then
+			fake.events_child = nil
+		end
+		kill(self, signal)
+	end
+	local ids = {}
+	for id, b in pairs(fake.blocks) do
+		if b.status ~= nil and b.exited == nil then
+			ids[#ids + 1] = id
+		end
+	end
+	table.sort(ids)
+	for _, id in ipairs(ids) do
+		local s = fake.blocks[id].status
+		events_line(me, { event = "status_changed", pane = id, state = s.state, outcome = s.outcome })
+	end
+end
+function fake.events_emit(ev)
+	if fake.events_child ~= nil then
+		events_line(fake.events_child, ev)
+	end
+end
+-- The pane's status (what a new subscriber hears first) and, while the stream runs, its status_changed line.
+function fake.set_status(id, state, outcome)
+	id = tonumber(id)
+	fake.blocks[id].status = { state = state, outcome = outcome }
+	fake.events_emit({ event = "status_changed", pane = id, state = state, outcome = outcome })
+end
+-- The running `tern events` ends (the daemon stopped, say) with `status`.
+function fake.events_exit(status, stderr)
+	local me = fake.events_child
+	if me ~= nil then
+		fake.events_child = nil
+		fake.at(0, function()
+			me.finish(status or 1, stderr or "")
+		end)
+	end
+end
+function fake.events_cli_close(id)
+	next_conn += 1
+	fake.events_emit({ event = "client_connected", conn = next_conn, window = "", kind = "cli", since = 0, controls = false })
+	fake.events_emit({ event = "pane_closed", pane = id, by = next_conn })
+	fake.events_emit({ event = "client_left", conn = next_conn, window = "", kind = "cli", since = 0, controls = false })
+end
+-- Window `n` (fake.windows[n], inspect client conn n) closes pane `id`.
+function fake.close_by_window(id, n)
+	id = tonumber(id)
+	fake.remove_block(id)
+	fake.events_emit({ event = "pane_closed", pane = id, by = n or 1 })
+end
+
 function fake.calls_of(key)
 	local out = {}
 	for _, c in ipairs(fake.calls) do
