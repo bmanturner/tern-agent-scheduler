@@ -1,0 +1,4 @@
+PASS a 2 h sleep mid-run neither times the run out nor counts toward auto-pause
+PASS no_response counts only time awake
+PASS a stall where both clocks move on still times the run out
+PASS no errors

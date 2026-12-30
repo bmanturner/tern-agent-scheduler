@@ -1,0 +1,32 @@
+# Upgrade from the last release: its data and an open New job form carry over to this version.
+ready
+run "sleep 1" done
+# Replace what this version wrote on boot with a 0.12.3 data folder. Its unload still writes state.json
+# from memory when 0.12.3 loads next, so the fixture's jobs.json is what carries the job names.
+run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; rm -rf $D && mkdir -p $D && cp -R {{FIXTURES}}/data-0.12.3/. $D/" done
+plugins load {{OLD}}
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Nightly tests"
+key n
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='name'] .pf-in"
+type "typed-before-upgrade"
+wait 500
+shot form-before-upgrade
+plugins load {{REPO}}
+# Forms are sheets `plugins expect` can't read: a value, not the placeholder, in Name means the typed name came back.
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='name'] .pf-in .v"
+shot form-after-upgrade
+# The first Esc asks to discard the changed form, the second closes it.
+key Escape
+wait 500
+key Escape
+plugins expect "Nightly tests"
+plugins expect "Weekly audit"
+plugins expect "Docs link check"
+shot list-after-upgrade
+# The backup copies in batches on timer ticks after load, then meta.json is written.
+wait 2000
+tab 1
+run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; for i in 1 2 3 4 5 6 7 8 9 10; do [ -d $D/backups ] && [ -f $D/meta.json ] && break; sleep 0.5; done; ls -1p $D" done
+expect "backups/"
+expect "meta.json"

@@ -1,3 +1,4 @@
 PASS quoted folder saves
 PASS control characters refused
 PASS launch argv carries the folder
+PASS preamble names the folder exactly, in inline code

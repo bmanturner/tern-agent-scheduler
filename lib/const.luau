@@ -14,6 +14,7 @@ local const = {
 	PUMP_MS = 2000,
 	TICK_S = 15,
 	LIVE_TAIL_S = 15, -- session-tail refresh cadence for the manager's live run rows
+	CLOCK_SKEW_S = 20, -- wall and monotonic time apart by more than this across a pump: a clock change, or sleep
 	OBS_POLL_S = 3,
 	OBS_HEARTBEAT_S = 30,
 	OBS_STALE_S = 45,
@@ -28,6 +29,7 @@ local const = {
 	MAXRUN_DEFAULT_S = 1800,
 	MAXRUN_MAX_S = 28800,
 	MAXRUN_GRACE_S = 60,
+	MAXRUN_BACKSTOP_S = 86400, -- added to the limit for omp's own --max-time, which counts sleep: the host stops runs on awake time
 	EXIT_NEAR_LIMIT_S = 15,
 	-- observation thresholds
 	NEEDS_INPUT_S = 10,
@@ -35,7 +37,10 @@ local const = {
 	FINISH_CONFIRM_S = 6,
 	LAST_MESSAGE_MAX = 4096,
 	SUMMARY_MAX = 200,
-	JSONL_TAIL_BYTES = 1048576,
+	-- omp session files (lib/session_tail.luau)
+	SESSION_READ_BYTES = 4194304, -- the most new bytes one read takes; a longer backlog takes several reads
+	SESSION_LINE_MAX = 8388608, -- an unfinished line longer than this is dropped (its cost may then be missing)
+	SESSION_OVERLAP_BYTES = 256, -- bytes before a file's read offset read again, to notice a rewritten file
 	-- policy (defined in policy.luau)
 	ONTIME_S = policy.ONTIME_S,
 	MAX_SCAN = policy.MAX_SCAN,
@@ -69,6 +74,11 @@ local const = {
 	CAP_LEDGER = 131072,
 	CAP_SNAPSHOT = 131072,
 	WRITE_CAP_RATIO = 0.9,
+	-- backups/ (lib/meta.luau)
+	BACKUPS_KEEP = 3,
+	BACKUP_FILE_MAX = 16777216, -- read cap per copied file; a file tern.fs can't read is copied by /bin/cp
+	BACKUP_STEP_FILES = 16, -- files copied per timer tick, so a backup never holds the host for long
+	BACKUP_STEP_MS = 20,
 }
 
 const.INTENT_KINDS = {

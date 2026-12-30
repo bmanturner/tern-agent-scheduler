@@ -9,6 +9,8 @@ tern.ui = {
 local jobs, runner = __mods.jobs, __mods.runner
 local S = __mods.mgr_sheets
 fake.set_wall(fake.chicago(2026, 10, 12, 10, 0, 0))
+fake.write("plugin.toml", 'schema = 1\nid = "tern-agent-scheduler"\nversion = "0.12.4"\n')
+fake.write("/p/.tern-origin.json", '{"url":"https://github.com/bmanturner/tern-agent-scheduler","commit":"abc1234def5678abc1234def5678abc1234def56"}')
 runner.load()
 
 local function key(state, name, extra)
@@ -174,4 +176,21 @@ do
  key(state, "escape")
  assert(state.sheet == nil, "Esc closes the sheet")
  print("PASS open_setup opens Settings at Status; Esc closes")
+end
+
+-- g. Setup › Version: this copy's version and commit; Copy puts them on the clipboard with Tern's and omp's
+do
+ fake.advance(3000) -- tern and omp resolve
+ local state = fresh()
+ local copied, toasts = nil, {}
+ state.cx.copy = function(_, text) copied = text end
+ state.cx.toast = function(_, level, text, sub) table.insert(toasts, { level = level, text = text, sub = sub }) end
+ local r = row(state, "version")
+ assert(r.label == "Version" and r.hint == "Agent Scheduler 0.12.4 (abc1234)" and r.warning == nil, tostring(r.hint))
+ assert(r.control.k == "action" and r.control.act == "copy_version" and r.control.label == "Copy", "a Copy action")
+ S.event(state, { ev = "action", act = "copy_version" })
+ local want = "Agent Scheduler 0.12.4 (abc1234) · tern 1.0.7 (test) · omp/18.9.1"
+ assert(copied == want, tostring(copied))
+ assert(#toasts == 1 and toasts[1].level == "success" and toasts[1].text == "Copied" and toasts[1].sub == want, "toast")
+ print("PASS Setup shows the version and commit; Copy puts them on the clipboard with Tern's and omp's")
 end

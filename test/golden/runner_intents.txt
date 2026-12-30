@@ -13,5 +13,6 @@ PASS script_create without source
 PASS script_create refuses unknown and mistyped fields
 PASS script_create expired
 PASS carly_create still marked by Carly
+PASS creation banner only when the job's system notification is on
 PASS replies pruned
 PASS no errors

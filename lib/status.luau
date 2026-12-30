@@ -15,7 +15,8 @@ local status = {}
 local REFRESH_MS = 5000
 local FORCE_REFRESH_S = 60
 local STALL_MIN_S = 120
-local NEEDS_CHORD = "ctrl+alt+shift+a"
+-- How long a window's chord read stays trusted; a key bound in Settings › Keyboard shows up within it.
+local CHORD_TTL_S = 60
 local CMD_OPEN = "plugin.tern-agent-scheduler.open-manager"
 local CMD_NEEDS = "plugin.tern-agent-scheduler.go-to-needs-you"
 local CMD_RELOAD = "plugin.tern-agent-scheduler.reload"
@@ -394,6 +395,47 @@ function status.compute(snap: { [string]: any }?, hot: { [string]: any }?, now: 
 	return out
 end
 
+-- ---- key hints -------------------------------------------------------------------------------------
+
+type ChordRead = { chord: string, at: number }
+
+-- Per window key, then per action id: the first chord in effect ("" for none) and when it was read.
+local chords: { [string]: { [string]: ChordRead } } = {}
+
+-- The first chord in effect for action `cmd` in `cx`'s window, or nil. Tern leaves a plugin's default
+-- key out when its keymap already uses it (the PC keymap takes all of this plugin's), so the chord is
+-- read back from Tern, never assumed. Read at most once a minute per window, and only for a toast.
+function status.chord(cx: WindowCx, cmd: string, now: number): string?
+	local okw, wk = pcall(function()
+		return cx:window_key()
+	end)
+	local win = if okw and type(wk) == "string" then wk else ""
+	local per = chords[win]
+	if per == nil then
+		per = {}
+		chords[win] = per
+	end
+	local hit = per[cmd]
+	if hit == nil or now - hit.at >= CHORD_TTL_S or now < hit.at then
+		local ok, keys = pcall(function(): any
+			return cx.actions:describe(cmd).keys
+		end)
+		local first = if ok and type(keys) == "table" then keys[1] else nil
+		hit = { chord = if type(first) == "string" then first else "", at = now }
+		per[cmd] = hit :: ChordRead
+	end
+	local c = (hit :: ChordRead).chord
+	return if c ~= "" then c else nil
+end
+
+-- "Press <chord> to <does>.", or with no key in effect the palette command `title` and where to bind one.
+local function key_or_palette(chord: string?, does: string, title: string): string
+	if chord ~= nil then
+		return "Press " .. chord .. " to " .. does .. "."
+	end
+	return "To " .. does .. ", run “Agent Scheduler: " .. title .. "” from the palette, or bind a key to it in Settings › Keyboard."
+end
+
 -- ---- toasts from snapshot transitions --------------------------------------------------------------
 
 type Memo = {
@@ -440,9 +482,11 @@ local function next_text(at: any): string
 	return "manual only"
 end
 
--- Toasts for what changed since the previous call. The first call only records a baseline.
-function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: number): { Toast }
+-- Toasts for what changed since the previous call. The first call only records a baseline. `cx` is the
+-- window they show in, for the key that opens a run that needs you (nil: name the palette command).
+function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: number, cx: WindowCx?): { Toast }
 	local out: { Toast } = {}
+	local needs_sub: string? = nil -- built once, and only when a needs-you toast is due
 	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs else {}
 	local inflight: { any } = if type(snap.inflight) == "table" then snap.inflight else {}
 	local recent: { any } = if type(snap.recent) == "table" then snap.recent else {}
@@ -468,10 +512,14 @@ function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: numb
 			local id = tostring(r.run_id)
 			if r.state == "needs_input" and not memo.needs_toasted[id] then
 				memo.needs_toasted[id] = true
+				if needs_sub == nil then
+					local chord = if cx ~= nil then status.chord(cx, CMD_NEEDS, now) else nil
+					needs_sub = "Waiting for you. " .. key_or_palette(chord, "open it", "Go to run that needs you")
+				end
 				table.insert(out, {
 					level = "info",
 					text = tostring(r.job_name) .. " needs you",
-					sub = "Waiting for you. Press " .. NEEDS_CHORD .. " to open it.",
+					sub = needs_sub,
 				})
 			end
 			if memo.runs[id] == nil and not memo.had_history then
@@ -541,8 +589,12 @@ function status.diff(snap: { [string]: any }, hot: { [string]: any }?, now: numb
 	return out
 end
 
--- Test hook: forgets the toast baseline.
+local ready_shown = false
+
+-- Test hook: forgets the toast baseline, the ready toast and the chords read.
 function status.reset()
+	ready_shown = false
+	chords = {}
 	memo = {
 		primed = false,
 		runs = {},
@@ -595,7 +647,6 @@ end
 
 -- ---- timer + registration --------------------------------------------------------------------------
 
-local ready_shown = false
 local stall_toasted = false
 local last_key = ""
 local last_refresh = 0
@@ -627,10 +678,10 @@ function status.update(cx: WindowCx?, now: number)
 	if cx ~= nil then
 		if hot ~= nil and hot.welcome == true and not ready_shown then
 			ready_shown = true
-			cx:toast("info", "Agent Scheduler is ready.", "Press ctrl+alt+shift+m.")
+			cx:toast("info", "Agent Scheduler is ready.", key_or_palette(status.chord(cx, CMD_OPEN, now), "open the manager", "Open manager"))
 		end
 		if snap ~= nil then
-			for _, t in status.diff(snap, hot, now) do
+			for _, t in status.diff(snap, hot, now, cx) do
 				cx:toast(t.level, t.text, t.sub)
 			end
 		end

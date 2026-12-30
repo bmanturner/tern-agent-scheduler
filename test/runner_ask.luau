@@ -20,7 +20,7 @@ fake.override.git = function(argv)
 	elseif sub == "rev-list" then
 		return { status = 0, stdout = tostring(git.count) .. "\n", stderr = "", timed_out = false }
 	elseif sub == "log" then
-		return { status = 0, stdout = "bbbbbbb Dev Fix the parser\n", stderr = "", timed_out = false }
+		return { status = 0, stdout = "bbbbbbb Dev Fix the parser, see @docs/x.md (dev@example.com)\n", stderr = "", timed_out = false }
 	elseif sub == "diff" then
 		return { status = 0, stdout = " lib/x.luau | 2 +-\n", stderr = "", timed_out = false }
 	end
@@ -189,11 +189,13 @@ local b4 = p4:find("----- BEGIN UNTRUSTED DATA ", 1, true)
 local f4 = p4:find("bbbbbbb Dev Fix the parser", 1, true)
 local e4 = p4:find("----- END UNTRUSTED DATA ", 1, true)
 assert(b4 and f4 and e4 and b4 < f4 and f4 < e4, "commit subject inside an untrusted block")
+assert(p4:find("see ＠docs/x.md (dev@example.com)", 1, true) and not p4:find("@docs", 1, true), "the mention is neutralised, the email kept")
 assert(p4:find("## What the other conditions found", 1, true) and p4:find("### New commits (2)", 1, true), "context headings")
 local run4 = newest(cj)
 local trig4 = fake.read("/d/runs/" .. cj.id .. "/" .. run4.run_id .. "/trigger.md")
 assert(trig4:find("Fix the parser", 1, true) and trig4:find("the parser fix needs review", 1, true), "trigger.md has both")
-print("PASS commits + ask: commit subjects reach the prompt as untrusted data")
+assert(trig4:find("see ＠docs/x.md", 1, true) and not trig4:find("@docs", 1, true), "trigger.md carries no mention")
+print("PASS commits + ask: commit subjects reach the prompt as untrusted data, @ mentions as ＠")
 
 -- 5. unclear answer and timeout: blocked/cond_error, alert once per incident
 local uj = jobs.create({ name = "unclear", prompt = "x", when = "manual", cwd = "/home/u/proj", only_when = { ask = { prompt = QUESTION } } }, "do it", "user", os.time())

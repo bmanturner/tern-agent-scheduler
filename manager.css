@@ -72,7 +72,6 @@
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-extra { position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 30px 12px; background: var(--bg-6); box-shadow: inset 0 1px 0 var(--l2); }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-role='tas.settings-keys'] { font-size: 12px; line-height: 1.4; color: var(--t3); }
 
-.sf-region[data-surface='plugin.tern-agent-scheduler.manager'] { --sf-sel: rgb(from var(--accent) r g b / 8%); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.split'] { align-items: flex-start; min-width: 0; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.timeline'],
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { flex: 1 1 0; min-width: 0; }

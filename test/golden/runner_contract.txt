@@ -1,0 +1,101 @@
+plugin tern-agent-scheduler
+block manager kind tern-agent-scheduler.manager
+manager args {"list"}
+manager args {"list", cwd}
+manager args {"settings", cwd}
+manager args {"new", cwd, prompt}
+opens {"list", cwd} from open-manager
+opens {"settings", cwd} from settings
+opens {"new", cwd} from new-job
+opens {"new", cwd, prompt} from new-job-from-selection
+opens {"new", cwd} from files button new-job
+command go-to-needs-you keys ctrl+alt+shift+a
+command new-job keys ctrl+alt+shift+j
+command new-job-from-selection
+command open-manager keys ctrl+alt+shift+m ctrl+alt+shift+s
+command reload
+command run-job-now keys ctrl+alt+shift+r
+command settings
+files button new-job
+action plugin.tern-agent-scheduler.go-to-needs-you
+action plugin.tern-agent-scheduler.open-manager
+action plugin.tern-agent-scheduler.reload
+widget tern-agent-scheduler/status
+carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean}
+carly job_check (name: string) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}
+carly job_pause (name: string, paused: boolean) -> string
+carly job_run (name: string) -> string
+carly jobs_list () -> {{name: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string}}
+carly jobs_pause_all (paused: boolean) -> string
+intent ack_failed
+intent carly_create
+intent check_conditions
+intent focus_manager
+intent focus_run
+intent obs
+intent open_run
+intent pause
+intent pause_all
+intent resume
+intent resume_all
+intent roles_request
+intent run_now
+intent script_create
+intent session_ended
+intent stop_run
+script_create fields expires folder format kind name only_when prompt quiet_ok reply role source when
+script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
+run-pane marker @.-/runs/(j_[%w]+)/(r_[%w_]+)/prompt%.md
+reopen session pattern /runs/(j_[%w]+)/(r_[%w_]+)/session/
+job id j_ + 8 of [a-z0-9]
+run id r_abcdefgh_1791961200
+manual run id r_abcdefgh_1791961200_ + 4 of [a-z0-9]
+fixture files jobs.json ledger/j_nightly1.jsonl prompts/j_broken01.md prompts/j_docslnk1.md prompts/j_nightly1.md prompts/j_scriptg1.md prompts/j_weekly01.md settings.json state.json
+load: ok
+job Nightly tests (j_nightly1): active, cron 0 2 * * 1-5, approval yolo, quiet_ok true, 21 keys, nothing lost
+job Weekly audit (j_weekly01): paused, cron 0 9 * * 1, approval write, quiet_ok nil, 20 keys, nothing lost
+job Docs link check (j_docslnk1): manual only, manual, approval yolo, quiet_ok false, 22 keys, nothing lost
+job Script gated (j_scriptg1): active, cron 0 8 * * *, approval always_ask, quiet_ok nil, 21 keys, nothing lost
+job Broken job (j_broken01): needs fixing: Missing or invalid schedule.
+state j_docslnk1: 4 keys, nothing lost
+state j_nightly1: 7 keys, nothing lost
+state j_scriptg1: 6 keys, nothing lost
+state j_weekly01: 5 keys, nothing lost
+settings: 21 keys, nothing lost
+in flight r_nightly1_1791986100_k3v9: running, manual
+ledger j_nightly1: 8 runs kept (failed 1, finished 4, missed 1, running 1, skipped 1; quiet 1)
+prompts: 5 kept
+pin Script gated: ck1:45252e007255cc0b kept
+saved jobs.json: as 0.12.3 wrote it
+saved state.json: as 0.12.3 wrote it, apart from saved_at
+saved settings.json: as 0.12.3 wrote it
+saved ledger: as 0.12.3 wrote it
+Broken job kept raw: true
+Broken job state kept: true
+load: ok
+load → save → load: stable, digest 4bc70ed0fe3378d0
+pin Script gated after saving: ck1:45252e007255cc0b
+ck1 pin, unchanged script: pass, your check said yes: "queue has work"
+ck1 pin, changed script: error, your check ./scripts/gate.sh changed since you approved it. Open Edit and save to approve it again (check_changed)
+check ran 1 time
+script_create reply approval folder format job_id name next next_at ok only_when quiet_ok role source when
+script_create error reply error format ok: Unknown field “approval”.
+run-pane marker finds the run: true
+reopen pattern finds the run's sessions: true
+data cache.json
+data cache.json.bak
+data intents/
+data jobs.json
+data jobs.json.bak
+data ledger/j_<job>.jsonl
+data ledger/j_<job>.jsonl.bak
+data prompts/j_<job>.md
+data replies/<reply>.json
+data runs/j_<job>/r_<run>/omp.yml
+data runs/j_<job>/r_<run>/preamble.md
+data runs/j_<job>/r_<run>/prompt.md
+data snapshot.json
+data state.json
+data state.json.bak
+kv hot
+PASS no errors

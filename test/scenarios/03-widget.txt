@@ -1,0 +1,17 @@
+# The status widget in the widget bar, with its card pinned open. The widget stays hidden with no jobs,
+# so this adds a daily job first.
+ready
+run "sleep 1" done
+carly lua "local _ = plugins['tern-agent-scheduler'].job_add('Morning check', 'Check the repo for failing tests', 'daily 9am', '/tmp') return 'sent'"
+carly last "sent"
+carly close
+# `plugins expect` lets virtual time run until the host has taken the job.
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Morning check"
+widgets set tern-agent-scheduler/status
+# The host refreshes the widget on its pump.
+wait 3000
+shot widget-bar
+widgets card tern-agent-scheduler/status
+expect-node ".wgc"
+shot widget-card

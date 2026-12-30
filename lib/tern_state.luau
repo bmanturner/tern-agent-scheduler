@@ -1,28 +1,37 @@
 --!strict
--- lib/tern_state.luau : the one reader of `tern ls --json` / `tern inspect --json` (LA §2.0, R14). Sessions, blocks,
--- liveness. Ids are turned into strings BEFORE decoding. A block is "ours" only when it was started as a shell
--- `-c '<omp command>'` (Tern lists the argv as {"-c", cmd}, or {"-l", "-c", cmd} for a login shell) whose
--- command carries `/runs/<job>/<run>/prompt.md` (V29): after a daemon restart a pane keeps its block id but
--- becomes a bare shell (no "-c") while `command` still shows the old command line, so `command` is never used
--- for ownership.
+-- lib/tern_state.luau : the one reader of `tern ls --json` / `tern inspect --json` (LA §2.0, R14). Sessions, blocks
+-- (in tabs, parked, or detached), liveness. Ids are turned into strings BEFORE decoding. A block belongs to a run when
+-- it was started as a shell `-c '<omp command>'` (Tern lists the argv as {"-c", cmd}, or {"-l", "-c", cmd} for a
+-- login shell) whose command carries `@…/runs/<job>/<run>/prompt.md` (V29), or when the omp it runs reported a
+-- session file in `…/runs/<job>/<run>/session/` (`tern inspect`'s panes). After a daemon restart a pane keeps its
+-- block id: a hidden omp pane comes back asleep with its argv, a shown one comes back running Tern's reopen command
+-- (no marker; its session file still names the run), and a pane with nothing to resume comes back a bare shell.
+-- `command` keeps showing the old line, so it is never used for ownership.
 -- Sessions belong to one window, and the host has no window of its own: without `--window KEY` every `tern`
 -- command acts on the first window. snapshot_all reads every window, so a block knows the window it lives in.
 local bins = require("./bins")
 
 export type Block = {
 	id: string,
-	session: string,
-	tab: string,
+	session: string?, -- nil for a detached pane
+	tab: string?, -- nil for a parked or detached pane
 	tab_shown: boolean,
 	session_shown: boolean,
+	parked: boolean?, -- among its session's parked panes: in no tab, its program still running
+	detached: boolean?, -- the daemon runs it, but no tab holds it and no session parks it
 	cwd: string?,
 	command: string?,
 	args: { string }?,
 	live: boolean?,
 	exited: number?,
-	focused: boolean?,
+	focused: boolean?, -- its tab's focused block, shown or not: tern_state.user_focus says if someone sees it
+	hibernated: boolean?, -- asleep: its program stopped until something wakes the pane
 	keep_open: boolean?,
 	title: string?,
+	omp_session_file: string?, -- `tern inspect` only: the session file the omp it runs reported
+	working: boolean?, -- `tern inspect` only: its program says it is mid-work or waiting on its user
+	quiet_ms: number?, -- `tern inspect` only: since its program last wrote output
+	run_key: string?, -- "<job>/<run>" it belongs to: by its launch marker, else by its omp session file
 	window: string?, -- the window key whose sessions hold it; nil when only the first window was read
 	[string]: any,
 }
@@ -30,8 +39,9 @@ export type State = {
 	sessions: { any },
 	session_ids: { [string]: string }, -- session name -> id (string)
 	blocks: { [string]: Block },
-	by_run: { [string]: Block }, -- "<job>/<run>" -> block
-	windows: { string }, -- keys of the open windows (`tern inspect` only; empty from `tern ls`)
+	by_run: { [string]: Block }, -- "<job>/<run>" -> its pane: the one carrying the launch marker, else the lowest id
+	windows: { string }, -- keys of the attached windows (`tern inspect` only; empty from `tern ls`)
+	panes: { [string]: any }?, -- pane id -> what `tern inspect` reports about it (nil from `tern ls`)
 }
 
 local tern_state = {}
@@ -56,6 +66,76 @@ function tern_state.marker(b: any): string?
 		return nil
 	end
 	return job .. "/" .. run
+end
+
+-- omp writes a run's session in the run's `--session-dir`: `<data>/runs/<job>/<run>/session/<file>.jsonl`.
+local SESSION = "/runs/(j_[%w]+)/(r_[%w_]+)/session/[^/]+%.jsonl$"
+
+-- Run key ("<job>/<run>") whose session file the omp in `b` reported (`tern inspect`), or nil. It survives a daemon
+-- restart, unlike the marker on a pane Tern relaunched; omp reports it only once its session is under way, so the
+-- marker stays the early proof.
+function tern_state.session_key(b: any): string?
+	local file = b.omp_session_file
+	if type(file) ~= "string" then
+		return nil
+	end
+	local job, run = file:match(SESSION)
+	if job == nil then
+		return nil
+	end
+	return job .. "/" .. run
+end
+
+-- True when someone sees `b` with focus: its tab's focused block, in the shown tab of the shown session, in an
+-- attached window. Tern reports `focused` for every tab, and keeps the shown flags the last window left, so with no
+-- window attached no pane counts (from `tern ls` alone attachment is unknown: none counts either).
+function tern_state.user_focus(st: State, b: Block): boolean
+	return b.focused == true and b.tab_shown and b.session_shown and b.window ~= nil and table.find(st.windows, b.window) ~= nil
+end
+
+-- `tern inspect`'s facts about a pane, onto its block.
+local function annotate(b: Block, p: any)
+	if type(p) ~= "table" then
+		return
+	end
+	if type(p.omp_session_file) == "string" and p.omp_session_file ~= "" then
+		b.omp_session_file = p.omp_session_file
+	end
+	if p.hibernated == true then
+		b.hibernated = true
+	end
+	if type(p.working) == "boolean" then
+		b.working = p.working
+	end
+	if type(p.quiet_ms) == "number" then
+		b.quiet_ms = p.quiet_ms
+	end
+end
+
+-- Labels every block with the run it belongs to (run_key) and rebuilds by_run: a pane carrying the launch marker
+-- wins over one that only holds a session file of the run (a copy someone reopened), then the lowest id.
+local function index(st: State)
+	st.by_run = {}
+	local marked: { [string]: boolean } = {}
+	local panes = st.panes
+	for id, b in pairs(st.blocks) do
+		annotate(b, if panes ~= nil then panes[id] else nil)
+		local key = tern_state.marker(b)
+		local by_marker = key ~= nil
+		key = key or tern_state.session_key(b)
+		b.run_key = key
+		if key ~= nil then
+			local cur = st.by_run[key]
+			if
+				cur == nil
+				or (by_marker and not marked[key])
+				or (by_marker == marked[key] and (tonumber(id) or 0) < (tonumber(cur.id) or 0))
+			then
+				st.by_run[key] = b
+				marked[key] = by_marker
+			end
+		end
+	end
 end
 
 -- `argv` with `--window KEY` added (before a `--` command separator, else at the end); unchanged for nil.
@@ -89,7 +169,7 @@ end
 -- Parses `tern ls --json` or `tern inspect --json` stdout into a State; nil when it is not decodable.
 -- Every block is labelled with `window`.
 function tern_state.parse(stdout: string, window: string?): State?
-	local s = stdout:gsub('("id"%s*:%s*)(%d+)', '%1"%2"')
+	local s = stdout:gsub('("id"%s*:%s*)(%d+)', '%1"%2"'):gsub('("pane"%s*:%s*)(%d+)', '%1"%2"')
 	local ok, j = pcall(function()
 		return (tern :: any).json.decode(s)
 	end)
@@ -106,22 +186,16 @@ function tern_state.parse(stdout: string, window: string?): State?
 			end
 		end
 	end
-	-- sessions no window currently shows are listed apart (`detached`); they still hold our panes
-	local all: { any } = {}
-	for _, se in ipairs(j.sessions) do
-		table.insert(all, se)
-	end
-	if type(j.detached) == "table" then
-		for _, se in ipairs(j.detached) do
-			if type(se) == "table" and type(se.tabs) == "table" then
-				if se.shown == nil then
-					se.shown = false
-				end
-				table.insert(all, se)
+	if type(j.panes) == "table" then
+		local panes: { [string]: any } = {}
+		for _, p in ipairs(j.panes) do
+			if type(p) == "table" and p.pane ~= nil then
+				panes[tostring(p.pane)] = p
 			end
 		end
+		st.panes = panes
 	end
-	for _, se in ipairs(all) do
+	for _, se in ipairs(j.sessions) do
 		if type(se.name) == "string" and st.session_ids[se.name] == nil then
 			st.session_ids[se.name] = tostring(se.id)
 		end
@@ -130,13 +204,26 @@ function tern_state.parse(stdout: string, window: string?): State?
 				b.session, b.tab, b.tab_shown, b.session_shown = se.name, tostring(tab.id), tab.shown == true, se.shown == true
 				b.window = window
 				st.blocks[b.id] = b
-				local key = tern_state.marker(b)
-				if key ~= nil then
-					st.by_run[key] = b
-				end
+			end
+		end
+		-- parked panes left every tab; their programs keep running
+		for _, b in ipairs(se.parked or {}) do
+			b.session, b.tab_shown, b.session_shown, b.parked = se.name, false, se.shown == true, true
+			b.window = window
+			st.blocks[b.id] = b
+		end
+	end
+	-- panes the daemon runs that no tab holds and no session parks
+	if type(j.detached) == "table" then
+		for _, b in ipairs(j.detached) do
+			if type(b) == "table" and b.id ~= nil then
+				b.tab_shown, b.session_shown, b.detached = false, false, true
+				b.window = window
+				st.blocks[b.id] = b
 			end
 		end
 	end
+	index(st)
 	return st
 end
 
@@ -209,10 +296,8 @@ function tern_state.snapshot_all(tern_bin: string, cb: (State?, any) -> ())
 					for id, b in pairs(part.blocks) do
 						first.blocks[id] = b
 					end
-					for k, b in pairs(part.by_run) do
-						first.by_run[k] = b
-					end
 				end
+				index(first) -- the other windows' blocks get what `tern inspect` reports about their panes
 				cb(first)
 			end, key)
 		end

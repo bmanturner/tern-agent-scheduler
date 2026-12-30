@@ -385,11 +385,28 @@ end
 local APPROVALS = { yolo = true, write = true, always_ask = true, read_only = true }
 local KINDS = { manual = true, cron = true, interval = true, once = true }
 
+-- The features a stored job's `requires` list may name. A newer Agent Scheduler lists one there when a job depends
+-- on it (anything that limits or redirects its runs); a version that doesn't know it never runs the job. None yet.
+validate.KNOWN_FEATURES = {} :: { [string]: boolean }
+-- The needs-fixing reason of such a job (the manager words its hint by it).
+validate.NEWER_JOB = "Made with a newer Agent Scheduler. Update Agent Scheduler to run it."
+
 -- Structural check of a stored job (load time). Returns an error sentence or nil. Does NOT re-run the
 -- "already passed" or uniqueness rules, so an expired one-shot stays valid.
 function validate.stored(job: any): string?
 	if type(job) ~= "table" then
 		return "Not a job."
+	end
+	-- first: a job from a newer version may fail the checks below for the same reason
+	if job.requires ~= nil then
+		if type(job.requires) ~= "table" then
+			return validate.NEWER_JOB
+		end
+		for _, feature in job.requires do
+			if type(feature) ~= "string" or validate.KNOWN_FEATURES[feature] ~= true then
+				return validate.NEWER_JOB
+			end
+		end
 	end
 	if type(job.id) ~= "string" or not job.id:match("^j_[a-z0-9]+$") or #job.id ~= 10 then
 		return "Invalid job id."

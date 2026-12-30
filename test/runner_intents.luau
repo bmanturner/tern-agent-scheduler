@@ -211,6 +211,17 @@ assert(cj.created_by == "carly" and cj.created_source == nil, "carly job marked 
 assert(tostring(last_notice()):sub(1, #"Carly scheduled ") == "Carly scheduled ", "carly notification: " .. tostring(last_notice()))
 print("PASS carly_create still marked by Carly")
 
+-- The creation banner follows the new job's system_notification once defaults apply: off, no banner.
+assert(jobs.set_settings({ defaults = { system_notification = false } }))
+local n_banners = #fake.calls_of("osascript")
+local sq = script("sssssssssss9", { source = "ci-bot", name = "no-banner-script", prompt = "p", when = "daily 12:00", folder = "/home/u/proj" })
+assert(sq and sq.ok == true and jobs.get(sq.job_id).system_notification == false, "script job made without a banner: " .. tern.json.encode(sq))
+local cq = carly("mmmmmmmmmmmm", { name = "no-banner-carly", prompt = "p", when = "daily 13:00", folder = "/home/u/proj" })
+assert(cq and cq.ok == true and jobs.get(cq.job_id).system_notification == false, "carly job made without a banner: " .. tern.json.encode(cq))
+assert(#fake.calls_of("osascript") == n_banners, "no creation banner while system notifications are off")
+assert(jobs.set_settings({ defaults = { system_notification = true } }))
+print("PASS creation banner only when the job's system notification is on")
+
 -- replies are pruned after REPLY_TTL_S
 assert(#tern.fs.list("/d/replies") > 0, "replies exist")
 intents.prune(os.time())

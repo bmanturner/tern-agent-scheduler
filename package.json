@@ -1,5 +1,5 @@
 {
   "private": true,
-  "scripts": { "test": "bun test/check.ts" },
-  "devDependencies": { "luau-web": "*" }
+  "scripts": { "test": "bun test/check.ts", "test:tern": "bun test/tern.ts" },
+  "devDependencies": { "luau-web": "1.5.1" }
 }

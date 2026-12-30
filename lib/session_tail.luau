@@ -1,7 +1,12 @@
 --!strict
--- lib/session_tail.luau : end-of-run facts from omp's session JSONL (LA §8.6), read asynchronously with
--- `/usr/bin/tail -c 1048576` through tern.process.run (never a large synchronous fs.read in the host).
--- Layout (verified): `<run>/session/<ISO>_<id>.jsonl` flat; ignore names starting with "." (lock files).
+-- lib/session_tail.luau : run facts from omp's session JSONL (LA §8.6), read asynchronously through
+-- tern.process.run (never a large synchronous fs.read in the host). A Reader keeps a byte offset per file, so each
+-- read takes only what omp wrote since the last one (`/usr/bin/tail -c +<offset>`). It reads the run's session file
+-- and the subagent transcripts beside it, and sums every cost omp records there: each assistant reply's
+-- `usage.cost.total` and each `model_usage` side request (titles, predictions, recaps, …).
+-- Layout (verified): `<run>/session/<ISO>_<id>.jsonl` flat; ignore names starting with "." (lock files). Subagents:
+-- `<session file without .jsonl>/<id>.jsonl`, nested ones as `<id>.<child>.jsonl`; `changes.jsonl` there is omp's
+-- edit journal, not a transcript.
 local const = require("./const")
 
 export type Facts = {
@@ -12,11 +17,47 @@ export type Facts = {
 	failed_reason: string?,
 	cost: number?,
 	cost_approx: boolean,
+	cost_scope: string?, -- "all": the session and its subagent transcripts, side requests included
 	completed_turn: boolean,
 	tools: number,
 	requests: number,
 	tool: { id: string?, name: string, detail: string? }?, -- last toolCall with no later toolResult
 	quiet: boolean?,
+}
+
+type Call = { id: string?, name: string, detail: string? }
+
+-- What the run's own transcript says so far.
+type Transcript = {
+	session_id: string?,
+	pending: { Call }, -- tool calls with no result yet, oldest first
+	tools: number,
+	requests: number,
+	last_text: string?,
+	last_is_final: boolean,
+	model_error: string?,
+}
+
+-- How far one file has been read, and the cost found in it.
+type FileState = {
+	offset: number, -- bytes taken so far, a carried partial line included
+	carry: string, -- an unfinished last line, completed by a later read
+	sig: string, -- the bytes just before `offset`, read again to notice a file that was rewritten
+	skip: boolean, -- dropping a line too long to hold, up to its end
+	cost: number,
+	costed: boolean, -- a cost entry was seen
+	lost: boolean, -- a line was dropped, so the cost may be short
+	t: Transcript?, -- the run's own session file only
+}
+
+-- A run's reading state, kept between reads. A new Reader (after a reload) reads every file from the start once.
+export type Reader = {
+	dir: string, -- the run's session folder
+	main: string?, -- the run's session file, once chosen
+	files: { [string]: FileState },
+	order: { string }, -- file paths in the order first read, the session file first
+	busy: boolean,
+	queued: { (Facts?, string?) -> () }, -- asked for while a read ran; served by one more read after it
 }
 
 local session_tail = {}
@@ -177,133 +218,399 @@ local function text_of(content: any): (string, boolean)
 	return table.concat(parts, "\n"), tool
 end
 
--- Parses the tail text (pure; exposed for tests).
-function session_tail.parse(text: string, truncated: boolean, file: string): Facts
-	local facts: Facts = { session_file = file, cost_approx = truncated, completed_turn = false, tools = 0, requests = 0 }
-	local pending: { { id: string?, name: string, detail: string? } } = {}
+-- ---------- one transcript ----------
+
+local PENDING_MAX = 32 -- tool calls kept while they wait for a result; only the newest is shown
+local HEAD_BYTES = 512 -- a message line's start: omp writes its role (and a tool result's call id) there
+
+local function new_transcript(): Transcript
+	return { pending = {}, tools = 0, requests = 0, last_is_final = false }
+end
+
+local function new_file(main: boolean): FileState
+	return {
+		offset = 0,
+		carry = "",
+		sig = "",
+		skip = false,
+		cost = 0,
+		costed = false,
+		lost = false,
+		t = if main then new_transcript() else nil,
+	}
+end
+
+local function reset(fs: FileState)
+	fs.offset, fs.carry, fs.sig, fs.skip = 0, "", "", false
+	fs.cost, fs.costed, fs.lost = 0, false, false
+	if fs.t ~= nil then
+		fs.t = new_transcript()
+	end
+end
+
+local function add_cost(fs: FileState, usage: any)
+	if type(usage) == "table" and type(usage.cost) == "table" and type(usage.cost.total) == "number" then
+		fs.cost += usage.cost.total
+		fs.costed = true
+	end
+end
+
+local function on_assistant(t: Transcript, msg: any)
+	t.requests += 1
+	if type(msg.content) == "table" then
+		for _, c in ipairs(msg.content) do
+			if type(c) == "table" and c.type == "toolCall" then
+				t.tools += 1
+				local tname = if type(c.name) == "string" then c.name else "tool"
+				-- omp records a human-readable `intent` ("Reading model role settings") on each
+				-- call; it reads better than raw arguments, which stay the fallback.
+				local intent = if type(c.intent) == "string" then tool_detail(tname, { intent = c.intent }) else nil
+				table.insert(t.pending, {
+					id = if type(c.id) == "string" then c.id else nil,
+					name = tname,
+					detail = intent or tool_detail(tname, c.arguments),
+				})
+				if #t.pending > PENDING_MAX then
+					table.remove(t.pending, 1)
+				end
+			end
+		end
+	end
+	local text, tool = text_of(msg.content)
+	if text ~= "" then
+		t.last_text = text
+	end
+	t.last_is_final = (not tool) and text ~= ""
+	t.model_error = nil
+	if msg.stopReason == "error" or (msg.stopReason == "aborted" and text == "") then
+		local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
+		t.model_error = clip(if why ~= "" then why else "the model request failed", const.SUMMARY_MAX)
+		t.last_is_final = false
+	end
+end
+
+-- Any other message means the assistant's reply is no longer the last word; a tool result also settles its call.
+local function on_message(t: Transcript, role: string?, rid: string?, rname: string?)
+	if role == "toolResult" then
+		for i, p in ipairs(t.pending) do
+			if (rid ~= nil and p.id == rid) or (rid == nil and (rname == nil or p.name == rname)) then
+				table.remove(t.pending, i)
+				break
+			end
+		end
+	end
+	t.last_is_final = false
+	t.model_error = nil
+end
+
+-- One complete line, text[i..j]. omp writes `{"type":"<kind>"` first, so that prefix tells what a line is and only
+-- lines that can matter are decoded. A tool result (most of a transcript's bytes) is read from its head alone. A
+-- line in another key order is decoded whole.
+local function take(fs: FileState, text: string, i: number, j: number)
+	local t = fs.t
+	local kind = string.match(text, '^{"type":"([%w_]+)"', i)
+	if kind == "message" then
+		local head = string.sub(text, i, math.min(j, i + HEAD_BYTES - 1))
+		local role = string.match(head, '"message":{"role":"(%a+)"')
+		if role == "toolResult" then
+			if t == nil then
+				return
+			end
+			local rid, rname = string.match(head, '"role":"toolResult","toolCallId":"([^"\\]*)","toolName":"([^"\\]*)"')
+			if rid ~= nil then
+				on_message(t, role, rid, rname)
+				return
+			end
+		elseif role ~= nil and role ~= "assistant" then
+			if t ~= nil then
+				on_message(t, role, nil, nil)
+			end
+			return
+		end
+	elseif kind ~= nil and kind ~= "model_usage" and (kind ~= "session" or t == nil) then
+		return -- titles, model changes, custom entries, …: nothing a run's facts use
+	end
+	local ok, m = pcall(function()
+		return (tern :: any).json.decode(string.sub(text, i, j))
+	end)
+	if not ok or type(m) ~= "table" then
+		return
+	end
+	if m.type == "model_usage" then
+		add_cost(fs, m.usage)
+	elseif m.type == "message" and type(m.message) == "table" then
+		local msg = m.message
+		if msg.role == "assistant" then
+			add_cost(fs, msg.usage)
+			if t ~= nil then
+				on_assistant(t, msg)
+			end
+		elseif t ~= nil then
+			on_message(
+				t,
+				if type(msg.role) == "string" then msg.role else nil,
+				if type(msg.toolCallId) == "string" then msg.toolCallId else nil,
+				if type(msg.toolName) == "string" then msg.toolName else nil
+			)
+		end
+	elseif m.type == "session" and t ~= nil and type(m.id) == "string" then
+		t.session_id = m.id
+	end
+end
+
+local function facts_from(file: string, t: Transcript, cost: number?, approx: boolean): Facts
 	local name = file:match("([^/]+)$") or file
-	facts.session_id = name:match("_([^_]+)%.jsonl$")
-	local cost, any_cost = 0, false
-	local first = true
-	local last_text: string? = nil
-	local last_is_final = false
-	local model_error: string? = nil
-	for line in text:gmatch("[^\n]+") do
-		if first then
-			first = false
-			if truncated then
-				continue -- partial first line
-			end
-		end
-		if line:sub(1, 15) == '{"type":"title"' then
-			continue
-		end
-		local ok, m = pcall(function()
-			return (tern :: any).json.decode(line)
-		end)
-		if not ok or type(m) ~= "table" then
-			continue
-		end
-		if m.type == "session" and type(m.id) == "string" then
-			facts.session_id = m.id
-		elseif m.type == "message" and type(m.message) == "table" then
-			local msg = m.message
-			if msg.role == "assistant" then
-				facts.requests += 1
-				if type(msg.content) == "table" then
-					for _, c in ipairs(msg.content) do
-						if type(c) == "table" and c.type == "toolCall" then
-							facts.tools += 1
-							local tname = if type(c.name) == "string" then c.name else "tool"
-							-- omp records a human-readable `intent` ("Reading model role settings") on each
-							-- call; it reads better than raw arguments, which stay the fallback.
-							local intent = if type(c.intent) == "string" then tool_detail(tname, { intent = c.intent }) else nil
-							table.insert(pending, {
-								id = if type(c.id) == "string" then c.id else nil,
-								name = tname,
-								detail = intent or tool_detail(tname, c.arguments),
-							})
-						end
-					end
-				end
-				local t, tool = text_of(msg.content)
-				local c = type(msg.usage) == "table" and type(msg.usage.cost) == "table" and msg.usage.cost.total or nil
-				if type(c) == "number" then
-					cost += c
-					any_cost = true
-				end
-				if t ~= "" then
-					last_text = t
-				end
-				last_is_final = (not tool) and t ~= ""
-				model_error = nil
-				if msg.stopReason == "error" or (msg.stopReason == "aborted" and t == "") then
-					local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
-					model_error = clip(if why ~= "" then why else "the model request failed", const.SUMMARY_MAX)
-					last_is_final = false
-				end
-			else
-				if msg.role == "toolResult" then
-					local rid = if type(msg.toolCallId) == "string" then msg.toolCallId else nil
-					local rname = if type(msg.toolName) == "string" then msg.toolName else nil
-					for i, p in ipairs(pending) do
-						if (rid ~= nil and p.id == rid) or (rid == nil and (rname == nil or p.name == rname)) then
-							table.remove(pending, i)
-							break
-						end
-					end
-				end
-				last_is_final = false
-				model_error = nil
-			end
-		end
-	end
-	facts.tool = pending[#pending]
-	if any_cost then
-		facts.cost = cost
-	end
-	facts.completed_turn = last_is_final
-	if last_text ~= nil then
-		facts.last_message = clip(last_text, const.LAST_MESSAGE_MAX)
-		local summary, failed, quiet = session_tail.summarize(last_text)
+	local facts: Facts = {
+		session_file = file,
+		session_id = t.session_id or name:match("_([^_]+)%.jsonl$"),
+		cost = cost,
+		cost_approx = approx,
+		completed_turn = t.last_is_final,
+		tools = t.tools,
+		requests = t.requests,
+		tool = t.pending[#t.pending],
+	}
+	if t.last_text ~= nil then
+		facts.last_message = clip(t.last_text, const.LAST_MESSAGE_MAX)
+		local summary, failed, quiet = session_tail.summarize(t.last_text)
 		facts.summary = summary
 		facts.failed_reason = failed
 		facts.quiet = quiet
 	end
-	if model_error ~= nil then
+	if t.model_error ~= nil then
 		-- the model call itself failed; an earlier narration message is not the outcome
 		facts.quiet = nil
-		facts.failed_reason = model_error
-		facts.summary = model_error
+		facts.failed_reason = t.model_error
+		facts.summary = t.model_error
 		facts.completed_turn = true
 	end
 	return facts
 end
 
--- cb(Facts) or cb(nil, why). `run_dir` is the absolute run directory.
-function session_tail.read(run_dir: string, cb: (Facts?, string?) -> ())
-	local sdir = run_dir .. "/session"
-	local name = newest_session_file(sdir)
-	if name == nil then
-		return cb(nil, "no session file")
+-- Parses session text (pure; exposed for tests). `truncated`: the text starts mid-line.
+function session_tail.parse(text: string, truncated: boolean, file: string): Facts
+	local fs = new_file(true)
+	local n = #text
+	local i = 1
+	if truncated then
+		i = (string.find(text, "\n", 1, true) or n) + 1
 	end
-	local file = sdir .. "/" .. name
-	local ok, err = pcall(function()
+	while i <= n do
+		local nl = string.find(text, "\n", i, true) or (n + 1)
+		if nl > i then
+			take(fs, text, i, nl - 1)
+		end
+		i = nl + 1
+	end
+	return facts_from(file, fs.t :: Transcript, if fs.costed then fs.cost else nil, truncated)
+end
+
+-- ---------- incremental reading ----------
+
+-- Takes the complete lines of text[from..] into fs, after finishing the line carried over from the last read, and
+-- carries the unfinished last one. Starts no line past SESSION_READ_BYTES; returns the index of the last byte taken.
+local function consume(fs: FileState, text: string, from: number): number
+	local n = #text
+	local i = from
+	if fs.carry ~= "" or fs.skip then
+		local nl = string.find(text, "\n", i, true)
+		if nl == nil then
+			if not fs.skip then
+				fs.carry ..= string.sub(text, i)
+				if #fs.carry > const.SESSION_LINE_MAX then
+					fs.carry, fs.skip, fs.lost = "", true, true
+				end
+			end
+			return n
+		end
+		if not fs.skip then
+			local line = fs.carry .. string.sub(text, i, nl - 1)
+			take(fs, line, 1, #line)
+		end
+		fs.carry, fs.skip = "", false
+		i = nl + 1
+	end
+	local stop = from + const.SESSION_READ_BYTES
+	while i <= n do
+		if i >= stop then
+			return i - 1 -- the rest in another read
+		end
+		local nl = string.find(text, "\n", i, true)
+		if nl == nil then
+			if n - i + 1 > const.SESSION_LINE_MAX then
+				fs.skip, fs.lost = true, true
+			else
+				fs.carry = string.sub(text, i)
+			end
+			return n
+		end
+		if nl > i then
+			take(fs, text, i, nl - 1)
+		end
+		i = nl + 1
+	end
+	return n
+end
+
+-- Reads what was added to `path` since fs's offset; done(false) when it couldn't be read. tern.process.run keeps at
+-- most 16 MiB of a command's output, and one read takes at most SESSION_READ_BYTES of lines from it, so a long
+-- backlog (the first read after a reload) is taken in several reads, each its own short host call.
+local function read_file(path: string, fs: FileState, done: (boolean) -> ())
+	local back = #fs.sig
+	local ok = pcall(function()
 		(tern :: any).process.run(
-			{ "/usr/bin/tail", "-c", tostring(const.JSONL_TAIL_BYTES), file },
+			{ "/usr/bin/tail", "-c", string.format("+%d", fs.offset - back + 1), path },
 			{ timeout_ms = 8000 },
 			function(r: any)
 				if r.status ~= 0 then
-					return cb(nil, "tail failed")
+					return done(false)
 				end
 				local text = tostring(r.stdout)
-				cb(session_tail.parse(text, #text >= const.JSONL_TAIL_BYTES, file), nil)
+				if back > 0 and string.sub(text, 1, back) ~= fs.sig then
+					-- omp rewrote the file (a migration, a repair) or it was replaced: read it again from the start
+					reset(fs)
+					return read_file(path, fs, done)
+				end
+				if #text > back then
+					local last = consume(fs, text, back + 1)
+					fs.offset += last - back
+					fs.sig = string.sub(text, math.max(1, last - const.SESSION_OVERLAP_BYTES + 1), last)
+					if last < #text then
+						return read_file(path, fs, done)
+					end
+				end
+				done(true)
 			end
 		)
 	end)
 	if not ok then
-		cb(nil, tostring(err))
+		done(false)
 	end
+end
+
+-- `run_dir` is the absolute run directory.
+function session_tail.reader(run_dir: string): Reader
+	return { dir = run_dir .. "/session", files = {}, order = {}, busy = false, queued = {} }
+end
+
+local function exists(path: string): boolean
+	local ok, yes = pcall(function()
+		return (tern :: any).fs.exists(path)
+	end)
+	return ok and yes == true
+end
+
+-- The run's session file: the one being read, else the one the ledger knows, else the newest in its folder. Once
+-- chosen it stays, so a sibling file another omp opened on the same session is never taken for the run's.
+local function main_file(r: Reader, known: string?): string?
+	if r.main ~= nil then
+		return r.main
+	end
+	local prefix = r.dir .. "/"
+	if
+		known ~= nil
+		and known:sub(1, #prefix) == prefix
+		and known:find("/", #prefix + 1, true) == nil
+		and known:match("%.jsonl$") ~= nil
+		and exists(known)
+	then
+		return known
+	end
+	local name = newest_session_file(r.dir)
+	return if name ~= nil then prefix .. name else nil
+end
+
+local function file_of(r: Reader, path: string, main: boolean): FileState
+	local fs = r.files[path]
+	if fs == nil then
+		fs = new_file(main)
+		r.files[path] = fs
+		table.insert(r.order, path)
+	end
+	return fs
+end
+
+local function subagent_files(main: string): { string }
+	local dir = main:sub(1, -7)
+	local out: { string } = {}
+	local ok, names = pcall(function()
+		return (tern :: any).fs.list(dir)
+	end)
+	if ok and type(names) == "table" then
+		for _, name in ipairs(names :: { string }) do
+			if name:sub(1, 1) ~= "." and name ~= "changes.jsonl" and name:match("%.jsonl$") ~= nil then
+				table.insert(out, dir .. "/" .. name)
+			end
+		end
+	end
+	return out
+end
+
+local function facts_of(r: Reader, main: string, short: boolean): Facts
+	local cost, costed, lost = 0, false, false
+	for _, path in ipairs(r.order) do
+		local fs = r.files[path]
+		cost += fs.cost
+		costed = costed or fs.costed
+		lost = lost or fs.lost
+	end
+	local facts = facts_from(main, r.files[main].t :: Transcript, if costed then cost else nil, short or lost)
+	facts.cost_scope = "all"
+	return facts
+end
+
+-- Reads what omp added since r's last read and calls cb(Facts) with the run's facts so far, or cb(nil, why).
+-- `known`: the session file the ledger has for the run. Reads of one Reader never overlap: one asked for while
+-- another runs is served by one more read after it.
+function session_tail.read(r: Reader, known: string?, cb: (Facts?, string?) -> ())
+	if r.busy then
+		table.insert(r.queued, cb)
+		return
+	end
+	local main = main_file(r, known)
+	if main == nil then
+		return cb(nil, "no session file")
+	end
+	if r.main ~= main then
+		r.main, r.files, r.order = main, {}, {}
+	end
+	r.busy = true
+	local function finish(facts: Facts?, why: string?)
+		r.busy = false
+		cb(facts, why)
+		if #r.queued > 0 then
+			local waiting = r.queued
+			r.queued = {}
+			session_tail.read(r, known, function(f: Facts?, w: string?)
+				for _, each in ipairs(waiting) do
+					each(f, w)
+				end
+			end)
+		end
+	end
+	read_file(main, file_of(r, main, true), function(ok: boolean)
+		if not ok then
+			if not exists(main) then
+				r.main = nil -- gone: the next read takes the newest file
+			end
+			return finish(nil, "tail failed")
+		end
+		local subs = subagent_files(main)
+		local short = false
+		local k = 0
+		local function step()
+			k += 1
+			local path = subs[k]
+			if path == nil then
+				return finish(facts_of(r, main, short), nil)
+			end
+			read_file(path, file_of(r, path, false), function(sub_ok: boolean)
+				short = short or not sub_ok
+				step()
+			end)
+		end
+		step()
+	end)
 end
 
 return session_tail

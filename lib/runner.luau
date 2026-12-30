@@ -42,6 +42,7 @@ type RT = {
 	exit_status: number?,
 	reported_failed: boolean?, -- agent_finished said "failed"
 	cap_marked: boolean?,
+	restarted: boolean?, -- Tern restarted under it (its pane came back asleep or relaunched); the tail was checked once
 	live_tail: { cost: number?, tools: number, requests: number, last_message: string? }?,
 	live_tool: { id: string?, name: string, detail: string?, since: number }?,
 	live_at: number?,
@@ -188,6 +189,12 @@ local function append_event(ev: { [string]: any })
 	end)
 end
 
+-- Seconds a run has been going with the computer awake. Time asleep (`slept_s`, added on wake by detect_gap) never
+-- counts toward its time limit.
+local function awake_s(run: Run, now: number): number
+	return now - (tonumber(run.started) or now) - (tonumber(run.slept_s) or 0)
+end
+
 local function proc(argv: { string }, opts: { [string]: any }, cb: (any) -> ())
 	local ok, err = pcall(function()
 		T().process.run(argv, opts, cb)
@@ -329,7 +336,7 @@ local function maybe_close_after(run: Run)
 					return
 				end
 				local blk = st.blocks[tostring(run.block)]
-				if blk ~= nil and blk.focused ~= true and st.by_run[tostring(run.job_id) .. "/" .. tostring(run.run_id)] == blk then
+				if blk ~= nil and not tern_state.user_focus(st, blk) and blk.run_key == tostring(run.job_id) .. "/" .. tostring(run.run_id) then
 					close_block(run)
 				end
 			end)
@@ -387,8 +394,21 @@ end
 
 -- ---------- facts ----------
 
+-- One session reader per run in flight. It keeps each session file's read offset, so a read takes only what omp
+-- wrote since the last one; after a reload each file is read once from the start. A run that has ended reads
+-- afresh and keeps nothing (refresh_live drops the readers of runs that ended).
+local readers: { [string]: session_tail.Reader } = {}
+
 local function read_facts(run: Run, cb: (session_tail.Facts?) -> ())
-	session_tail.read(store.path(tostring(run.run_dir)), function(facts)
+	local id = tostring(run.run_id)
+	local r = readers[id]
+	if r == nil then
+		r = session_tail.reader(store.path(tostring(run.run_dir)))
+		if S.runs[id] ~= nil then
+			readers[id] = r
+		end
+	end
+	session_tail.read(r, if type(run.session_file) == "string" then run.session_file else nil, function(facts)
 		cb(facts)
 	end)
 end
@@ -402,6 +422,7 @@ local function apply_facts(run: Run, facts: session_tail.Facts?)
 	if facts.cost ~= nil then
 		run.cost = facts.cost
 		run.cost_approx = facts.cost_approx
+		run.cost_scope = facts.cost_scope -- "all": side requests and subagents counted; older rows have none
 	end
 	if facts.last_message ~= nil then
 		run.last_message = facts.last_message
@@ -552,7 +573,7 @@ local function handle_exit(run: Run, status: number)
 	end
 	rt.exiting = true
 	local now = wall()
-	local elapsed = now - (tonumber(run.started) or tonumber(run.created) or now)
+	local elapsed = if run.started ~= nil then awake_s(run, now) else now - (tonumber(run.created) or now)
 	local limit = tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S
 	read_facts(run, function(facts)
 		if S.runs[tostring(run.run_id)] == nil then
@@ -604,14 +625,21 @@ function close_block(run: Run, cb: (() -> ())?)
 	end)
 end
 
--- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest unfocused first.
+-- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest first. A pane someone is looking
+-- at waits (tern_state.user_focus), and only such a pane keeps the slow tick re-reading state (cap_over): nothing
+-- else that holds the count over the limit changes by waiting.
 local function enforce_cap(st: tern_state.State)
 	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
-	local finished: { { block: any, run: Run? } } = {}
-	for key, blk in pairs(st.by_run) do
-		local run_id = key:match("/(r_[%w_]+)$")
+	local finished: { { block: tern_state.Block, run: Run } } = {}
+	for id, blk in pairs(st.blocks) do
+		local key = blk.run_key
+		local run_id = if key ~= nil then key:match("/(r_[%w_]+)$") else nil
 		if run_id ~= nil and S.runs[run_id] == nil then
-			table.insert(finished, { block = blk, run = ledger.get(run_id) })
+			local run = ledger.get(run_id)
+			-- the run's own pane: a copy someone reopened from its session is theirs
+			if run ~= nil and tostring(run.block) == id then
+				table.insert(finished, { block = blk, run = run })
+			end
 		end
 	end
 	local over = #finished - limit
@@ -619,15 +647,23 @@ local function enforce_cap(st: tern_state.State)
 		S.cap_over = false
 		return
 	end
-	local cands: { { block: any, run: Run, key: number } } = {}
+	local cands: { { run: Run, key: number } } = {}
+	local watched = false
 	for _, f in ipairs(finished) do
 		local run = f.run
-		if f.block.focused ~= true and run ~= nil and const.TERMINAL[tostring(run.state)] == true and run.pane_closed_at == nil then
-			table.insert(cands, { block = f.block, run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
+		if const.TERMINAL[tostring(run.state)] == true and run.pane_closed_at == nil then
+			if tern_state.user_focus(st, f.block) then
+				watched = true
+			else
+				table.insert(cands, { run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
+			end
 		end
 	end
 	table.sort(cands, function(a, b)
-		return a.key < b.key
+		if a.key ~= b.key then
+			return a.key < b.key
+		end
+		return tostring(a.run.run_id) < tostring(b.run.run_id)
 	end)
 	local n = 0
 	for _, c in ipairs(cands) do
@@ -637,7 +673,7 @@ local function enforce_cap(st: tern_state.State)
 		n += 1
 		close_block(c.run)
 	end
-	S.cap_over = n < over
+	S.cap_over = n < over and watched
 end
 
 -- ---------- tern state: liveness and reconcile (EN §5.4, LA §8.2) ----------
@@ -652,6 +688,28 @@ local function gap_precedes(run: Run): boolean
 		end
 	end
 	return false
+end
+
+-- An in-flight run Tern restarted under. A daemon restart stops every pane's program: the panes of hidden tabs come
+-- back asleep with no process and nothing wakes them (this never does), a shown one comes back running Tern's reopen
+-- command (no launch marker), and neither carries on the turn. A completed turn in the session tail is left to the
+-- tail rule (poll_unobserved); anything else was cut off, including the failed turn omp records when it is stopped.
+local function settle_restarted(run: Run, rt: RT)
+	if rt.restarted or rt.finishing then
+		return
+	end
+	rt.restarted = true
+	read_facts(run, function(facts)
+		if S.runs[tostring(run.run_id)] == nil then
+			return
+		end
+		if facts ~= nil and facts.completed_turn and facts.failed_reason == nil then
+			return
+		end
+		apply_facts(run, facts) -- the session file (for Open run) and the cost so far
+		run.summary = nil -- a cut-off turn has no result: the run says why it stopped
+		transition(run, "failed", "interrupted", { detail = "tern_restarted" })
+	end)
 end
 
 local function process_liveness(st: tern_state.State, asked_at: number)
@@ -680,8 +738,10 @@ local function process_liveness(st: tern_state.State, asked_at: number)
 		if (tonumber(run.started) or 0) >= asked_at and state == "running" then
 			continue -- launched after this `tern ls` was requested
 		end
+		-- still the run's pane: it carries the launch marker or holds the run's omp session (a daemon restart
+		-- relaunches a shown pane with Tern's reopen command, which has no marker); parked panes count, they run on
 		local b = st.blocks[tostring(run.block)]
-		local ours = b ~= nil and st.by_run[key] ~= nil and st.by_run[key].id == b.id
+		local ours = b ~= nil and b.run_key == key
 		if not ours then
 			if run.close_requested ~= true and run.cancel_requested ~= true then
 				-- EN §7.3: a daemon/heartbeat gap before the pane vanished => interrupted, else the user closed it
@@ -699,6 +759,9 @@ local function process_liveness(st: tern_state.State, asked_at: number)
 			end
 			if ex ~= nil then
 				handle_exit(run, ex)
+			elseif (b.hibernated == true or tern_state.marker(b) == nil) and (state == "running" or state == "needs_input") then
+				-- asleep, or relaunched by Tern (only the omp session file still names the run)
+				settle_restarted(run, rt)
 			end
 		end
 	end
@@ -1375,6 +1438,11 @@ local function refresh_live_one(run: Run, now: number)
 end
 
 local function refresh_live(now: number)
+	for id in pairs(readers) do
+		if S.runs[id] == nil then
+			readers[id] = nil -- the run ended: its facts are frozen in the ledger
+		end
+	end
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
 			local rt = rt_of(run)
@@ -1466,9 +1534,9 @@ local function advance_runs(now: number)
 		local rt = rt_of(run)
 		local obs = rt.obs
 		local fresh = obs ~= nil and now - obs.seen_at <= const.OBS_STALE_S
-		local started = tonumber(run.started) or now
+		local awake = awake_s(run, now) -- the time limit and no_response count time awake only
 		local limit = tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S
-		if now >= started + limit + const.MAXRUN_GRACE_S then
+		if awake >= limit + const.MAXRUN_GRACE_S then
 			force_deadline(run)
 		elseif fresh and obs ~= nil then
 			if state == "running" and obs.state == "waiting_input" and now - obs.since >= const.NEEDS_INPUT_S then
@@ -1490,7 +1558,7 @@ local function advance_runs(now: number)
 			and run.busy_seen ~= true
 			and fresh -- stale samples prove nothing: leave unobserved runs to the tail and deadline tiers
 			and (rt.last_message == nil or rt.last_message == "")
-			and now - started >= const.NO_RESPONSE_S
+			and awake >= const.NO_RESPONSE_S
 		then
 			transition(run, "failed", "no_response", {})
 		end
@@ -1498,6 +1566,7 @@ local function advance_runs(now: number)
 end
 
 -- No window watching: the session tail shows a completed assistant turn that has not grown for 15 s (EN §7.3 T2).
+-- The same read refreshes the run's live facts, so refresh_live skips its own read this round.
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
@@ -1506,13 +1575,19 @@ local function poll_unobserved(now: number)
 			local fresh = obs ~= nil and now - obs.seen_at <= const.OBS_STALE_S
 			if not fresh and not rt.tail_busy and not rt.finishing and now - (tonumber(run.started) or now) >= 20 then
 				rt.tail_busy = true
+				rt.live_at = now
 				read_facts(run, function(facts)
 					rt.tail_busy = false
 					if S.runs[tostring(run.run_id)] == nil then
 						return
 					end
+					if facts ~= nil then
+						apply_live_facts(rt, facts)
+						check_live(run)
+					end
 					if facts ~= nil and facts.completed_turn then
-						local sig = string.format("%s|%s|%d", tostring(facts.cost), tostring(facts.session_id), #(facts.last_message or ""))
+						-- growth is a new reply: side requests after the turn (a title, a prediction) add cost, not turns
+						local sig = string.format("%d|%s|%d", facts.requests, tostring(facts.session_id), #(facts.last_message or ""))
 						if rt.tail_sig ~= sig then
 							rt.tail_sig, rt.tail_since = sig, wall()
 						elseif wall() - (rt.tail_since or wall()) >= 15 then
@@ -1702,7 +1777,18 @@ local function note_start_gap(now: number)
 	end
 end
 
--- EN §5.3. Returns true when a due scan must run now.
+-- The computer slept `secs`: each run in progress gets them in `slept_s`, so its time limit counts time awake only.
+local function note_sleep(secs: number)
+	for _, run in pairs(S.runs) do
+		if (run.state == "running" or run.state == "needs_input") and run.started ~= nil then
+			run.slept_s = (tonumber(run.slept_s) or 0) + secs
+			mark(run)
+		end
+	end
+end
+
+-- EN §5.3. Returns true when a due scan must run now. Gap events carry the monotonic seconds of the same span
+-- (`mono_s`): much less than the wall span means the computer slept.
 local function detect_gap(now: number, mono: number): boolean
 	local gap = false
 	if S.first_pump then
@@ -1711,10 +1797,11 @@ local function detect_gap(now: number, mono: number): boolean
 	end
 	local dw = now - S.last_wall
 	local dm = (mono - S.last_mono) / 1000
+	local mono_s = math.floor(dm + 0.5)
 	if dw > 30 then
 		gap = true
 		table.insert(S.gaps, { from = S.last_wall, to = now })
-		append_event({ ev = "gap", from = S.last_wall, to = now })
+		append_event({ ev = "gap", from = S.last_wall, to = now, mono_s = mono_s })
 	elseif dw < -5 then
 		-- the wall clock moved back: the slow-tick spacing is measured on it, so re-base or the tick stalls until it catches up
 		S.last_slow = now - const.TICK_S
@@ -1723,11 +1810,15 @@ local function detect_gap(now: number, mono: number): boolean
 		for _, job in ipairs(jobs.list()) do
 			jobs.state(job.id).next_run = nil
 		end
-	elseif math.abs(dw - dm) > 20 then
-		append_event({ ev = "clock_step", from = S.last_wall, to = now })
+	elseif math.abs(dw - dm) > const.CLOCK_SKEW_S then
+		append_event({ ev = "clock_step", from = S.last_wall, to = now, mono_s = mono_s })
 		for _, job in ipairs(jobs.list()) do
 			jobs.state(job.id).next_run = nil
 		end
+	end
+	-- the wall clock ran ahead of the monotonic one (which stops while the computer sleeps); equal clocks change nothing
+	if dw - dm > const.CLOCK_SKEW_S then
+		note_sleep(math.floor(dw - dm + 0.5))
 	end
 	return gap
 end
@@ -2022,19 +2113,52 @@ function runner.stop(run_id: string): boolean
 	return true
 end
 
+-- The pane that shows a run: its own while it is still the run's (launch marker or omp session), else a pane holding
+-- the run's session file, else one holding another of its sessions (a copy someone reopened); nil when none is open.
+local function run_pane(run: Run, st: tern_state.State): tern_state.Block?
+	local key = tostring(run.job_id) .. "/" .. tostring(run.run_id)
+	local own = if run.block ~= nil then st.blocks[tostring(run.block)] else nil
+	if own ~= nil and own.run_key == key then
+		return own
+	end
+	local file = run.session_file
+	if type(file) == "string" and file ~= "" then
+		for _, b in pairs(st.blocks) do
+			if b.omp_session_file == file then
+				return b
+			end
+		end
+	end
+	return st.by_run[key]
+end
+
+-- Brings a pane forward in its window: `tern focus`, or `tern unpark` for a parked pane (focus reaches only panes in
+-- a tab).
+local function show_pane(tb: string, blk: tern_state.Block, cb: (any) -> ())
+	local verb = if blk.parked == true then "unpark" else "focus"
+	proc(tern_state.with_window({ tb, verb, blk.id }, blk.window), { timeout_ms = 8000 }, cb)
+end
+
 function runner.focus_run(run_id: string, origin: Origin?)
 	local run = S.runs[run_id] or ledger.get(run_id)
 	local b = tern_bin()
 	note_window(origin_window(origin, nil))
-	if run == nil or run.block == nil or b == nil then
+	if run == nil or b == nil then
 		return
 	end
-	proc(tern_state.with_window({ b, "focus", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
+	-- where the last tern state saw its pane (parked, or relaunched after a restart), else its block
+	local st = S.tstate
+	local blk = if st ~= nil then run_pane(run, st) else nil
+	if blk ~= nil then
+		show_pane(b, blk, function() end)
+	elseif run.block ~= nil then
+		proc(tern_state.with_window({ b, "focus", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
+	end
 end
 
--- LA §10: focus the live pane, else resume the session in a new tab of the requesting window.
--- cb(ok, err, elsewhere) is optional; `elsewhere` is true when the pane was shown in another window than the
--- one the request came from (a pane can't move between windows).
+-- LA §10: show the live pane, else resume the session in a new tab of the requesting window. Never a second omp on
+-- a session a live pane holds. cb(ok, err, elsewhere) is optional; `elsewhere` is true when the pane was shown in
+-- another window than the one the request came from (a pane can't move between windows).
 function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ())?, origin: Origin?)
 	local run = S.runs[run_id] or ledger.get(run_id)
 	local found = bins.get()
@@ -2049,18 +2173,17 @@ function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ()
 		local from = origin_window(origin, st)
 		note_window(from)
 		if st == nil then
-			if S.runs[run_id] ~= nil then
+			if S.runs[run_id] ~= nil or (run.block ~= nil and run.pane_closed_at == nil and run.reason_code ~= "closed_by_user") then
 				-- its pane may well be open: resuming it too would run two omp on one session
 				return done(false, "Couldn't reach Tern's session service. Try again.", nil)
 			end
 			return launcher.resume(run, found, from, done)
 		end
-		local key = tostring(run.job_id) .. "/" .. tostring(run.run_id)
-		local blk = st.by_run[key]
+		local blk = run_pane(run, st)
 		if blk == nil then
 			return launcher.resume(run, found, from, done)
 		end
-		proc(tern_state.with_window({ found.tern, "focus", blk.id }, blk.window), { timeout_ms = 8000 }, function(r)
+		show_pane(found.tern, blk, function(r)
 			if r.status ~= 0 then
 				return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
 			end
@@ -2138,24 +2261,23 @@ end
 
 export type SetupRow = { id: string, label: string, ok: boolean?, text: string }
 
+-- This copy's version, and the one that last used the data folder (the rows without `ok` only inform).
+local meta = require("./meta")
+
 local function version_at_least(v: string, major: number, minor: number, patch: number): boolean
-	local a, b, c = v:match("(%d+)%.(%d+)%.(%d+)")
-	if a == nil then
-		return false
-	end
-	local n = tonumber(a) * 1000000 + tonumber(b) * 1000 + tonumber(c)
-	return n >= major * 1000000 + minor * 1000 + patch
+	local n = meta.version_key(v)
+	return n ~= nil and n >= major * 1000000 + minor * 1000 + patch
 end
 
 setup_rows = function(): { SetupRow }
 	local f = bins.found()
 	local rows: { SetupRow } = {}
-	local tern_ok = f.tern ~= nil and version_at_least(f.tern_version or "", 1, 0, 0)
+	local tern_ok = f.tern ~= nil and version_at_least(f.tern_version or "", 1, 0, 7)
 	table.insert(rows, {
 		id = "tern",
 		label = "Tern version",
 		ok = tern_ok,
-		text = tern_ok and (f.tern_version or "") or "Agent Scheduler is built and tested on Tern 1.0.0. Update Tern.",
+		text = tern_ok and (f.tern_version or "") or "Agent Scheduler is built and tested on Tern 1.0.7. Update Tern.",
 	})
 	table.insert(rows, {
 		id = "omp",
@@ -2191,13 +2313,22 @@ setup_rows = function(): { SetupRow }
 			else "The scheduler is running.",
 	})
 	local health = store.health()
-	local data_ok = health == "ok" and S.data_probe ~= false
+	-- data saved by a newer Agent Scheduler is left as it is on purpose; the folder itself may be fine
+	local data_ok = (health == "ok" or health == "newer") and S.data_probe ~= false
 	table.insert(rows, {
 		id = "data",
 		label = "Data folder writable",
 		ok = data_ok,
 		text = data_ok and "Plugin data is writable." or "Can't write to Tern's plugin data folder.",
 	})
+	if health == "newer" then
+		table.insert(rows, {
+			id = "data_newer",
+			label = "Data",
+			ok = false,
+			text = "Saved by a newer Agent Scheduler. Reinstall that version to run your jobs; nothing was changed.",
+		})
+	end
 	local ka = S.keepalive
 	table.insert(rows, {
 		id = "keepalive",
@@ -2213,6 +2344,12 @@ setup_rows = function(): { SetupRow }
 		ok = notify_ok,
 		text = notify_text,
 	})
+	table.insert(rows, { id = "version", label = "Version", text = meta.describe() })
+	local newer = meta.newer_data()
+	if newer ~= nil then
+		-- still format 1 data, so jobs keep running
+		table.insert(rows, { id = "data_version", label = "Data version", text = "Data was last used by Agent Scheduler " .. newer .. "." })
+	end
 	return rows
 end
 

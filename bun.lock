@@ -4,7 +4,7 @@
   "workspaces": {
     "": {
       "devDependencies": {
-        "luau-web": "*",
+        "luau-web": "1.5.1",
       },
     },
   },

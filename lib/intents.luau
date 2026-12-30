@@ -220,8 +220,11 @@ local function create_job(reply: string, f: { [string]: any }, origin: Origin, h
 					end
 					local folder_label = validate.tilde(job.cwd, home())
 					local approval = APPROVAL_LABEL[tostring(job.approval)] or tostring(job.approval)
-					-- a banner works without any window open; the job is live and may run commands
-					pcall(notify.plain, "Agent Scheduler", string.format("%s scheduled %s · %s · %s", origin.who, tostring(job.name), approval, folder_label))
+					-- a banner works without any window open; the job is live and may run commands. It
+					-- follows the new job's system_notification (defaults already applied), as run banners do.
+					if job.system_notification ~= false then
+						pcall(notify.plain, "Agent Scheduler", string.format("%s scheduled %s · %s · %s", origin.who, tostring(job.name), approval, folder_label))
+					end
 					write_reply(reply, {
 						ok = true,
 						job_id = job.id,

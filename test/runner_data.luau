@@ -33,17 +33,14 @@ end
 assert(fake.files["/d/jobs.json"] == "not json", "damaged file untouched")
 print("PASS F20 create fails cleanly when jobs.json is blocked")
 
--- F22: start fresh sets the bad files aside and writes work again.
+-- F22: start fresh moves the bad files into backups/ and writes work again.
 assert(table.concat(store.blocked_names(), ",") == "jobs", "jobs is the blocked name")
 assert(jobs.start_fresh(os.time()) == true, "start fresh")
 assert(store.health() == "ok" and #store.blocked_names() == 0, "healthy after start fresh")
-local corrupt = 0
-for path in pairs(fake.files) do
-	if path:find("^/d/jobs%.json%.corrupt%-") then
-		corrupt += 1
-	end
-end
-assert(corrupt == 1, "bad bytes kept: " .. corrupt)
+local moved = "/d/backups/unknown-" .. os.time() -- no plugin.toml in the fake: the version is unknown
+assert(fake.files[moved .. "/jobs.json"] == "not json", "bad bytes moved to " .. moved)
+assert(fake.files[moved .. "/jobs.json.bak"] == "not json either", "bad backup moved too")
+assert(fake.files["/d/jobs.json"] == nil and fake.files["/d/jobs.json.bak"] == nil, "nothing left in place")
 print("PASS F22 start fresh recovers")
 
 -- F21: editing a pending relative one-shot without touching When keeps its run_at.

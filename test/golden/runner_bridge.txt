@@ -1,0 +1,8 @@
+PASS data saved by a newer version: own health and banner, no Start fresh, nothing written
+PASS a first load without meta.json backs up jobs, state, settings, ledger and job prompts, then writes meta.json
+PASS a fourth backup prunes the oldest
+PASS Start fresh moves the damaged files into backups/
+PASS a job that requires an unknown feature needs fixing with its own hint and never runs; edits keep requires
+PASS meta.json from a newer version shows in Setup and jobs still run
+PASS Setup flags Tern 1.0.6 and passes Tern 1.0.7
+PASS no errors

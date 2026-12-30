@@ -1,10 +1,12 @@
 --!strict
 local timefmt = require("./timefmt")
--- lib/launcher.luau : LA §2-§4, §7.2. Single-flight FIFO launch queue: stage the images the prompt links, write the run
--- files, ensure the run session, `tern new tab|session … --keep-open -- omp …`, parse ids as strings, best-effort
--- rename/focus. omp gets `@<run dir>/prompt.md` plus one `@<run dir>/images/<n>.<ext>` per staged image.
+-- lib/launcher.luau : LA §2-§4, §7.2. Single-flight FIFO launch queue: stage the images the prompt links, read the
+-- folder's own omp approval allows, write the run files, ensure the run session, `tern new tab|session …
+-- --keep-open -- omp …`, parse ids as strings, best-effort rename (a new run session first)/focus. omp gets
+-- `@<run dir>/prompt.md` plus one `@<run dir>/images/<n>.<ext>` per staged image.
 -- No user text ever enters argv: the prompt and preamble travel as files, images under plugin-made names; the job
--- name only reaches `tern rename`, which is exec'd without a shell.
+-- name only reaches `tern rename`, which is exec'd without a shell. Text the plugin writes for omp to read carries
+-- no `@` file mention (untrusted.no_mentions); only the job's own prompt.md keeps its mentions.
 local const = require("./const")
 local store = require("./store")
 local validate = require("./validate")
@@ -13,6 +15,7 @@ local bins_mod = require("./bins")
 local images = require("./images")
 local ids = require("./ids")
 local untrusted = require("./untrusted")
+local roles = require("./roles")
 
 export type Bins = bins_mod.Bins
 export type LaunchRequest = {
@@ -84,8 +87,8 @@ function launcher.omp_argv(req: LaunchRequest): { string }
 		"@" .. tostring(field(req, "role") or "default"),
 		"--approval-mode",
 		launcher.approval_cli(tostring(field(req, "approval") or "yolo")),
-		"--max-time",
-		string.format("%d", tonumber(field(req, "max_runtime_s")) or const.MAXRUN_DEFAULT_S),
+		"--max-time", -- a backstop: wall time, sleep included; the preamble states the real limit
+		string.format("%d", (tonumber(field(req, "max_runtime_s")) or const.MAXRUN_DEFAULT_S) + const.MAXRUN_BACKSTOP_S),
 		"--session-dir",
 		dir .. "/session",
 		"--append-system-prompt",
@@ -153,23 +156,50 @@ local function local_time(t: number): string
 	return tostring(t)
 end
 
+-- `s` cut to at most `max` bytes, never inside a character.
+local function cut(s: string, max: number): string
+	if #s <= max then
+		return s
+	end
+	local i = max
+	while i > 0 do
+		local b = s:byte(i + 1)
+		if b ~= nil and b >= 0x80 and b < 0xC0 then
+			i -= 1
+		else
+			break
+		end
+	end
+	return s:sub(1, i)
+end
+
 local function safe_name(name: string, max: number?): string
-	local limit = max or 80
 	local s = name:gsub("[%c`]", " "):gsub("%s+", " ")
 	s = s:gsub("^ ", ""):gsub(" $", "")
-	if #s > limit then
-		local i = limit
-		while i > 0 do
-			local b = s:byte(i + 1)
-			if b ~= nil and b >= 0x80 and b < 0xC0 then
-				i -= 1
-			else
-				break
-			end
-		end
-		s = s:sub(1, i)
+	return cut(s, max or 80)
+end
+
+-- safe_name for text omp reads in preamble.md and trigger.md: no `@` there can make omp read a file.
+local function omp_name(name: string, max: number?): string
+	return untrusted.no_mentions(safe_name(name, max))
+end
+
+-- The working-directory bullet of preamble.md, with the folder exactly as it is. omp imports an `@path` there
+-- unless it sits in code (its rule: an odd number of backtick runs before it on the line, or a fenced block), so
+-- the folder is inline code, or, when it holds a backtick that would end the span early, a fenced block under the
+-- bullet whose fence is longer than any run of `~` in the folder.
+local function folder_bullet(cwd: string): string
+	local rest = "Do not change files outside it unless the task says to."
+	if cwd:find("`", 1, true) == nil then
+		return string.format("- Your working directory is `%s`. %s", cwd, rest)
 	end
-	return s
+	local fence = "~~~"
+	for run in cwd:gmatch("~+") do
+		if #run >= #fence then
+			fence = string.rep("~", #run + 1)
+		end
+	end
+	return string.format("- Your working directory is the folder below. %s\n  %s\n  %s\n  %s", rest, fence, cwd, fence)
 end
 
 -- trigger.md: why the run started plus the context its conditions collected, fenced as untrusted data.
@@ -197,7 +227,7 @@ function launcher.trigger_md(req: LaunchRequest): string
 		string.format(
 			'Run %s of the job "%s" passed its conditions at %s.',
 			tostring(run.run_id),
-			safe_name(tostring(run.job_name or job.name or "")),
+			omp_name(tostring(run.job_name or job.name or "")),
 			local_time(os.time())
 		),
 		"",
@@ -209,7 +239,7 @@ function launcher.trigger_md(req: LaunchRequest): string
 	}
 	for i, c in ipairs(req.context or {}) do
 		table.insert(lines, "")
-		table.insert(lines, "### " .. safe_name(tostring(c.title), 120))
+		table.insert(lines, "### " .. omp_name(tostring(c.title), 120))
 		table.insert(lines, untrusted.fence(nonce, tostring(c.name), tostring(c.source), texts[i]))
 	end
 	return table.concat(lines, "\n") .. "\n"
@@ -233,7 +263,7 @@ function launcher.preamble(req: LaunchRequest): string
 	local lines = {
 		string.format(
 			'This is an unattended run of the scheduled job "%s" (job %s, run %s).',
-			safe_name(tostring(run.job_name or job.name or "")),
+			omp_name(tostring(run.job_name or job.name or "")),
 			tostring(run.job_id or job.id),
 			tostring(run.run_id)
 		),
@@ -241,7 +271,7 @@ function launcher.preamble(req: LaunchRequest): string
 		"",
 		"- Do the task in the user's message completely and on your own. Make reasonable assumptions and say what you assumed. Ask a question only if you truly cannot continue without the answer.",
 		"- If you are blocked (missing access, a tool keeps failing, an instruction you cannot resolve), stop and say exactly what is blocking you. Do not retry the same failing step more than twice.",
-		string.format("- Your working directory is %s. Do not change files outside it unless the task says to.", cwd),
+		folder_bullet(cwd),
 		"- Do not leave background processes or servers running when you finish.",
 		string.format("- You have about %s before this run is stopped. Finish before then.", max_h),
 	}
@@ -251,7 +281,7 @@ function launcher.preamble(req: LaunchRequest): string
 	if req.images_skipped ~= nil and #req.images_skipped > 0 then
 		local list: { string } = {}
 		for _, s in ipairs(req.images_skipped) do
-			table.insert(list, string.format("%s (%s)", s.name, s.why))
+			table.insert(list, string.format("%s (%s)", untrusted.no_mentions(s.name), s.why))
 		end
 		table.insert(lines, string.format("- The prompt refers to images that could not be attached: %s. Say so in your final message if you needed them.", table.concat(list, "; ")))
 	end
@@ -265,34 +295,63 @@ function launcher.preamble(req: LaunchRequest): string
 	return table.concat(lines, "\n") .. "\n"
 end
 
--- LA §7.2: hands-off disables the ask tool; every other mode pins the exec tier to `prompt` so a repo's own
--- .omp/config.yml cannot widen "Ask before commands"; "Ask for everything" also pins the write tier.
--- Tool names come from `omp --help`'s tool list [SUSPECT: only `bash` was exercised by V31].
-function launcher.overlay(approval: string): string
-	if approval == "yolo" then
-		return "ask:\n  enabled: false\n"
-	end
-	local lines = {
-		"tools:",
-		"  approval:",
-		"    bash: prompt",
-		"    eval: prompt",
-		"    task: prompt",
-		"    browser: prompt",
-		"    python: prompt",
-		"    computer: prompt",
-	}
-	if approval == "always_ask" then
-		table.insert(lines, "    edit: prompt")
-		table.insert(lines, "    write: prompt")
-		table.insert(lines, "    notebook: prompt")
-	end
-	table.insert(lines, "")
-	return table.concat(lines, "\n")
+-- The tools that can run programs (omp 19.9's names, and the older python; omp ignores a tool it doesn't have).
+local EXEC_TOOLS = { "bash", "eval", "task", "debug", "github", "gitlab", "dsm", "browser", "computer", "python" }
+-- The tools that change files, which "Ask for everything" asks about too.
+local WRITE_TOOLS = { "edit", "write", "notebook", "ast_edit", "lsp", "media" }
+
+-- A YAML double-quoted scalar: any text, even a tool name a repo made up, stays one key or value.
+local function yaml_str(s: string): string
+	local body = s:gsub('[%c"\\]', function(c: string): string
+		if c == '"' or c == "\\" then
+			return "\\" .. c
+		end
+		return string.format("\\x%02x", string.byte(c))
+	end)
+	return '"' .. body .. '"'
 end
 
--- Writes prompt.md, preamble.md, omp.yml into the run dir. ok, err.
-function launcher.write_files(req: LaunchRequest): (boolean, string?)
+-- LA §7.2, omp.yml, written per run (an old run keeps its own for resume). In every mode an unattended run skips
+-- plan review and its idle tab spends nothing (no recap, no cache warming); Hands-off also turns the ask tool off.
+-- The other modes pin the tools that run programs to `prompt` (and, in all but "Ask before commands", the ones
+-- that change files), empty bash.patterns (one allow rule there beats the pin; the user's global rules go too),
+-- and set each tools.approval allow of the folder's own config (`allows`, from roles.approvals) to the user's
+-- global value, or to null (unset) where there is none.
+function launcher.overlay(approval: string, allows: { roles.ProjectAllow }?): string
+	local lines: { string } = {}
+	if approval == "yolo" then
+		table.insert(lines, "ask:")
+		table.insert(lines, "  enabled: false")
+	else
+		table.insert(lines, "bash:")
+		table.insert(lines, "  patterns: []")
+		table.insert(lines, "tools:")
+		table.insert(lines, "  approval:")
+		local pinned: { [string]: boolean } = {}
+		local function pin(tools: { string })
+			for _, t in ipairs(tools) do
+				pinned[t] = true
+				table.insert(lines, "    " .. t .. ": prompt")
+			end
+		end
+		pin(EXEC_TOOLS)
+		if approval ~= "write" then
+			pin(WRITE_TOOLS)
+		end
+		for _, a in ipairs(allows or {}) do
+			if not pinned[a.tool] then
+				table.insert(lines, string.format("    %s: %s", yaml_str(a.tool), if a.global ~= nil then yaml_str(a.global) else "null"))
+			end
+		end
+	end
+	for _, l in ipairs({ "plan:", "  defaultOnStartup: false", "recap:", "  enabled: false", "providers:", '  cacheWarming: "off"' }) do
+		table.insert(lines, l)
+	end
+	return table.concat(lines, "\n") .. "\n"
+end
+
+-- Writes prompt.md, preamble.md, omp.yml into the run dir; `allows` as for launcher.overlay. ok, err.
+function launcher.write_files(req: LaunchRequest, allows: { roles.ProjectAllow }?): (boolean, string?)
 	local data = store.root()
 	if validate.unsafe_path(data) then
 		return false, "Tern's data folder path contains a character the launcher can't pass safely."
@@ -307,7 +366,7 @@ function launcher.write_files(req: LaunchRequest): (boolean, string?)
 	local files = {
 		{ "prompt.md", req.prompt },
 		{ "preamble.md", launcher.preamble(req) },
-		{ "omp.yml", launcher.overlay(tostring(field(req, "approval") or "yolo")) },
+		{ "omp.yml", launcher.overlay(tostring(field(req, "approval") or "yolo"), allows) },
 	}
 	if req.context ~= nil and #req.context > 0 then
 		table.insert(files, { "trigger.md", launcher.trigger_md(req) })
@@ -429,12 +488,33 @@ end
 local function tab_title(name: string): string
 	local s = safe_name(name)
 	if utf8.len(s) ~= nil and (utf8.len(s) :: number) > 40 then
-		local cut = utf8.offset(s, 41)
-		if cut ~= nil then
-			s = s:sub(1, cut - 1) .. "…"
+		local at = utf8.offset(s, 41)
+		if at ~= nil then
+			s = s:sub(1, at - 1) .. "…"
 		end
 	end
 	return "⏲ " .. s
+end
+
+-- cwd -> true while its omp settings can't be read (logged once)
+local allows_warned: { [string]: boolean } = {}
+
+-- The folder's own omp approval allows for the overlay: nil for Hands-off, or when they can't be read (the run then
+-- has the fixed pins alone; the first failure for a folder is logged).
+local function project_allows(req: LaunchRequest, cb: ({ roles.ProjectAllow }?) -> ())
+	local cwd = tostring(field(req, "cwd") or "")
+	if tostring(field(req, "approval") or "yolo") == "yolo" or cwd == "" or cwd:find("%c") ~= nil then
+		return cb(nil)
+	end
+	roles.approvals(req.bins.omp, cwd, function(list, why)
+		if list ~= nil then
+			allows_warned[cwd] = nil
+		elseif not allows_warned[cwd] then
+			allows_warned[cwd] = true
+			warn("launcher: couldn't read the folder's omp settings, so its runs have the fixed approval list", cwd, tostring(why))
+		end
+		cb(list)
+	end)
 end
 
 -- ---------- the queue ----------
@@ -475,7 +555,10 @@ local function pump()
 
 	local run_key = tostring(req.run.job_id or req.job.id) .. "/" .. tostring(req.run.run_id)
 
-	local function succeeded(block: string, tab: string?, session: string?, placement: string)
+	-- `named`: the id of the run session when this launch made it (or found the run's pane in it). Tern renames a
+	-- session with its only tab while the two share a name, as a new session and its first tab do, which would
+	-- leave no session for the next run's tab; naming the session on its own first ends that.
+	local function succeeded(block: string, tab: string?, session: string?, placement: string, named: string?)
 		reply({ block = block, tab = tab, session = session, placement_used = placement, window = req.window }, nil)
 		-- best effort, after the run has its block id
 		local function focus()
@@ -487,9 +570,20 @@ local function pump()
 				release()
 			end
 		end
-		local title = tab_title(tostring(req.run.job_name or req.job.name or "run"))
-		proc(tern_state.with_window({ req.bins.tern, "rename", block, title }, req.window), { timeout_ms = 8000 }, function()
-			focus()
+		local function rename_tab()
+			local title = tab_title(tostring(req.run.job_name or req.job.name or "run"))
+			proc(tern_state.with_window({ req.bins.tern, "rename", block, title }, req.window), { timeout_ms = 8000 }, function()
+				focus()
+			end)
+		end
+		if named == nil then
+			return rename_tab()
+		end
+		proc(tern_state.with_window({ req.bins.tern, "rename", named, req.session_name }, req.window), { timeout_ms = 8000 }, function(r)
+			if r.status ~= 0 then
+				warn("launcher: couldn't name the run session", named, cut(tostring(r.stderr or "") .. tostring(r.stdout or ""), 200))
+			end
+			rename_tab()
 		end)
 	end
 
@@ -509,86 +603,95 @@ local function pump()
 		release()
 	end
 
-	attempt = function(n: number)
-		tern_state.snapshot(req.bins.tern, function(st, r)
-			local state = st
-			if state == nil then
+	-- What a state calls for: a tab in the shown session for "tab" placement while one is shown, else a tab in the
+	-- run session, or the run session itself when there is none. verb, placement.
+	local function choose(s: tern_state.State): (string, string)
+		if req.where == "tab" then
+			for _, se in ipairs(s.sessions) do
+				if se.shown == true then
+					return "new_tab_shown", "tab"
+				end
+			end
+		end
+		local verb = if s.session_ids[req.session_name] ~= nil then "new_tab" else "new_session"
+		return verb, "session"
+	end
+
+	-- Opens the run as `s` calls for, or adopts the pane an earlier try made after all (it carries the run's
+	-- marker). When Tern refuses, the session may have come or gone since `tern ls`, which Tern says only in words:
+	-- one more try follows at once (`again`), as a fresh `tern ls` calls for. A timeout or a tern that can't be
+	-- run waits for the next attempt instead, as Tern may still be opening that pane.
+	local function place(n: number, s: tern_state.State, again: boolean)
+		local existing = s.by_run[run_key]
+		if existing ~= nil then
+			local sid = if existing.session ~= nil then s.session_ids[existing.session] else nil
+			return succeeded(existing.id, existing.tab, sid, "session", if existing.session == req.session_name then sid else nil)
+		end
+		local verb, placement = choose(s)
+		proc(launcher.argv(req, verb), { timeout_ms = const.LAUNCH_TIMEOUT_MS }, function(res)
+			if res.status == 0 then
+				local out = tostring(res.stdout)
+				local block = out:match('"block"%s*:%s*(%d+)')
+				if block ~= nil then
+					local session = out:match('"session"%s*:%s*(%d+)')
+					return succeeded(block, out:match('"tab"%s*:%s*(%d+)'), session, placement, if verb == "new_session" then session else nil)
+				end
+				return failed(n, "launch_error", "Tern didn't say which block it opened.")
+			end
+			if req.window ~= nil and tern_state.window_gone(res) then
+				req.window = nil -- that window closed: the first window takes the run
+				return attempt(n)
+			end
+			local code = if res.timed_out then "launch_timeout" else "launch_error"
+			local text = cut(tostring(res.stderr or "") .. tostring(res.stdout or ""), 200)
+			if again or res.timed_out or res.raised then
+				return failed(n, code, text)
+			end
+			tern_state.snapshot(req.bins.tern, function(fresh, r)
+				if fresh ~= nil then
+					return place(n, fresh, true)
+				end
 				if req.window ~= nil and tern_state.window_gone(r) then
-					req.window = nil -- that window closed: the first window takes the run
+					req.window = nil
 					return attempt(n)
 				end
-				local text = tostring(r and r.stdout or "") .. tostring(r and r.stderr or "")
-				if text:find("no sessions", 1, true) then
-					state = { sessions = {}, session_ids = {}, blocks = {}, by_run = {}, windows = {} }
-				elseif text:find("no Tern is running", 1, true) then
-					return failed(n, "tern_unreachable", "Tern's session service isn't reachable.")
-				else
-					return failed(n, (r and r.timed_out) and "launch_timeout" or "launch_error", "tern ls failed: " .. text:sub(1, 200))
-				end
-			end
-			local s = state :: tern_state.State
-			-- idempotent: a pane carrying this run's marker already exists (an earlier attempt that timed out)
-			local existing = s.by_run[run_key]
-			if existing ~= nil then
-				return succeeded(existing.id, existing.tab, existing.session ~= nil and s.session_ids[existing.session] or nil, "session")
-			end
-			local verb: string
-			local placement: string
-			if req.where == "tab" then
-				local shown = false
-				for _, se in ipairs(s.sessions) do
-					if se.shown == true then
-						shown = true
-					end
-				end
-				if shown then
-					verb, placement = "new_tab_shown", "tab"
-				else
-					verb, placement = (s.session_ids[req.session_name] ~= nil) and "new_tab" or "new_session", "session"
-				end
-			else
-				verb, placement = (s.session_ids[req.session_name] ~= nil) and "new_tab" or "new_session", "session"
-			end
-			local tried: { [string]: boolean } = {}
-			local function launch(v: string)
-				tried[v] = true
-				proc(launcher.argv(req, v), { timeout_ms = const.LAUNCH_TIMEOUT_MS }, function(res)
-					local text = tostring(res.stderr or "") .. tostring(res.stdout or "")
-					if res.status == 0 then
-						local block = tostring(res.stdout):match('"block"%s*:%s*(%d+)')
-						if block ~= nil then
-							local tab = tostring(res.stdout):match('"tab"%s*:%s*(%d+)')
-							local session = tostring(res.stdout):match('"session"%s*:%s*(%d+)')
-							return succeeded(block, tab, session, placement)
-						end
-						return failed(n, "launch_error", "tern new printed no block id")
-					end
-					-- each fallback verb is tried at most once, then the attempt fails normally (MAX_ATTEMPTS applies)
-					if req.window ~= nil and tern_state.window_gone(res) then
-						req.window = nil
-						return attempt(n)
-					end
-					if v == "new_tab" and text:find("there is no session", 1, true) and not tried.new_session then
-						placement = "session"
-						return launch("new_session")
-					end
-					if v == "new_session" and text:find("already exists", 1, true) and not tried.new_tab then
-						return launch("new_tab")
-					end
-					failed(n, res.timed_out and "launch_timeout" or "launch_error", text:sub(1, 200))
-				end)
-			end
-			launch(verb)
+				failed(n, code, text)
+			end, req.window)
 		end)
+	end
+
+	attempt = function(n: number)
+		tern_state.snapshot(req.bins.tern, function(st, r)
+			if st ~= nil then
+				return place(n, st, false)
+			end
+			if req.window ~= nil and tern_state.window_gone(r) then
+				req.window = nil -- that window closed: the first window takes the run
+				return attempt(n)
+			end
+			local text = tostring(r and r.stdout or "") .. tostring(r and r.stderr or "")
+			if text:find("no sessions", 1, true) then
+				place(n, { sessions = {}, session_ids = {}, blocks = {}, by_run = {}, windows = {} }, false)
+			elseif text:find("no Tern is running", 1, true) then
+				failed(n, "tern_unreachable", "Tern's session service isn't reachable.")
+			elseif r ~= nil and r.status == 0 then
+				failed(n, "launch_error", "Tern listed its sessions in a form Agent Scheduler can't read.")
+			else
+				-- Tern's own words: the run's reason quotes them
+				failed(n, if r ~= nil and r.timed_out then "launch_timeout" else "launch_error", cut(text, 200))
+			end
+		end, req.window)
 	end
 	-- images are staged once, before the files: launch retries reuse them
 	launcher.stage_images(req, function()
-		local okw, werr = launcher.write_files(req)
-		if not okw then
-			reply(nil, { code = "data_unwritable", text = tostring(werr) })
-			return release()
-		end
-		attempt(1)
+		project_allows(req, function(allows)
+			local okw, werr = launcher.write_files(req, allows)
+			if not okw then
+				reply(nil, { code = "data_unwritable", text = tostring(werr) })
+				return release()
+			end
+			attempt(1)
+		end)
 	end)
 end
 

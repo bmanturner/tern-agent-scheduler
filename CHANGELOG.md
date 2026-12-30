@@ -2,6 +2,33 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.12.4 (2026-12-30)
+
+Built and tested on Tern 1.0.7. **Update Tern to 1.0.7:** on an older Tern, Settings › Setup flags the Tern version. **On a PC keyboard** (Linux, or macOS with Tern's PC shortcuts), Tern's own shortcuts take all of Agent Scheduler's: bind your own in Settings › Keyboard.
+
+### Fixed
+
+- **Security:** runs set to "Ask before commands" or "Ask for everything" could run commands without asking when the job's folder, or your global omp settings, had bash pattern rules or allowed tools such as `debug`. Scheduled runs in those modes now ignore bash pattern rules and the folder's tool allowances, and ask.
+- **Security:** an `@path` in a commit message, a check's output, a job's name or an image name made omp read that file and send it to the model, whatever the approval mode. Agent Scheduler now writes those as `＠`, so omp reads nothing. Your own prompt's `@` mentions work as before.
+- Runs open as tabs in one **Scheduled runs** session again. On Tern 1.0.6 and later, naming the first run's tab renamed the session too, so every run opened a session of its own.
+- After Tern restarts or updates, **Open run** goes to the run's tab instead of starting a second omp on the same conversation, and a run the restart cut off ends as interrupted, saying so.
+- Time your computer spends asleep no longer counts toward a run's time limit, so a run doesn't wake up "timed out" or count toward the job pausing itself.
+- A run's cost now counts every model request it made, including titles, recaps and subagents, not only the replies at the end of its conversation. Costs are higher than before, so spend limits in **Only when** can be reached sooner.
+- With no Tern window open, finished run tabs over your limit are closed again, and Agent Scheduler stops checking Tern every few seconds.
+- A run whose tab you parked is no longer recorded as closed by you.
+- Unattended runs no longer stop in omp's plan review, and finished run tabs no longer spend money on recaps or cache warming.
+- A run that couldn't start says why, such as "Tern's session service isn't reachable."
+- Toasts name the shortcut that's actually bound, or the palette command when none is.
+- The banner when Carly or a script creates a job follows the job's desktop notification setting.
+- Retrying a launch no longer waits 15 seconds when the **Scheduled runs** session was closed or opened in the meantime.
+
+### Added
+
+- **Settings › Setup › Version** shows the Agent Scheduler version and commit; **Copy** puts them on the clipboard with Tern's and omp's versions, for bug reports.
+- Updating backs up your jobs, settings, run history and job prompts into `backups/` in the data folder, keeping the last three. **Start fresh** moves damaged files there instead of deleting them.
+- Data saved by a newer Agent Scheduler is left untouched, with a note to reinstall that version, instead of an offer to start fresh. 0.12.4 is the version to go back to; README › Your data says how.
+- Agent Scheduler's palette commands have descriptions in Settings › Keyboard.
+
 ## 0.12.3 (2026-12-20)
 
 Built and tested on Tern 1.0.0. **Update Tern to 1.0.0:** on an older Tern, Settings › Setup flags the Tern version.

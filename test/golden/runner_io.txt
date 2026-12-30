@@ -1,5 +1,5 @@
 PASS F1 marker only on launch argv
-PASS F14 detached sessions parsed
+PASS F14 detached and parked panes parsed
 roles (empty config): default,smol,task,plan,slow,commit,advisor,tiny,memory,vision
 roles (custom): default,smol,task,plan,slow,commit,advisor,tiny,memory,vision,zeta
 PASS F10 built-in roles merged

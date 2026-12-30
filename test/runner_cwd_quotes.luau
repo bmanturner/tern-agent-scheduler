@@ -23,3 +23,8 @@ local argv = fake.calls_of("new")[1]
 local at = table.find(argv, "--cwd")
 assert(at ~= nil and argv[at + 1] == CWD, "cwd is one verbatim argv element")
 print("PASS launch argv carries the folder")
+
+local run = runner.inflight()[1]
+local pre = fake.read("/d/runs/" .. job.id .. "/" .. run.run_id .. "/preamble.md")
+assert(pre:find("- Your working directory is `" .. CWD .. "`. Do not change files outside it", 1, true), "preamble: " .. tostring(pre))
+print("PASS preamble names the folder exactly, in inline code")

@@ -28,13 +28,17 @@ assert(tern_state.marker(bare) == nil, "bare login shell is not marked")
 assert(tern_state.marker(empty) == nil, "bare shell is not marked")
 print("PASS F1 marker only on launch argv")
 
--- F14: sessions listed under `detached` still map their panes
+-- F14: parked panes (`sessions[].parked`, in no tab) and detached ones (no tab, no session) still map their runs
 local st = tern_state.parse(
-	'{"sessions":[],"detached":[{"id":7,"name":"Scheduled runs","tabs":[{"id":8,"name":"t","blocks":[{"id":9,"args":["-c","omp \'@/d/runs/j_ab12cd34/r_ab12cd34_1/prompt.md\'"]}]}]}]}'
+	'{"sessions":[{"id":7,"name":"Scheduled runs","shown":false,"tabs":[],"parked":[{"id":9,"focused":false,"args":["-c","omp \'@/d/runs/j_ab12cd34/r_ab12cd34_1/prompt.md\'"]}]}],'
+		.. '"detached":[{"id":10,"args":["-c","omp \'@/d/runs/j_ab12cd34/r_ab12cd34_2/prompt.md\'"]}]}'
 )
-assert(st ~= nil and st.session_ids["Scheduled runs"] == "7", "detached session id mapped")
-assert(st.by_run["j_ab12cd34/r_ab12cd34_1"] ~= nil and st.by_run["j_ab12cd34/r_ab12cd34_1"].session_shown == false, "detached pane mapped as hidden")
-print("PASS F14 detached sessions parsed")
+assert(st ~= nil and st.session_ids["Scheduled runs"] == "7", "session id mapped")
+local parked = st.by_run["j_ab12cd34/r_ab12cd34_1"]
+assert(parked ~= nil and parked.parked == true and parked.session == "Scheduled runs" and parked.tab == nil, "parked pane mapped to its session, in no tab")
+local detached = st.by_run["j_ab12cd34/r_ab12cd34_2"]
+assert(detached ~= nil and detached.detached == true and detached.session == nil and detached.session_shown == false, "detached pane mapped as hidden")
+print("PASS F14 detached and parked panes parsed")
 
 -- F10: an empty modelRoles still lists the built-in roles; configured custom roles are added, kind roles stay hidden
 fake.override.config = function()
@@ -110,7 +114,7 @@ local function resolve_with(settings)
 	return got, err
 end
 local custom_omp = "/home/u/custom/omp"
-fake.installed = { [fake.tern_bin] = "tern 1.0.0 (test)\n", [custom_omp] = "omp/18.9.1\n", ["/home/u/.bun/bin/omp"] = "omp/18.9.1\n" }
+fake.installed = { [fake.tern_bin] = "tern 1.0.7 (test)\n", [custom_omp] = "omp/18.9.1\n", ["/home/u/.bun/bin/omp"] = "omp/18.9.1\n" }
 local b1 = resolve_with({ omp_path = custom_omp })
 assert(b1 ~= nil and b1.omp == custom_omp, "omp_path setting wins")
 fake.installed[custom_omp] = nil
@@ -133,7 +137,7 @@ fake.override.sh = nil
 print("PASS F18/F68 omp lookup")
 
 -- F15: a forced re-resolve keeps the known paths while probes run
-fake.installed = { [fake.tern_bin] = "tern 1.0.0 (test)\n", [fake.omp_bin] = "omp/18.9.1\n" }
+fake.installed = { [fake.tern_bin] = "tern 1.0.7 (test)\n", [fake.omp_bin] = "omp/18.9.1\n" }
 resolve_with({})
 bins.resolve({}, function() end, true)
 assert(bins.found().tern == fake.tern_bin and bins.found().omp == fake.omp_bin, "paths kept while re-resolving")

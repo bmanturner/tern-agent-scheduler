@@ -12,6 +12,7 @@ local jobs = require("./jobs")
 local Live = require("./mgr_live")
 local runner = require("./runner")
 local store = require("./store")
+local validate = require("./validate")
 local platform = require("./platform")
 local conditions = require("./conditions")
 local cond_eval = require("./cond_eval")
@@ -490,14 +491,15 @@ local function badge_label(label: string, cols: number): string?
 end
 
 local DATA_TEXT: { [string]: string } = {
-	damaged = "Saved data is damaged, so jobs are paused. Start fresh clears it, or open the data folder to repair it by hand.",
-	readonly = "Agent Scheduler can't write its data folder, so jobs are paused. Fix the folder's permissions, then start fresh.",
+	damaged = "Saved data is damaged, so jobs are paused. Start fresh moves it to the backups folder, or open the data folder to repair it by hand.",
+	newer = "Saved by a newer Agent Scheduler. Reinstall that version to run your jobs; nothing was changed.",
 }
 
--- "damaged" or "readonly" while the store refuses writes (EN §2.2.4), else nil.
+-- "damaged" or "newer" (saved by a newer Agent Scheduler) while the store refuses writes (EN §2.2.4), else nil.
+-- Only damaged data offers Start fresh: newer data is valid and stays as it is.
 local function data_problem(): string?
 	local ok, health = pcall(store.health)
-	if ok and (health == "damaged" or health == "readonly") then
+	if ok and (health == "damaged" or health == "newer") then
 		return health
 	end
 	return nil
@@ -508,8 +510,11 @@ local function row_badges(state: State, row: Row?, model: Model): { Node }
 	local function add(label: string, keys: { string }, act: string, value: string?, variant: ButtonVariant?)
 		table.insert(out, C.action_button(label, keys, variant or "default", act, act, value))
 	end
-	if data_problem() ~= nil then
+	local problem = data_problem()
+	if problem == "damaged" then
 		add("Start fresh", {}, "start_fresh", nil, "danger")
+	end
+	if problem ~= nil then
 		add("Open data folder", {}, "open_data", nil)
 	end
 	if row ~= nil and row.kind ~= "invalid" then
@@ -582,6 +587,10 @@ local function context_line(state: State, model: Model, row: Row?): Node
 		return C.text({ ui.span(DATA_TEXT[problem], "warning") }, "ctx")
 	end
 	if row ~= nil and row.kind == "invalid" then
+		if row.error == validate.NEWER_JOB then
+			-- valid data from a newer version: nothing in jobs.json to fix
+			return C.text({ ui.span("This job was made with a newer Agent Scheduler. Update Agent Scheduler to run it; dd removes it.", "warning") }, "ctx")
+		end
 		return C.text({ ui.span(string.format("This job can't be read: %s. dd removes it, or open the data folder to fix jobs.json.", string.gsub(row.error or "unknown error", "%.$", "")), "warning") }, "ctx")
 	end
 	if jobs.paused_all() then
@@ -667,8 +676,10 @@ local function example_view(state: State): (Node, Node)
 	})
 	local job_actions: { Node } = {}
 	local problem = data_problem()
-	if problem ~= nil then
+	if problem == "damaged" then
 		table.insert(job_actions, C.action_button("Start fresh", {}, "danger", "start_fresh", "start_fresh"))
+	end
+	if problem ~= nil then
 		table.insert(job_actions, C.action_button("Open data folder", {}, "default", "open_data", "open_data"))
 	end
 	table.insert(job_actions, C.action_button("Use example", { "enter" }, "primary", "example", "example"))

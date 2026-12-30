@@ -3,4 +3,11 @@ PASS agent_state ignores exits and other panes
 PASS session_ended sends one intent only while runs are in flight
 PASS paused hooks show in the status line until all resume
 PASS creator toasts name Carly, the source, or a script
+needs you, key bound: Waiting for you. Press ctrl+alt+shift+a to open it.
+needs you, no key: Waiting for you. To open it, run “Agent Scheduler: Go to run that needs you” from the palette, or bind a key to it in Settings › Keyboard.
+PASS needs-you toasts name the key in effect, or the palette command
+ready, key bound: Press ctrl+alt+shift+m to open the manager.
+ready, no key: To open the manager, run “Agent Scheduler: Open manager” from the palette, or bind a key to it in Settings › Keyboard.
+PASS the ready toast names the key in effect, or the palette command
+PASS chord reads are cached per window for a minute
 PASS no errors

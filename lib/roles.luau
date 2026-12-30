@@ -1,11 +1,15 @@
 --!strict
 -- lib/roles.luau : LA §6. omp model roles per job folder (`omp config get modelRoles --json` run IN that
--- folder so project overlays apply), cached per cwd in cache.json (`roles[cwd] = {at, list, map}`).
+-- folder so project overlays apply), cached per cwd in cache.json (`roles[cwd] = {at, list, map}`). Also the
+-- folder's own omp approval allows that a run's overlay neutralises (roles.approvals), cached per cwd in memory.
 local const = require("./const")
 local bins = require("./bins")
 local platform = require("./platform")
 
 local roles = {}
+
+-- A project `tools.approval` entry that neither asks nor blocks, with the user's global value for that tool (nil: none).
+export type ProjectAllow = { tool: string, global: string? }
 
 -- Not chat models; hidden from the picker (LA §6).
 local HIDDEN: { [string]: boolean } = { image = true, web = true, speech = true, dictation = true, judge = true }
@@ -107,8 +111,34 @@ local function parse(r: any): ({ string }?, { [string]: string }?, string?)
 	return sorted(names), map, nil
 end
 
--- Reads the roles for `cwd` through omp. cb(list) or cb(nil, why). `process.run` takes a `cwd`
--- option; if it raises on it, the same command runs through a login shell that cds first.
+-- Runs `omp <args…>` IN `cwd`, so the folder's own omp settings apply. `process.run` takes a `cwd` option; if it
+-- raises on it, the same command runs through a login shell that cds first. done(result), or failed(why) when
+-- nothing could be started.
+local function omp_in(omp: string, cwd: string, args: { string }, done: (any) -> (), failed: (string) -> ())
+	local argv: { string } = { omp }
+	for _, a in ipairs(args) do
+		table.insert(argv, a)
+	end
+	local ok = pcall(function()
+		(tern :: any).process.run(argv, { cwd = cwd, timeout_ms = 8000 }, done)
+	end)
+	if ok then
+		return
+	end
+	local sh: { string } = { platform.login_shell(), "-l", "-c", 'cd "$1" && shift && exec "$@"', "_", cwd }
+	for _, a in ipairs(argv) do
+		table.insert(sh, a)
+	end
+	local okf, err = pcall(function()
+		(tern :: any).process.run(sh, { timeout_ms = 8000 }, done)
+	end)
+	if not okf then
+		bins.invalidate()
+		failed(tostring(err))
+	end
+end
+
+-- Reads the roles for `cwd` through omp. cb(list) or cb(nil, why).
 function roles.list(omp: string, cwd: string, cb: ({ string }?, string?) -> ())
 	local function done(r: any)
 		if r.timed_out then
@@ -124,27 +154,88 @@ function roles.list(omp: string, cwd: string, cb: ({ string }?, string?) -> ())
 		store_entry(cwd, list, map)
 		cb(list, nil)
 	end
-	local ok = pcall(function()
-		(tern :: any).process.run({ omp, "config", "get", "modelRoles", "--json" }, { cwd = cwd, timeout_ms = 8000 }, done)
+	omp_in(omp, cwd, { "config", "get", "modelRoles", "--json" }, done, function(err)
+		cb(nil, err)
 	end)
-	if ok then
-		return
-	end
-	local okf, err = pcall(function()
-		(tern :: any).process.run({
-			platform.login_shell(),
-			"-l",
-			"-c",
-			'cd "$1" && exec "$2" config get modelRoles --json',
-			"_",
-			cwd,
-			omp,
-		}, { timeout_ms = 8000 }, done)
+end
+
+-- ---------- approval allows ----------
+
+-- cwd -> what roles.approvals found there; memory only, as a repo decides its size
+local approvals_cache: { [string]: { at: number, list: { ProjectAllow } } } = {}
+
+-- `omp config list --scope <scope> --json` in `cwd`: the keys that one layer sets, as written. cb(settings) or cb(nil, why).
+local function layer(omp: string, cwd: string, scope: string, cb: (any?, string?) -> ())
+	omp_in(omp, cwd, { "config", "list", "--scope", scope, "--json" }, function(r: any)
+		if r.timed_out then
+			return cb(nil, "omp took too long")
+		end
+		if r.status ~= 0 then
+			if r.status == 127 then
+				bins.invalidate()
+			end
+			return cb(nil, "omp exited with status " .. tostring(r.status))
+		end
+		local ok, j = pcall(function()
+			return (tern :: any).json.decode(r.stdout)
+		end)
+		if not ok or type(j) ~= "table" then
+			return cb(nil, "omp printed no settings")
+		end
+		cb(j, nil)
+	end, function(err)
+		cb(nil, err)
 	end)
-	if not okf then
-		bins.invalidate()
-		cb(nil, tostring(err))
+end
+
+local function approval_map(settings: any): { [any]: any }
+	local e = settings["tools.approval"]
+	if type(e) == "table" and type(e.value) == "table" then
+		return e.value
 	end
+	return {}
+end
+
+-- The `tools.approval` entries `cwd`'s own omp config sets to anything but prompt or deny, sorted by tool, each with
+-- the user's global value for that tool (read only when there is such an entry). Cached per folder for
+-- ROLE_CACHE_S. cb(list) or cb(nil, why).
+function roles.approvals(omp: string, cwd: string, cb: ({ ProjectAllow }?, string?) -> ())
+	local hit = approvals_cache[cwd]
+	if hit ~= nil and os.time() - hit.at <= const.ROLE_CACHE_S then
+		return cb(hit.list, nil)
+	end
+	layer(omp, cwd, "project", function(project, err)
+		if project == nil then
+			return cb(nil, err)
+		end
+		local tools: { string } = {}
+		for tool, v in pairs(approval_map(project)) do
+			-- a name that isn't text can't name a tool omp has
+			if type(tool) == "string" and utf8.len(tool) ~= nil and v ~= "prompt" and v ~= "deny" then
+				table.insert(tools, tool)
+			end
+		end
+		table.sort(tools)
+		local function done(list: { ProjectAllow })
+			approvals_cache[cwd] = { at = os.time(), list = list }
+			cb(list, nil)
+		end
+		if #tools == 0 then
+			return done({})
+		end
+		layer(omp, cwd, "global", function(global, gerr)
+			if global == nil then
+				return cb(nil, gerr)
+			end
+			local g = approval_map(global)
+			local list: { ProjectAllow } = {}
+			for _, tool in ipairs(tools) do
+				local v = g[tool]
+				table.insert(list, { tool = tool, global = if type(v) == "string" and utf8.len(v) ~= nil then v else nil })
+			end
+			done(list)
+		end)
+	end)
 end
 
 return roles

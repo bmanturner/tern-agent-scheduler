@@ -1,8 +1,13 @@
 PASS runs claimed
 PASS session then tab (queue serialized)
 PASS argv shape (yolo and write)
+PASS --max-time is the limit plus a day (88200), a backstop for time asleep
 PASS run records carry string block ids
 PASS run directory files
 PASS tab rename, no focus steal
+PASS both runs in one Scheduled runs session, named on its own before its first tab
 PASS snapshot and hot state
 PASS shown-session tab argv
+PASS session gone between ls and new: a new session at once
+PASS session made between ls and new: a tab in it at once
+PASS a failed launch's cause reaches its reason

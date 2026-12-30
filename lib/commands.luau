@@ -228,30 +228,44 @@ function commands.register()
 		return
 	end
 	registered = true
-	tern.command({ id = "settings", title = "Settings", icon = "settings", group = GROUP, run = function(cx: WindowCx)
+	-- `description` is the hint under each command in Settings › Keyboard.
+	tern.command({ id = "settings", title = "Settings", description = "Open Agent Scheduler's settings in a new tab", icon = "settings", group = GROUP, run = function(cx: WindowCx)
 		cx:new_block(const.MANAGER_KIND, { "settings", pane_cwd(cx) }, "tab")
 	end })
 	tern.command({
 		id = "open-manager",
 		title = "Open manager",
+		description = "See your jobs and their runs, or go to the manager if it's open",
 		icon = "timer",
 		group = GROUP,
-		-- m first: Tern's Linux preset already binds ctrl+alt+shift+s, which still works on macOS.
+		-- These default keys bind on Apple keyboards (m first, s too). Tern's PC keymap (Linux, or macOS with
+		-- Use PC shortcuts) gives every ctrl+alt+shift chord here to its own actions, so Tern leaves all
+		-- of this plugin's keys out (only q and z are free); a key the user binds in Settings › Keyboard
+		-- wins on either. Copy never names these: status.chord reads back the key in effect.
 		keys = { "ctrl+alt+shift+m", "ctrl+alt+shift+s" },
 		run = open_manager,
 	})
 	tern.command({
 		id = "new-job",
 		title = "New job…",
+		description = "Start a new job in the focused pane's folder",
 		icon = "plus",
 		group = GROUP,
 		keys = { "ctrl+alt+shift+j" },
 		run = new_job,
 	})
-	tern.command({ id = "new-job-from-selection", title = "New job from selection…", icon = "selection", group = GROUP, run = new_job_from_selection })
+	tern.command({
+		id = "new-job-from-selection",
+		title = "New job from selection…",
+		description = "Start a new job with the selected text as its prompt",
+		icon = "selection",
+		group = GROUP,
+		run = new_job_from_selection,
+	})
 	tern.command({
 		id = "run-job-now",
 		title = "Run a job now…",
+		description = "Pick a job and start a run of it now",
 		icon = "play",
 		group = GROUP,
 		keys = { "ctrl+alt+shift+r" },
@@ -260,6 +274,7 @@ function commands.register()
 	tern.command({
 		id = "go-to-needs-you",
 		title = "Go to run that needs you",
+		description = "Open the oldest run that needs you",
 		icon = "bell",
 		group = GROUP,
 		keys = { "ctrl+alt+shift+a" },
@@ -268,7 +283,14 @@ function commands.register()
 		end,
 		run = go_to_needs_you,
 	})
-	tern.command({ id = "reload", title = "Reload", icon = "timer", group = GROUP, run = reload_plugin })
+	tern.command({
+		id = "reload",
+		title = "Reload",
+		description = "Reload Agent Scheduler if it hasn't ticked lately",
+		icon = "timer",
+		group = GROUP,
+		run = reload_plugin,
+	})
 	local okf, ferr = pcall(function()
 		tern.files.button({ id = "new-job", title = "New Agent Scheduler job in this folder", icon = "timer", run = function(files: FilesInfo, cx: WindowCx)
 			if files.root == nil then

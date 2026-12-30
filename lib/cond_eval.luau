@@ -624,6 +624,8 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 		return done(unstarted("couldn't start the AI check: omp wasn't found"))
 	end
 	local now = tonumber(opts.now) or os.time()
+	-- Everything but the user's own question goes through untrusted.clean, which also turns `@` file mentions into
+	-- ＠: the prompt file is attached with `@`, and omp would read any file a mention in it names.
 	local function one_line(s: string): string
 		return (untrusted.clean(s):gsub("%s+", " "))
 	end

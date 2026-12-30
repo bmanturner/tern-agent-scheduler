@@ -1,0 +1,7 @@
+PASS no_mentions: emails kept; line start, tab, (, " and / forms and clean's output become ＠
+PASS overlays: Hands-off keeps tools; the others drop bash patterns, pin exec (and write) tools, null project allows
+PASS a run nulls its folder's omp allows (read in the folder, project then global, cached 30 min)
+PASS unreadable omp settings: fixed pins, one log line
+PASS preamble: job name ＠, folder exact in a fence, nothing omp would import
+PASS trigger.md: nothing omp would read
+PASS no errors

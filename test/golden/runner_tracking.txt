@@ -1,0 +1,8 @@
+PASS tern_state reads Tern 1.0 panes: session files, asleep panes, who sees a pane
+PASS a run 0.12.3 launched is still recognised
+PASS no window attached: the cap closes the oldest finished pane, then stops polling
+PASS a pane relaunched after a daemon restart is still the run's, and Open run shows it
+PASS Open run shows a pane already holding the run's session instead of starting another omp
+PASS runs that come back asleep settle without being woken
+PASS a parked run pane is not closed by you, and Open run unparks it
+PASS no errors

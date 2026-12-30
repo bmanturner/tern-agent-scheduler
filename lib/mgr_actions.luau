@@ -167,11 +167,11 @@ function A.pause_all(state: State)
 	C.toast(state, "info", if on then "All jobs paused" else "All jobs resumed", if on then "Running jobs keep going." else nil)
 end
 
--- "Start fresh" after damaged or read-only data: unblocks writes and reloads (EN §2.2.4).
+-- "Start fresh" after damaged data: moves the damaged files to the backups folder and reloads (EN §2.2.4).
 function A.start_fresh(state: State)
 	if jobs.start_fresh(C.now()) then
 		runner.changed()
-		C.toast(state, "success", "Started fresh", "Jobs are active again.")
+		C.toast(state, "success", "Started fresh", "The damaged files were moved to the backups folder.")
 	else
 		C.notice(state, "Couldn't start fresh. Open the data folder to check it.")
 	end

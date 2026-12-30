@@ -23,7 +23,7 @@ A job can also wait for something worth doing: new commits on a branch, working 
 
 ## Install
 
-Built and tested on Tern 1.0.0. Runs on macOS or Linux (not Windows yet) and needs [omp](https://github.com/can1357/oh-my-pi). On Linux, desktop notifications use `notify-send` (libnotify).
+Built and tested on Tern 1.0.7. Runs on macOS or Linux (not Windows yet) and needs [omp](https://github.com/can1357/oh-my-pi). On Linux, desktop notifications use `notify-send` (libnotify).
 
 > [!IMPORTANT]
 > Jobs run while Tern's session service is running. It keeps running after you close every window, as long as a terminal or a run tab is open. Nothing runs while your computer is asleep, or after a restart until you open Tern; missed runs then follow each job's **If your Mac was asleep** setting.
@@ -32,7 +32,12 @@ Built and tested on Tern 1.0.0. Runs on macOS or Linux (not Windows yet) and nee
 tern plugin install github.com/bmanturner/tern-agent-scheduler
 ```
 
-Press `ctrl+alt+shift+m` to open the manager (`ctrl+alt+shift+s` also works on macOS). With no jobs yet, it offers three examples to start from; Enter opens one in the New job form, and nothing is saved until you save it. To update, run the install command again with `--force`; [CHANGELOG.md](CHANGELOG.md) lists what changed.
+| Keyboard | Open the manager |
+| --- | --- |
+| Apple keyboard | `ctrl+alt+shift+m` (or `ctrl+alt+shift+s`) |
+| PC keymap (Linux, or macOS with **Use PC shortcuts**) | No default shortcut: run **Agent Scheduler: Open manager** from the palette, or bind your own in **Settings › Keyboard** |
+
+With no jobs yet, the manager offers three examples to start from; Enter opens one in the New job form, and nothing is saved until you save it. To update, run the install command again with `--force`; [CHANGELOG.md](CHANGELOG.md) lists what changed.
 
 To see the scheduler in Tern's widget bar, open the palette's **Edit widgets…** and add **Agent Scheduler** (`tern-agent-scheduler/status`). It shows the next run, runs in progress, and runs that need you or failed; click it to open the manager, or the run that needs you. If your bar has **Plugin segments**, the same status also shows there.
 
@@ -45,7 +50,12 @@ Hover the widget for its card: runs that need you, runs in progress, unseen fail
 
 ## Create a job
 
-Press `n` in the manager, or `ctrl+alt+shift+j` anywhere. The folder starts as the focused pane's directory.
+| Keyboard | New job |
+| --- | --- |
+| Apple keyboard | `n` in the manager, or `ctrl+alt+shift+j` anywhere |
+| PC keymap | `n` in the manager, or **Agent Scheduler: New job…** from the palette; bind your own key in **Settings › Keyboard** |
+
+The folder starts as the focused pane's directory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/new-job-dark.png">
@@ -69,7 +79,7 @@ Each run is told it is unattended and to end with a `RESULT:` line, which become
 `ctrl+enter` saves. `ctrl+shift+enter` saves and runs it once in front of you, so you can watch the first run.
 
 > [!WARNING]
-> Hands-off runs commands and edits files as you, with your credentials, while you're away. Only use it for prompts you'd trust unattended. The other two modes wait for you, and the run shows as **needs you** until you answer in its tab.
+> Hands-off runs commands and edits files as you, with your credentials, while you're away. Only use it for prompts you'd trust unattended. The other two modes wait for you, and the run shows as **needs you** until you answer in its tab. Scheduled runs in those modes ignore bash pattern rules from the repo and from your global omp settings, so they always ask before running commands.
 
 ### Schedules
 
@@ -139,7 +149,18 @@ Job details show the run totals (runs, succeeded, failed and missed, counted sep
 | `,` | Settings |
 | `?` | Help: every key, and when jobs run |
 
-From anywhere in Tern, the palette has **Agent Scheduler: Open manager** (`ctrl+alt+shift+m`), **New job…** (`ctrl+alt+shift+j`), **New job from selection…** (the selected text becomes the prompt), **Run a job now…** (`ctrl+alt+shift+r`), **Go to run that needs you** (`ctrl+alt+shift+a`) and **Reload** (reloads only this plugin). The Files pane's toolbar has a timer button that starts a new job in the folder it shows.
+From anywhere in Tern, the palette has these **Agent Scheduler** commands. The Files pane's toolbar has a timer button that starts a new job in the folder it shows.
+
+| Palette command | Apple keyboard | PC keymap |
+| --- | --- | --- |
+| **Open manager** | `ctrl+alt+shift+m` (or `ctrl+alt+shift+s`) | none |
+| **New job…** | `ctrl+alt+shift+j` | none |
+| **New job from selection…** (the selected text becomes the prompt) | none | none |
+| **Run a job now…** | `ctrl+alt+shift+r` | none |
+| **Go to run that needs you** | `ctrl+alt+shift+a` | none |
+| **Reload** (reloads only this plugin) | none | none |
+
+On the PC keymap (Linux, or macOS with **Use PC shortcuts**), Tern's own actions use these keys, so the commands have no default shortcuts. Bind your own in **Settings › Keyboard**; a key you bind there also wins on an Apple keyboard. Agent Scheduler's notices name whichever key is in effect.
 
 ### Settings
 
@@ -151,7 +172,7 @@ Press `,` in the manager, or pick **Agent Scheduler: Settings** in the palette.
 | Display | **Time format** (automatic, 12- or 24-hour, used everywhere including notifications and Carly), **Layout** (Timeline, or the **Classic job list** grouped into Needs you, Needs fixing, Running, Upcoming and Paused & finished), and **New results** (fade, or stay until marked seen). |
 | Where runs start | Which session runs appear in, its name, and whether it comes to the front. |
 | Limits | How many jobs run at once (2), how many finished run tabs to keep (5), and how late a missed run may still start. |
-| Setup | omp's path, if it's somewhere unusual, and the data folder. |
+| Setup | omp's path, if it's somewhere unusual, the data folder, and **Version**: the Agent Scheduler version and commit you're running. **Copy** puts them on the clipboard with Tern's and omp's versions, for bug reports. |
 
 ### Carly
 
@@ -182,19 +203,29 @@ As with Carly, the job is active immediately with your default approval. [docs/s
 - **With several Tern windows,** each window has its own sessions. A run you start (manager, palette or Carly) opens in that window's **Scheduled runs** session, and scheduled runs open in the window you last used Agent Scheduler from (the first window until you have). **Open run** shows a run's tab in whichever window holds it; a tab can't move between windows, so if it's in another window the manager says so. A run whose tab is gone reopens in the window you opened it from.
 - **Remote hosts:** jobs run on the machine the plugin is installed on. To schedule runs on a remote host you've attached in Tern, install the plugin there too (run the install command in a pane on that host). It keeps its own jobs and manager, which **Open manager** and **New job…** open while you're in one of that host's sessions, and the widget shows the jobs of the host your focused pane is on when that host runs Agent Scheduler 0.10.0 or later.
 - **Remote host limits:** notifications, Carly and the other palette commands cover only this computer's jobs, and a run on a remote host that waits for your approval isn't noticed.
-- **Failures:** a run that hits its time limit is stopped. After three failures in a row the job pauses itself and tells you.
+- **Failures:** a run that hits its time limit is stopped. Time your computer spends asleep doesn't count toward that limit. After three failures in a row the job pauses itself and tells you.
 - **Finished run tabs:** the 5 most recent are kept and older ones are closed (**Settings › Limits** changes the number); their sessions can still be resumed.
 - **Agent Scheduler paused · it ran too long** in the widget means Tern paused one of the plugin's hooks for exceeding its time budget. It resumes on its own within seconds to minutes; click it to reload the plugin sooner.
 - **scheduler stalled** means the scheduler hasn't ticked lately, so due runs aren't starting. If Tern paused it, it resumes on its own; otherwise run **Agent Scheduler: Reload** from the palette.
 
 ## Your data
 
-Jobs, prompts and run history live in Tern's plugin data folder (**Settings › Setup › Data folder**): `~/Library/Application Support/Tern/plugin-data/tern-agent-scheduler/` on macOS, `~/.local/state/tern/plugin-data/tern-agent-scheduler/` on Linux. If its files are ever damaged, the manager offers **Start fresh**.
+Jobs, prompts and run history live in Tern's plugin data folder (**Settings › Setup › Data folder**): `~/Library/Application Support/Tern/plugin-data/tern-agent-scheduler/` on macOS, `~/.local/state/tern/plugin-data/tern-agent-scheduler/` on Linux. If its files are ever damaged, the manager offers **Start fresh**, which moves them into the folder's `backups/`.
+
+`meta.json` in the data folder records which version of Agent Scheduler last used it; **Settings › Setup › Version** shows the one you're running. When you update, the new version copies your jobs, settings, run history and prompts into `backups/<previous version>-<time>/` as it starts (`unknown` for data from 0.12.3 or older). The three newest backups are kept.
 
 > [!WARNING]
 > Anything that can write to the data folder can create jobs or change what they run, including Hands-off ones. Keep it private to your user.
 
 Agent Scheduler makes no network requests of its own; your runs use omp and whatever your prompts ask for.
+
+To go back to an earlier release, install 0.12.4:
+
+```sh
+git clone --branch v0.12.4 https://github.com/bmanturner/tern-agent-scheduler <dir> && tern plugin install <dir> --force
+```
+
+Go back no further than 0.12.4: 0.12.3 and older can't safely read data a newer version wrote. 0.12.4 lists a job that needs a newer version under **Needs fixing** instead of running it, and if a newer version saved the data in a new format, it pauses every job and changes nothing until you reinstall that version.
 
 To uninstall, run `tern plugin remove tern-agent-scheduler`. Delete the data folder to remove your jobs and history too.
 
@@ -210,6 +241,8 @@ bun install && bun run test
 ```
 
 Tests compare output against the files in `test/golden/`; `bun run test --update` rewrites them after an intended change.
+
+`bun run test:tern` also runs the scenarios in `test/scenarios/` in a real, isolated headless Tern (set `TERN_BIN` to test with a Tern other than the one on your PATH).
 
 - **Host half** (`host.luau`, `lib/runner.luau`): the clock, launching, the widget-bar widget (`lib/host_widget.luau`), reopened run chats (`lib/reopen.luau`) and Only when checks (`lib/cond_eval.luau`).
 - **Window half** (`window.luau`): palette commands, the status segment, run observation and Carly.

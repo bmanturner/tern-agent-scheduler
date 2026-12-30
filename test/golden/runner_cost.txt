@@ -1,0 +1,9 @@
+PASS cost counts replies and side requests in the session and its subagent transcripts, not changes.jsonl
+PASS later reads take only the new bytes
+PASS a partial last line is carried to the next read
+PASS a rewritten session file is read again from the start
+PASS a session over 1 MiB is read whole, in bounded reads
+PASS an unfinished line too long to hold is dropped and the cost marked approximate
+PASS the ledger's cost is the whole session's, marked cost_scope all
+PASS facts freeze when the run ends
+PASS no errors

@@ -33,7 +33,7 @@ fake.live_panes = {} -- pane ids (strings) reported by tern.pane.list()
 -- Open windows' keys; the first is the "first window" commands without --window act on. Sessions carry `window`.
 fake.windows = { "" }
 fake.installed = {
-	[fake.tern_bin] = "tern 1.0.0 (test)\n",
+	[fake.tern_bin] = "tern 1.0.7 (test)\n",
 	[fake.omp_bin] = "omp/18.9.1\n",
 }
 fake.children = {} -- every child tern.process.spawn returned, oldest first
@@ -432,8 +432,19 @@ local function find_session(name, window)
 	end
 	return nil
 end
+-- Sessions list their parked blocks (`parked`, block ids) apart from their tabs. `focused` is the tab's focused
+-- block: the one `tern focus` named; with no window attached (fake.windows empty) Tern also reports each tab's only
+-- block focused.
 function fake.ls_json(window)
 	window = window or fake.windows[1] or ""
+	local alone = #fake.windows == 0
+	local function block_entry(b, focused)
+		return {
+			id = b.id, title = b.title, cwd = b.cwd, program = b.program, args = json.array({ table.unpack(b.args) }),
+			command = b.command, cols = 80, rows = 24, exited = b.exited, keep_open = b.keep_open,
+			hibernated = b.hibernated == true, keep_awake = false, focused = focused, live = b.live ~= false,
+		}
+	end
 	local sessions = json.array({})
 	for _, s in ipairs(fake.sessions) do
 		if (s.window or "") ~= window then
@@ -445,20 +456,24 @@ function fake.ls_json(window)
 			for _, id in ipairs(t.blocks) do
 				local b = fake.blocks[id]
 				if b then
-					local entry = {
-						id = b.id, title = b.title, cwd = b.cwd, program = b.program, args = json.array({ table.unpack(b.args) }),
-						command = b.command, cols = 80, rows = 24, exited = b.exited, keep_open = b.keep_open,
-						focused = b.focused == true, live = b.live ~= false,
-					}
-					blocks[#blocks + 1] = entry
+					blocks[#blocks + 1] = block_entry(b, b.focused == true or (alone and #t.blocks == 1))
 				end
 			end
 			tabs[#tabs + 1] = { id = t.id, number = n, name = t.name, shown = t.shown == true, zoomed = false, blocks = blocks }
 		end
-		sessions[#sessions + 1] = { id = s.id, name = s.name, shown = s.shown == true, tabs = tabs }
+		local parked = json.array({})
+		for _, id in ipairs(s.parked or {}) do
+			local b = fake.blocks[id]
+			if b then
+				parked[#parked + 1] = block_entry(b, false)
+			end
+		end
+		sessions[#sessions + 1] = { id = s.id, name = s.name, shown = s.shown == true, tabs = tabs, parked = parked }
 	end
 	return json.encode({ sessions = sessions, detached = json.array({}) })
 end
+-- The first window's sessions, a client per open window plus the cli asking, and every pane the daemon runs (any
+-- window's, parked ones included) with what Tern 1.0 reports about it.
 function fake.inspect_json()
 	local j = json.decode(fake.ls_json(nil))
 	local clients = json.array({})
@@ -467,9 +482,68 @@ function fake.inspect_json()
 	end
 	clients[#clients + 1] = { conn = 99, window = "", kind = "cli", since = 0 }
 	j.clients = clients
-	j.panes = json.array({})
+	local panes = json.array({})
+	for _, s in ipairs(fake.sessions) do
+		local ids = {}
+		for _, t in ipairs(s.tabs) do
+			for _, id in ipairs(t.blocks) do
+				ids[#ids + 1] = id
+			end
+		end
+		for _, id in ipairs(s.parked or {}) do
+			ids[#ids + 1] = id
+		end
+		for _, id in ipairs(ids) do
+			local b = fake.blocks[id]
+			if b then
+				panes[#panes + 1] = {
+					pane = b.id, program = b.program, args = json.array({ table.unpack(b.args) }), cwd = b.cwd, cols = 80, rows = 24,
+					width = 0, height = 0, exited = b.exited, keep_open = b.keep_open, title = b.title or "", followed = false,
+					omp_session_file = b.omp_session_file, quiet_ms = b.quiet_ms or 0, working = b.working == true,
+					hibernated = b.hibernated == true, keep_awake = false, can_sleep = b.omp_session_file ~= nil and b.hibernated ~= true,
+				}
+			end
+		end
+	end
+	j.panes = panes
 	j.detached = json.array({})
 	return json.encode(j)
+end
+-- What Tern 1.0 reports about a fake block's pane in `tern inspect`.
+function fake.set_hibernated(id, on)
+	fake.blocks[id].hibernated = on ~= false
+end
+function fake.set_session_file(id, path)
+	fake.blocks[id].omp_session_file = path
+end
+function fake.set_working(id, on)
+	fake.blocks[id].working = on ~= false
+end
+-- Parks block `id` as Park pane does: it leaves its tab (an emptied tab closes) for its session's parked panes.
+function fake.park(id)
+	for _, s in ipairs(fake.sessions) do
+		for ti = #s.tabs, 1, -1 do
+			local at = table.find(s.tabs[ti].blocks, id)
+			if at ~= nil then
+				table.remove(s.tabs[ti].blocks, at)
+				if #s.tabs[ti].blocks == 0 then
+					table.remove(s.tabs, ti)
+				end
+				s.parked = s.parked or {}
+				table.insert(s.parked, id)
+				return
+			end
+		end
+	end
+end
+-- The session whose parked panes hold block `id`, or nil.
+local function parked_in(id)
+	for _, s in ipairs(fake.sessions) do
+		if s.parked ~= nil and table.find(s.parked, id) ~= nil then
+			return s
+		end
+	end
+	return nil
 end
 -- The window key whose sessions hold block `id`, or nil.
 function fake.window_of(id)
@@ -547,14 +621,21 @@ local function tern_new(argv, window)
 	local session, tab
 	if kind == "session" then
 		if find_session(name, window) then
-			return fail("session already exists")
+			return fail("tern new: a session is already called `" .. name .. "`")
 		end
-		session = { id = new_id(), name = name, shown = false, tabs = {}, window = window }
+		-- Tern 1.0: a new session and its first tab share a name until the session is renamed on its own (`shared`)
+		session = { id = new_id(), name = name, shown = false, tabs = {}, window = window, shared = true }
 		table.insert(fake.sessions, session)
 	elseif name ~= nil then
 		session = find_session(name, window)
 		if session == nil then
-			return fail("there is no session named " .. name)
+			local names = {}
+			for _, s in ipairs(fake.sessions) do
+				if (s.window or "") == window then
+					names[#names + 1] = s.name
+				end
+			end
+			return fail(string.format("tern new: no session is called `%s` (sessions: %s)", name, table.concat(names, ", ")))
 		end
 	else
 		for _, s in ipairs(fake.sessions) do
@@ -563,10 +644,10 @@ local function tern_new(argv, window)
 			end
 		end
 		if session == nil then
-			return fail("there is no session")
+			return fail("tern new: there is no session")
 		end
 	end
-	tab = { id = new_id(), name = nil, shown = false, blocks = {} }
+	tab = { id = new_id(), name = if kind == "session" then name else nil, shown = false, blocks = {} }
 	table.insert(session.tabs, tab)
 	local quoted = {}
 	for k, a in ipairs(cmd) do
@@ -590,12 +671,40 @@ local function tern_new(argv, window)
 	return ok(string.format('{"session":%.0f,"tab":%.0f,"block":%.0f}\n', session.id, tab.id, b.id))
 end
 
+-- omp's own settings for `omp config list --scope project|global --json` (the keys one layer sets, as written):
+-- dotted key -> value, project ones per folder (the command's cwd). Empty unless a test sets them.
+fake.omp_project = {}
+fake.omp_global = {}
+local function omp_config_list(argv, opts)
+	local scope
+	for k = 3, #argv do
+		if argv[k] == "--scope" then
+			scope = argv[k + 1]
+		end
+	end
+	local layers = {}
+	if scope ~= "project" then
+		layers[#layers + 1] = fake.omp_global
+	end
+	if scope ~= "global" then
+		layers[#layers + 1] = fake.omp_project[opts and opts.cwd or ""] or {}
+	end
+	local out = {}
+	for _, layer in ipairs(layers) do
+		for key, value in pairs(layer) do
+			out[key] = { value = value, type = if type(value) == "table" then "record" else type(value), description = "" }
+		end
+	end
+	return ok(json.encode(out) .. "\n")
+end
+
+-- The tab holding block `id`, and its session.
 local function find_tab(id)
 	for _, s in ipairs(fake.sessions) do
 		for _, t in ipairs(s.tabs) do
 			for _, bid in ipairs(t.blocks) do
 				if bid == id then
-					return t
+					return t, s
 				end
 			end
 		end
@@ -665,16 +774,38 @@ local function respond(argv, opts)
 	elseif key == "new" then
 		return tern_new(args, window)
 	elseif key == "rename" then
-		local id = tonumber(args[3])
+		-- `rename SESSION|BLOCK NAME [--json]`: a session by id names it on its own; a block names its tab, and its
+		-- session too while that tab is the session's only one and the two share a name
+		local pos, as_json = {}, false
+		for k = 3, #args do
+			if args[k] == "--json" then
+				as_json = true
+			else
+				pos[#pos + 1] = args[k]
+			end
+		end
+		local id = tonumber(pos[1])
+		for _, s in ipairs(fake.sessions) do
+			if s.id == id and (s.window or "") == window then
+				s.name, s.shared = pos[2], false
+				return ok(if as_json then string.format('{"session":%.0f}\n', id) else "")
+			end
+		end
 		if not here(id) then
-			return fail("tern rename: no block is called `" .. tostring(args[3]) .. "`")
+			return fail("tern rename: no block is called `" .. tostring(pos[1]) .. "`")
 		end
-		local t = find_tab(id)
+		local t, s = find_tab(id)
 		if t then
-			t.name = args[4]
+			if s.shared and #s.tabs == 1 and t.name == s.name then
+				s.name = pos[2]
+			end
+			t.name = pos[2]
 		end
-		return ok()
+		return ok(if as_json then string.format('{"block":%.0f}\n', id) else "")
 	elseif key == "focus" then
+		if parked_in(tonumber(args[3])) ~= nil then
+			return fail("tern focus: block `" .. tostring(args[3]) .. "` is in no tab")
+		end
 		if not here(tonumber(args[3])) then
 			return fail("tern focus: no block is called `" .. tostring(args[3]) .. "`")
 		end
@@ -683,10 +814,15 @@ local function respond(argv, opts)
 		end
 		return ok()
 	elseif key == "close" then
-		if not here(tonumber(args[3])) then
+		local id = tonumber(args[3])
+		local deck = parked_in(id)
+		if not here(id) and (deck == nil or (deck.window or "") ~= window) then
 			return fail("tern close: no block is called `" .. tostring(args[3]) .. "`")
 		end
-		fake.remove_block(tonumber(args[3]))
+		if deck ~= nil then
+			table.remove(deck.parked, table.find(deck.parked, id))
+		end
+		fake.remove_block(id)
 		return ok()
 	elseif key == "capture" then
 		if not here(tonumber(args[3])) then
@@ -694,6 +830,9 @@ local function respond(argv, opts)
 		end
 		return ok("something failed\n")
 	elseif key == "config" then
+		if argv[3] == "list" then
+			return omp_config_list(argv, opts)
+		end
 		return ok(fake.roles_json)
 	elseif key == "test" then
 		return { status = fake.dirs[argv[3]] and 0 or 1, stdout = "", stderr = "", timed_out = false }
@@ -701,6 +840,10 @@ local function respond(argv, opts)
 		local f = fake.files[argv[4]]
 		if f == nil then
 			return { status = 1, stdout = "", stderr = "tail: No such file", timed_out = false }
+		end
+		local from = tonumber(string.match(tostring(argv[3]), "^%+(%d+)$"))
+		if from ~= nil then
+			return ok(f:sub(math.max(from, 1))) -- `tail -c +N`: from byte N to the end
 		end
 		local n = tonumber(argv[3]) or #f
 		return ok(#f > n and f:sub(-n) or f)
@@ -900,6 +1043,87 @@ tern = {
 }
 
 -- ---------- helpers for tests ----------
+-- omp session files, written as omp writes them: `{"type":"<kind>"` first, then an id and the other fields sorted;
+-- in a message, `role` (and a tool result's `toolCallId` and `toolName`) first.
+local omp_seq = 0
+local function omp_fields(head, rest)
+	local body = json.encode(rest)
+	return head .. (if body == "{}" then "}" else "," .. body:sub(2))
+end
+function fake.omp_line(entry)
+	omp_seq += 1
+	local rest = { id = string.format("e%07d", omp_seq) }
+	for k, v in pairs(entry) do
+		if k ~= "type" and k ~= "message" then
+			rest[k] = v
+		end
+	end
+	local line = omp_fields('{"type":' .. enc_str(entry.type), rest)
+	local msg = entry.message
+	if msg == nil then
+		return line
+	end
+	local head = '{"role":' .. enc_str(msg.role)
+	for _, k in ipairs({ "toolCallId", "toolName" }) do
+		if msg[k] ~= nil then
+			head ..= "," .. enc_str(k) .. ":" .. enc_str(msg[k])
+		end
+	end
+	local inner = {}
+	for k, v in pairs(msg) do
+		if k ~= "role" and k ~= "toolCallId" and k ~= "toolName" then
+			inner[k] = v
+		end
+	end
+	return line:sub(1, -2) .. ',"message":' .. omp_fields(head, inner) .. "}"
+end
+local function omp_text(entries)
+	local out = {}
+	for _, e in ipairs(entries) do
+		out[#out + 1] = fake.omp_line(e)
+	end
+	return table.concat(out, "\n") .. "\n"
+end
+-- Writes (or replaces) a session file.
+function fake.omp_session(path, entries)
+	fake.write(path, omp_text(entries))
+end
+-- Appends entries, as omp does while a session runs.
+function fake.omp_append(path, entries)
+	fake.write(path, (fake.files[path] or "") .. omp_text(entries))
+end
+-- A subagent transcript beside session file `main`: `<main without .jsonl>/<name>`.
+function fake.omp_subagent(main, name, entries)
+	fake.omp_session(main:sub(1, -7) .. "/" .. name, entries)
+end
+function fake.omp_user(text)
+	return { type = "message", message = { role = "user", content = json.array({ { type = "text", text = text } }) } }
+end
+-- An assistant reply costing `cost`: optional text, then tool calls given as { id, name, arguments }.
+function fake.omp_reply(text, cost, calls)
+	local content = json.array({})
+	if text ~= nil then
+		content[#content + 1] = { type = "text", text = text }
+	end
+	for _, c in ipairs(calls or {}) do
+		content[#content + 1] = { type = "toolCall", id = c[1], name = c[2], arguments = c[3] or {} }
+	end
+	return {
+		type = "message",
+		message = { role = "assistant", content = content, stopReason = if calls ~= nil then "toolUse" else "stop", usage = { cost = { total = cost } } },
+	}
+end
+-- A tool result answering call `id`.
+function fake.omp_result(id, name, text)
+	return {
+		type = "message",
+		message = { role = "toolResult", toolCallId = id, toolName = name, content = json.array({ { type = "text", text = text or "ok" } }) },
+	}
+end
+-- A model call omp journals outside the conversation (`purpose`: title, composer-prediction, recap, …).
+function fake.omp_usage(purpose, cost)
+	return { type = "model_usage", purpose = purpose, usage = { cost = { total = cost } } }
+end
 function fake.calls_of(key)
 	local out = {}
 	for _, c in ipairs(fake.calls) do

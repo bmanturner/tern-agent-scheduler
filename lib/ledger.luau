@@ -259,10 +259,25 @@ function ledger.reason_text(code: string?, run: Run): string
 	elseif c == "delivery_error" then
 		return "Couldn't start: omp needs updating to receive the prompt."
 	elseif c == "launch_error" then
+		-- the launcher's detail says why: a sentence of its own ("Tern's session service isn't reachable."), or the
+		-- first line of what tern printed ("tern new: …"), quoted
+		local said = if type(detail) == "string" then (detail:match("[^\r\n]+") or ""):gsub("^%s+", ""):gsub("%s+$", "") else ""
+		local length = utf8.len(said)
+		if length ~= nil and length > 160 then
+			said = said:sub(1, (utf8.offset(said, 160) :: number) - 1) .. "…"
+		end
+		if said:find("^tern[%s%.:]") ~= nil then
+			return string.format("Couldn't start: Tern said “%s”.", said)
+		elseif said:find("^%u") ~= nil and said:find("%.$") ~= nil then
+			return "Couldn't start: " .. said
+		end
 		return "Couldn't start: Tern couldn't open a block."
 	elseif c == "launch_timeout" then
 		return "Couldn't start: Tern didn't answer in time."
 	elseif c == "interrupted" then
+		if detail == "tern_restarted" then
+			return "Interrupted: Tern restarted while this run was in progress."
+		end
 		return "Interrupted: Tern was closed while this run was in progress."
 	elseif c == "max_runtime" then
 		local s = string.format("Stopped at the %s limit.", dur(tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S))

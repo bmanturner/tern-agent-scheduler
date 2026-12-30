@@ -14,7 +14,7 @@ local known_good: { [string]: string } = {}
 local dirty: { [string]: string } = {}
 -- absolute paths whose last write was refused for size (EN §2.2.8)
 local too_big: { [string]: boolean } = {}
--- structured names never written: "readonly" (newer format) or "damaged" (EN §2.2.2, §2.2.4)
+-- structured names never written: "newer" (saved by a newer Agent Scheduler) or "damaged" (EN §2.2.2, §2.2.4)
 local blocked: { [string]: string } = {}
 local made_dirs: { [string]: boolean } = {}
 
@@ -126,10 +126,20 @@ function store.write_text(path: string, text: string): (boolean, string?)
 	return true, nil
 end
 
+-- Copies a file inside the data folder: a bounded read (`cap`), then a plain write. False when either fails.
+function store.copy(from: string, to: string, cap: number): boolean
+	local text = store.read_text(from, cap)
+	if text == nil then
+		return false
+	end
+	local ok = store.write_text(to, text)
+	return ok
+end
+
 local function recompute_health(): string
 	for _, why in pairs(blocked) do
-		if why == "readonly" then
-			return "readonly"
+		if why == "newer" then
+			return "newer"
 		end
 	end
 	for _, why in pairs(blocked) do
@@ -225,7 +235,7 @@ local function keep_corrupt(abs: string, cap: number)
 	end
 end
 
--- Decoded structured file (`settings|cache|jobs|state`). Returns data, or nil + "missing" | "readonly" | "damaged".
+-- Decoded structured file (`settings|cache|jobs|state`). Returns data, or nil + "missing" | "newer" | "damaged".
 function store.load(name: string, cap: number): (any?, string?)
 	local abs = store.path(name .. ".json")
 	local bak = abs .. ".bak"
@@ -240,9 +250,9 @@ function store.load(name: string, cap: number): (any?, string?)
 		return value, nil
 	end
 	if why == "newer" and not REGENERABLE[name] then
-		blocked[name] = "readonly"
-		warn("store: newer format, read-only", name)
-		return nil, "readonly"
+		blocked[name] = "newer"
+		warn("store: saved by a newer Agent Scheduler, read-only", name)
+		return nil, "newer"
 	end
 	if main_exists then
 		warn("store: main file unusable, trying backup", name, tostring(why))
@@ -257,8 +267,8 @@ function store.load(name: string, cap: number): (any?, string?)
 		return bval, nil
 	end
 	if bwhy == "newer" and not REGENERABLE[name] then
-		blocked[name] = "readonly"
-		return nil, "readonly"
+		blocked[name] = "newer"
+		return nil, "newer"
 	end
 	-- both unusable: keep whatever bytes exist
 	if main_exists then
@@ -274,9 +284,13 @@ function store.load(name: string, cap: number): (any?, string?)
 	return nil, "missing"
 end
 
--- Writes sorted pretty JSON. Refused while the file is read-only or damaged.
+-- Writes sorted pretty JSON. Refused while the file is damaged, and for every file but the rebuildable cache while
+-- any was saved by a newer Agent Scheduler: going back to an older version changes nothing.
 function store.save(name: string, tbl: any, cap: number): (boolean, string?)
 	local why = blocked[name]
+	if why == nil and not REGENERABLE[name] and recompute_health() == "newer" then
+		why = "newer"
+	end
 	if why ~= nil then
 		return false, why
 	end
@@ -289,22 +303,33 @@ function store.save(name: string, tbl: any, cap: number): (boolean, string?)
 	return store.safe_write(name .. ".json", text :: string, cap)
 end
 
--- User chose "Start fresh": set the unusable files aside (.corrupt-<t>), delete them and allow writes again.
-function store.start_fresh(name: string)
-	local abs = store.path(name .. ".json")
-	if store.exists(abs) then
-		keep_corrupt(abs, const.CAP_JOBS)
+-- User chose "Start fresh": moves a damaged <name>.json and its .bak into `dir` (a backups/ folder) and allows
+-- writes again. False, leaving both in place, when one couldn't be copied. Data saved by a newer Agent Scheduler
+-- is never touched.
+function store.start_fresh(name: string, dir: string): boolean
+	if blocked[name] == "newer" then
+		return false
 	end
-	store.remove(abs)
-	store.remove(abs .. ".bak")
+	local rel = name .. ".json"
+	for _, file in { rel, rel .. ".bak" } do
+		if store.exists(file) and not store.copy(file, dir .. "/" .. file, const.BACKUP_FILE_MAX) then
+			warn("store: couldn't move to backups, start fresh refused", file)
+			return false
+		end
+	end
+	store.remove(rel)
+	store.remove(rel .. ".bak")
 	blocked[name] = nil
+	return true
 end
 
--- Structured files currently blocked (damaged or read-only), sorted.
-function store.blocked_names(): { string }
+-- Structured files currently blocked ("damaged" or "newer"; only those blocked for `why` when given), sorted.
+function store.blocked_names(why: string?): { string }
 	local out: { string } = {}
-	for name in pairs(blocked) do
-		table.insert(out, name)
+	for name, w in pairs(blocked) do
+		if why == nil or w == why then
+			table.insert(out, name)
+		end
 	end
 	table.sort(out)
 	return out

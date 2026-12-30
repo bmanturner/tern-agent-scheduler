@@ -7,6 +7,7 @@ local const = require("./const")
 local cron = require("./cron")
 local ids = require("./ids")
 local ledger = require("./ledger")
+local meta = require("./meta")
 local policy = require("./policy")
 local store = require("./store")
 local validate = require("./validate")
@@ -33,7 +34,7 @@ local SAVE_FAILED_COPY = "Agent Scheduler can't save right now. Check Setup."
 
 local function data_blocked(): boolean
 	local h = store.health()
-	return h == "damaged" or h == "readonly"
+	return h == "damaged" or h == "newer"
 end
 
 local function copy_table(t: { [string]: any }): { [string]: any }
@@ -211,7 +212,8 @@ local function fresh_state(now: number): JobState
 	return { cursor = now, armed_at = now, failure_streak = 0, runs_total = 0 }
 end
 
--- Loads settings, jobs and state; returns store health ("ok"|"data_unwritable"|"readonly"|"damaged").
+-- Loads settings, jobs and state, then notes which Agent Scheduler last used the data (backing it up on an upgrade);
+-- returns store health ("ok"|"data_unwritable"|"newer"|"damaged").
 function jobs.load(now: number): string
 	if deleted ~= nil then
 		local d = deleted
@@ -304,6 +306,7 @@ function jobs.load(now: number): string
 			e.next_run = policy.next_after(view, e.cursor)
 		end
 	end
+	meta.at_load(now)
 	loaded = true
 	return store.health()
 end
@@ -366,13 +369,12 @@ function jobs.settings(): { [string]: any }
 	return settings_tbl
 end
 
--- True while the user paused everything or any structured data file is damaged/read-only (EN §2.2.4).
+-- True while the user paused everything or any structured data file is damaged or saved by a newer version (EN §2.2.4).
 function jobs.paused_all(): boolean
 	if settings_tbl.paused_all == true then
 		return true
 	end
-	local h = store.health()
-	return h == "damaged" or h == "readonly"
+	return data_blocked()
 end
 
 function jobs.prompt(id: string): string?
@@ -475,6 +477,9 @@ end
 
 -- Applies a validated top-level patch (`defaults` is merged key-wise). nil value clears omp_path/tern_path.
 function jobs.set_settings(patch: { [string]: any }): (boolean, string?)
+	if store.health() == "newer" then
+		return false, SAVE_FAILED_COPY -- data saved by a newer version stays as it is
+	end
 	for k, v in pairs(patch) do
 		local err = check_setting(k, v)
 		if err ~= nil then
@@ -910,13 +915,23 @@ function jobs.delete_invalid(id: string): boolean
 	return false
 end
 
--- Fresh start after damaged/read-only data (EN §2.2.4): the unusable files are set aside, then reload.
+-- Fresh start after damaged data (EN §2.2.4): the damaged files move to a new backups/ folder, then everything
+-- reloads. Data saved by a newer Agent Scheduler is never touched. False when a file couldn't be moved.
 function jobs.start_fresh(now: number): boolean
-	for _, name in ipairs(store.blocked_names()) do
-		store.start_fresh(name)
+	local names = store.blocked_names("damaged")
+	if #names == 0 or store.health() == "newer" then
+		return false
+	end
+	local dir = meta.new_backup(meta.running().version, now)
+	local moved = true
+	for _, name in ipairs(names) do
+		moved = store.start_fresh(name, dir) and moved
+	end
+	if moved then
+		meta.prune(dir)
 	end
 	jobs.load(now)
-	return true
+	return moved
 end
 
 return jobs

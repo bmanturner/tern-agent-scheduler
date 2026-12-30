@@ -527,6 +527,34 @@ function S.open_data_folder()
 	open_data_folder()
 end
 
+-- The text of setup row `id` (runner.health), or nil when there's no such row.
+local function setup_text(id: string): string?
+	for _, r in setup_rows() do
+		if r.id == id then
+			return tostring(r.text)
+		end
+	end
+	return nil
+end
+
+-- Setup › Version › Copy: this copy's version and commit with Tern's and omp's, for a bug report.
+local function copy_version(state: State)
+	local f = bins.found()
+	local text = string.format(
+		"%s · %s · %s",
+		setup_text("version") or "Agent Scheduler",
+		f.tern_version or "tern not found",
+		f.omp_version or "omp not found"
+	)
+	if pcall(function()
+		state.cx:copy(text)
+	end) then
+		C.toast(state, "success", "Copied", text)
+	else
+		C.toast(state, "error", "Couldn't copy the version", text)
+	end
+end
+
 -- Settings ---------------------------------------------------------------------------------------------------
 
 -- What each settings row resets to. `catchup_window_s` is in hours, as the row shows it; `focus` is the switch.
@@ -801,6 +829,13 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 					hint = short_path(C.tilde(tern.plugin.data)),
 					control = { k = "action", act = "open_data", label = "Open" },
 				},
+				{
+					id = "version",
+					label = "Version",
+					hint = setup_text("version") or "Agent Scheduler",
+					warning = setup_text("data_version"),
+					control = { k = "action", act = "copy_version", label = "Copy" },
+				},
 			},
 		},
 	}
@@ -884,6 +919,8 @@ local function settings_act(state: State, sheet: Sheet, act: string)
 		run_setup_check(state, sheet)
 	elseif act == "open_data" then
 		open_data_folder()
+	elseif act == "copy_version" then
+		copy_version(state)
 	end
 end
 

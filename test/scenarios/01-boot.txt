@@ -1,0 +1,14 @@
+# Boot on fresh data: the manager's empty state, then Settings with its Setup section.
+# Every scenario starts by letting Tern's early self-reload land before anything opens.
+ready
+run "sleep 1" done
+size 1280 1400
+plugins run plugin.tern-agent-scheduler.open-manager
+expect-node "[data-surface='plugin.tern-agent-scheduler.manager']"
+plugins expect "Run an omp agent on a schedule."
+shot manager-empty
+key ","
+# `plugins expect` can't read sheets, so Setup is checked by its rows. The hermetic run has no omp.
+expect-node "[data-role='tas.settings'] .pf-sec[data-sec='setup'] .pf-row[data-row='data']"
+expect-node "[data-role='tas.settings'] .pf-sec[data-sec='setup'] .pf-row.warn[data-row='omp_path']"
+shot settings-setup
