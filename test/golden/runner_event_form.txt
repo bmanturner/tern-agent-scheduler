@@ -10,3 +10,4 @@ PASS Save makes an event job
 PASS Edit saves only the changed trigger and switching to Schedule clears it
 PASS edit and draft args open On event
 PASS a loop is refused with the cycle named: That would make a loop: nightly-tests → weekly-report → nightly-tests.
+PASS typing onto a New job's seeded Schedule replaces it

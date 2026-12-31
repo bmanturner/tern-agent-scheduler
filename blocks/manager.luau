@@ -81,13 +81,16 @@ local function build_view(state: State): BlockView
 	-- Settings is a whole page: it takes main and the dock while open.
 	local page, page_dock = S.page(state)
 	if page ~= nil then
+		state.revealed = nil
 		return { main = page, dock = page_dock }
 	end
 	local main: Node
 	local dock: Node
 	if state.mode == "form" and state.form ~= nil then
+		state.revealed = nil
 		main, dock = F.view(state)
 	elseif state.mode == "detail" and D.job(state) ~= nil then
+		state.revealed = nil
 		main, dock = D.view(state)
 	else
 		if state.mode ~= "list" then

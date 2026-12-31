@@ -1,0 +1,4 @@
+PASS the selection is revealed once; a re-render sends nothing, leaving the user's scrolling alone
+PASS G, k, gg and a click each reveal the row they select
+PASS returning from the details reveals the selection again
+PASS the split and the Classic layout reveal the selected row by its drawn id

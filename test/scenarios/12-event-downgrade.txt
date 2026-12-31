@@ -2,18 +2,21 @@
 # keeps its trigger, so this version shows it as an event job again. The fixture is 0.12.3's data with the event job
 # as this version saves it and without its broken job, so the event job is the only one needing fixing. 0.12.3 (the
 # default {{OLD}}) refuses the condition entry it doesn't know; TAS_OLD_TAG=v0.17.0 checks one that refuses `requires`.
+# From v0.18.0 on, {{OLD}} runs event jobs, so this fails there by design (tern.yml's second pass leaves it out).
 ready
 run "sleep 1" done
 run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; rm -rf $D && mkdir -p $D && cp -R {{FIXTURES}}/data-0.18-event/. $D/" done
 plugins load {{OLD}}
 plugins run plugin.tern-agent-scheduler.open-manager
-plugins expect "Fix failing tests"
-plugins expect "needs fixing"
 plugins expect "Nightly tests"
+# The event job's own row needs fixing: its warning tone and name ("Paused & needs fixing" alone is the paused job's).
+expect-node ".sf-item[data-tone='warning'][aria-label^='Fix failing tests, ']"
+plugins expect "Fix failing tests"
 shot list-event-job-old
 plugins load {{REPO}}
 plugins run plugin.tern-agent-scheduler.open-manager
 plugins expect "Nightly tests"
+expect-node ".sf-item[data-role='tas.job-row'][aria-label^='Fix failing tests, When `npm test` fails']"
 plugins expect "Fix failing tests"
 plugins expect "◇ waiting for event"
 plugins expect "When `npm test` fails in"

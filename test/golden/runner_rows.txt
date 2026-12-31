@@ -13,5 +13,6 @@ PASS a next run under an hour away counts down in Tern; later ones are text
 PASS runs in flight carry their age; the needs-you badge reads 3m
 PASS an open manager re-renders each minute and stops when it unmounts
 PASS an event job's row: When `npm test` fails in ~/proj · ◇ waiting for event · — never run
-PASS details: ◇ Waiting for event · Last event `npm test` failed in pane 3 · 10:04 · Last skipped `npm test` failed in pane 3 · 10:05 · cooldown
+PASS details: ◇ Waiting for event · Last event `npm test` failed in pane 3 · 10:04 · Last skipped `npm test` failed in pane 3 · 10:05 · cooldown · ✓ 10:04 (event)  finished · “Fixed it” · claude-sonnet-5-6
+PASS Pause all in the details: Ⅱ Paused (all jobs) · would run 10:30 · Ⅱ Paused (all jobs) · events are skipped
 PASS no errors

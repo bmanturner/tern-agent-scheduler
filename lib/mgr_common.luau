@@ -106,6 +106,8 @@ export type Form = {
 	draft_seed: string?,
 	-- The job being edited is a finished one-shot: changing When re-activates it.
 	was_done: boolean?,
+	-- The Schedule text a New job was seeded with, while untouched: typing onto it replaces it.
+	when_default: string?,
 	-- Job id whose Detail the form returns to on close (opened from Detail).
 	return_to: string?,
 }
@@ -142,6 +144,8 @@ export type State = {
 	mode: string, -- "list" | "detail" | "form"
 	sel: { sec: string, key: string }?,
 	sel_idx: number,
+	-- Node id of the row the list last scrolled into view (L.view); nil while main isn't the list.
+	revealed: string?,
 	folds: { [string]: boolean },
 	detail: { job_id: string, sel: string?, expanded: string? }?,
 	form: Form?,

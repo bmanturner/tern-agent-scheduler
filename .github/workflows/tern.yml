@@ -42,12 +42,14 @@ jobs:
       - name: Scenarios
         run: bun run test:tern
       - name: Scenarios loading {{OLD}} on the previous release
+        # Leaves out 12-event-downgrade: it checks that a release without event triggers shows an event job as needing
+        # fixing, and from 0.18.0 on the previous release knows them. The first pass runs it on 0.12.3.
         run: |
           current=v$(sed -n 's/^version = "\(.*\)"$/\1/p' plugin.toml)
           export TAS_OLD_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -vx "$current" | head -n 1)
           test -n "$TAS_OLD_TAG"
           echo "TAS_OLD_TAG=$TAS_OLD_TAG"
-          bun run test:tern $(grep -l '{{OLD}}' test/scenarios/*.txt | xargs -n 1 basename | sed 's/\.txt$//')
+          bun run test:tern $(grep -l '{{OLD}}' test/scenarios/*.txt | xargs -n 1 basename | sed 's/\.txt$//' | grep -vx '12-event-downgrade')
       - name: Upload scenario output
         if: failure()
         uses: actions/upload-artifact@v4

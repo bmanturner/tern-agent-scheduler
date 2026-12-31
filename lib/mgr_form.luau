@@ -379,6 +379,7 @@ function F.new(seed: Seed, id: string?, title: string): Form
 		draft_path = nil,
 		draft_seed = nil,
 		was_done = false,
+		when_default = if seed.when == nil then "weekdays 09:00" else nil,
 		return_to = nil,
 	}
 	if seed.on_missing ~= nil then
@@ -1618,6 +1619,24 @@ local function start_edit(state: State, row: string)
 	textfield.forget(f)
 end
 
+-- The untouched seed shows selected in its editor (Tern's `anchor`), as typing replaces it.
+local function seed_selected(form: Form, row: string, f: textfield.Field): boolean
+	return row == "when" and form.when_default ~= nil and f.text == form.when_default
+end
+
+-- The first change to a New job's untouched seeded Schedule: text typed after it replaces it, so "when npm test
+-- fails" doesn't land after "weekdays 09:00". Any other change keeps the text and ends the seeding.
+local function replace_default(form: Form, row: string, f: textfield.Field, before: string)
+	local seeded = form.when_default
+	if row ~= "when" or seeded == nil or f.text == before then
+		return
+	end
+	form.when_default = nil
+	if before == seeded and #f.text > #before and string.sub(f.text, 1, #before) == before then
+		textfield.set(f, string.sub(f.text, #before + 1))
+	end
+end
+
 local function stop_edit(state: State, revert: boolean)
 	local form = state.form :: Form
 	local e = form.editing
@@ -2446,6 +2465,7 @@ function F.snapshot(form: Form): { [string]: any }
 		draft_path = form.draft_path,
 		draft_seed = form.draft_seed,
 		was_done = form.was_done,
+		when_default = form.when_default,
 		return_to = form.return_to,
 		orig = form.orig,
 		-- Saved state v2 (0.14 ignores these): the focused row, the text row being edited with its text when the
@@ -2618,6 +2638,7 @@ function F.restore(state: State, saved: any): boolean
 	form.draft_path = str(s.draft_path)
 	form.draft_seed = str(s.draft_seed)
 	form.was_done = s.was_done == true
+	form.when_default = str(s.when_default)
 	start(state, form)
 	form.return_to = str(s.return_to)
 	if type(s.carets) == "table" then
@@ -2713,6 +2734,7 @@ function F.view(state: State): (Node, Node)
 			table.insert(children, C.field_card(state, "input", title, ef, {
 				placeholder = c.placeholder,
 				mono = c.mono,
+				anchor = if seed_selected(form, e.row, ef) then 0 else nil,
 			}, { done = "Done", done_keys = { "enter" }, revert = "Revert", keys = "⇥ next", low = low }))
 		end
 	end
@@ -2816,9 +2838,22 @@ local function key_text(state: State, k: Key): boolean
 		state.sheet = { kind = "presets", sel = nil }
 		return true
 	end
+	if seed_selected(form, e.row, f) and (k.text == nil or k.text == "") then
+		-- Keys act on the drawn selection: ⌫ or ⌦ clears it, any other key (an arrow) collapses it and keeps the text.
+		form.when_default = nil
+		if (name == "backspace" or name == "delete") and not (k.ctrl or k.meta or k.alt) then
+			local text0, cur0 = f.text, f.cur
+			textfield.set(f, "")
+			textfield.record(f, text0, cur0, nil)
+			form.touched[e.row] = true
+			return true
+		end
+	end
+	local before = f.text
 	local changed = textfield.key(f, k, multi)
 	if changed then
 		form.touched[e.row] = true
+		replace_default(form, e.row, f, before)
 	end
 	return changed or pending
 end
@@ -3109,6 +3144,7 @@ function F.edit_event(state: State, ev: UiEvent)
 		form.esc_at = nil
 		if f.text ~= before then
 			form.touched[e.row] = true
+			replace_default(form, e.row, f, before)
 		end
 	end
 end

@@ -711,6 +711,19 @@ end
 
 -- Empty state -----------------------------------------------------------------------------------------------
 
+-- Scrolls `main` to the selected row once per new selection (a key, a click, the row moving section). Tern keeps a
+-- list's `selected` item in view only for a list with `max`, and these lists scroll with `main`, so the view sends a
+-- `reveal` op. Re-renders of the same selection send nothing, leaving the user's own scrolling alone.
+local function reveal(state: State, id: string)
+	if state.revealed == id then
+		return
+	end
+	state.revealed = id
+	pcall(function()
+		state.cx:frame({ { "reveal", id, "nearest" } })
+	end)
+end
+
 local function example_view(state: State): (Node, Node)
 	local items: { Node } = {}
 	local split = state.cx.cols >= C.SPLIT_COLS
@@ -740,6 +753,7 @@ local function example_view(state: State): (Node, Node)
 		)
 	end
 	local selected = C.item_id("examples", tostring(state.example_sel))
+	reveal(state, selected)
 	local main = ui.col({
 		C.text({ ui.span("Run an agent on a schedule.", "strong") } :: Spans, "title"),
 		C.text({ ui.span("Pick a time, write a prompt, point it at a folder. Runs show up here when they need you.", "muted") } :: Spans, "body"),
@@ -895,7 +909,11 @@ function L.view(state: State): (Node, Node)
 			for _, child in n.c or {} do rebase(child, prefix) end
 		end
 		rebase(left, "main.split.timeline"); rebase(right, "main.split.detail")
+		reveal(state, (string.gsub(row.id, "^main%.", "main.split.timeline.")))
 		return ui.col({ ui.node("row", { key = "split", role = "tas.split", gap = "lg", wrap = true }, { left, right }) }), dock
+	end
+	if row ~= nil then
+		reveal(state, row.id)
 	end
 	local body = ui.col(children)
 	local props: any = body.p or {}

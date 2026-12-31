@@ -163,7 +163,8 @@ fake.advance(130000)
 assert(fresh.renders == 2, "stops once the block unmounts: " .. fresh.renders)
 print("PASS an open manager re-renders each minute and stops when it unmounts")
 
--- 5. An event job (0.18): its sentence where a countdown goes, the details' Last event and Last skipped, started by.
+-- 5. An event job (0.18): its sentence where a countdown goes, the details' Last event and Last skipped, and a run
+-- an event started: its row leads with the outcome, its expanded card says what started it.
 local fixer = jobs.create({ name = "Fixer", on = { event = "command", pattern = "npm test", outcome = "failed", scope = "folder" }, cwd = "/home/u/proj" }, "fix it", "user", os.time())
 assert(fixer ~= nil, "event job created")
 local es = mkstate()
@@ -201,7 +202,10 @@ local hm = function(t) return __mods.timefmt.date("%H:%M", t) end
 local r = __mods.ledger.new(fixer, { run_id = "r_" .. fixer.id:sub(3) .. "_1", now = t0 - 120, slot = t0 - 120, trigger = "event" })
 r.trigger = "event"
 r.trigger_event = { kind = "command", text = "`npm test` failed", pane = 3, at = t0 - 120 }
-__mods.ledger.transition(r, "finished", nil, { summary = "Fixed it" }, t0 - 60)
+r.model = "claude-sonnet-5-6"
+assert(__mods.ledger.transition(r, "launching", nil, nil, t0 - 120), "launching")
+assert(__mods.ledger.transition(r, "running", nil, { started = t0 - 120 }, t0 - 120), "running")
+assert(__mods.ledger.transition(r, "finished", nil, { summary = "Fixed it", ended = t0 - 60 }, t0 - 60), "finished")
 __mods.ledger.save(r)
 dmain = D.view(es)
 f = facts(dmain)
@@ -211,8 +215,33 @@ local runrow = find(dmain, function(n) return n.p.role == "tas.run-row" end)
 local label = {}
 for _, s in runrow.p.label do table.insert(label, s.t) end
 label = table.concat(label)
-assert(string.find(label, "started by: `npm test` failed in pane 3, " .. hm(t0 - 120), 1, true) ~= nil, "started by: " .. label)
-print("PASS details: " .. tostring(status.c[1].t) .. " · Last event " .. f["Last event"] .. " · Last skipped " .. f["Last skipped"])
+assert(string.find(label, hm(t0 - 120) .. " (event)  finished · “Fixed it” · claude-sonnet-5-6", 1, true) ~= nil, "the summary comes before the model: " .. label)
+assert(string.find(label, "tarted by", 1, true) == nil, "the trigger stays out of the row: " .. label)
+rawset(tern.ui, "card", function(_title, lines, p) return { k = "card", p = p or {}, c = lines } end)
+es.detail.expanded = r.run_id
+dmain = D.view(es)
+local by = find(dmain, function(n) return n.p.key == "started-by" end)
+assert(by ~= nil and by.c[1].t == "Started by `npm test` failed in pane 3" and by.c[1].s == "muted", "the expanded card says what started it, without the time: " .. tostring(by and by.c[1].t))
+es.detail.expanded = nil
+print("PASS details: " .. tostring(status.c[1].t) .. " · Last event " .. f["Last event"] .. " · Last skipped " .. f["Last skipped"] .. " · " .. label)
+
+-- 6. Pause all: the details card says the job is held, in the warning tone, not that it is active.
+jobs.set_paused_all(true)
+local ps = mkstate()
+ps.mode = "detail"
+ps.detail = { job_id = soon.id, sel = nil, expanded = nil }
+local pstatus = find(D.view(ps), function(n) return n.p.role == "tas.detail-status" end)
+local nxt = jobs.state(soon.id).next_run
+assert(type(nxt) == "number", "Soon has a next run")
+assert(pstatus.c[1].t == "Ⅱ Paused (all jobs) · would run " .. C.when_text(nxt, os.time()) and pstatus.c[1].s == "warning", "a timed job under Pause all: " .. pstatus.c[1].t .. " (" .. tostring(pstatus.c[1].s) .. ")")
+ps.detail = { job_id = fixer.id, sel = nil, expanded = nil }
+local pevent = find(D.view(ps), function(n) return n.p.role == "tas.detail-status" end)
+assert(pevent.c[1].t == "Ⅱ Paused (all jobs) · events are skipped" and pevent.c[1].s == "warning", "an event job under Pause all: " .. pevent.c[1].t)
+jobs.set_paused_all(false)
+ps.detail = { job_id = soon.id, sel = nil, expanded = nil }
+local resumed = find(D.view(ps), function(n) return n.p.role == "tas.detail-status" end)
+assert(resumed.c[1].t == "○ Active · next " .. C.when_text(nxt, os.time()) and resumed.c[1].s == "muted", "resumed: " .. resumed.c[1].t)
+print("PASS Pause all in the details: " .. pstatus.c[1].t .. " · " .. pevent.c[1].t)
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

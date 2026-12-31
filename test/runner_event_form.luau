@@ -251,3 +251,71 @@ for _, o in own.control.options do
 end
 F.cancel(st6)
 print("PASS a loop is refused with the cycle named: " .. loop)
+
+-- a New job's seeded Schedule: typing replaces it, straight on the row or after Enter, and an event phrase saves an
+-- On event job; the seed shows selected while it would be replaced (F33)
+local function type_text(state, s)
+	for ch in string.gmatch(s, ".") do
+		F.key(state, key(if ch == " " then "space" else ch, ch))
+	end
+end
+for i, via_enter in { false, true } do
+	local stn = manager.init(block_cx(), { "new", "/home/u/proj" }, nil)
+	local fn = stn.form
+	assert(fn.when.text == "weekdays 09:00", "seeded")
+	textfield.set(fn.name, "fixer-" .. i)
+	textfield.set(fn.prompt, "Fix the failing tests.")
+	fn.focus = "when"
+	if via_enter then
+		F.key(stn, key("enter"))
+		assert(fn.editing ~= nil and fn.editing.row == "when")
+	end
+	type_text(stn, "when npm test fails")
+	assert(fn.when.text == "when npm test fails", "typing replaced the seed: " .. fn.when.text)
+	F.key(stn, key("enter"))
+	assert(fn.trigger == "event" and fn.on_pattern.text == "npm test", "an On event job")
+	F.save(stn, false)
+	fake.run_until(function() return stn.mode ~= "form" end, 5000)
+	local got
+	for _, j in jobs.list() do
+		if j.name == "fixer-" .. i then
+			got = j
+		end
+	end
+	assert(got ~= nil and type(got.on) == "table" and got.on.pattern == "npm test" and got.on.outcome == "failed", "saved On event")
+end
+-- the open edit shows the seed selected; ⌫ clears it, ← collapses the selection and keeps it
+local function input_of(n)
+	if type(n) ~= "table" then return nil end
+	if n.k == "input" then return n end
+	for _, c in n.c or {} do
+		local hit = input_of(c)
+		if hit then return hit end
+	end
+	return nil
+end
+local stk = manager.init(block_cx(), { "new", "/home/u/proj" }, nil)
+stk.form.focus = "when"
+F.key(stk, key("enter"))
+local inp = input_of(manager.view(stk, stk.cx).main)
+assert(inp ~= nil and inp.p.anchor == 0 and inp.p.cursor == 14, "the seed is drawn selected")
+F.key(stk, key("backspace"))
+assert(stk.form.when.text == "", "⌫ clears the selected seed")
+assert(input_of(manager.view(stk, stk.cx).main).p.anchor == nil, "no selection once cleared")
+F.cancel(stk)
+local stl = manager.init(block_cx(), { "new", "/home/u/proj" }, nil)
+stl.form.focus = "when"
+F.key(stl, key("enter"))
+F.key(stl, key("left"))
+type_text(stl, "5")
+assert(stl.form.when.text == "weekdays 09:050", "← keeps the seed: " .. stl.form.when.text)
+assert(input_of(manager.view(stl, stl.cx).main).p.anchor == nil, "no selection after ←")
+F.cancel(stl)
+-- a native edit event appending to the seed replaces it too
+local ste = manager.init(block_cx(), { "new", "/home/u/proj" }, nil)
+ste.form.focus = "when"
+F.key(ste, key("enter"))
+F.edit_event(ste, { ev = "edit", from = 14, to = 14, len = 14, text = "in 30m", cursor = 20 })
+assert(ste.form.when.text == "in 30m", "native typing replaced the seed: " .. ste.form.when.text)
+F.cancel(ste)
+print("PASS typing onto a New job's seeded Schedule replaces it")

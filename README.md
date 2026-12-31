@@ -6,7 +6,7 @@ Scheduled [omp](https://github.com/can1357/oh-my-pi) agent runs for [Tern](https
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/manager-dark.png">
-  <img alt="The Agent Scheduler manager's timeline: results since you last looked (a failed test run, a quiet audit and finished runs with their summaries) above the Now rule, a run in progress below it with its latest message, model, tool calls, requests, cost and current tool, then the next runs, the first due within the hour with a live countdown, and a paused job; the dock below holds the selected job's actions, with the rest under More" src="docs/screenshots/manager-light.png">
+  <img alt="The Agent Scheduler manager's timeline: a &quot;1 needs you&quot; badge in the header, results since you last looked (a failed test run pinned first, a quiet audit and finished runs with their summaries) above the Now rule, then a run that needs you with the command it waits for you to approve, a run in progress with its latest message, model, tool calls, requests, cost and current tool, and the next runs, the first due within the hour with a live countdown; the dock below holds the selected job's actions, with the rest under More" src="docs/screenshots/manager-light.png">
 </picture>
 
 Write a prompt, pick a folder and say when ("weekdays 9am", "every 2h", `0 9 * * 1-5`). At that time Agent Scheduler starts omp in a background **Scheduled runs** session, watches it, and records how the run ended. Your focus never moves. The **Agent Scheduler** widget, toasts and desktop notifications tell you when something needs you or fails, and every run keeps its session so you can open it and carry on.
@@ -53,7 +53,7 @@ Needs you and Running list at most three runs, and the heading counts them all. 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/widget-card-dark.png">
-  <img width="325" alt="The Agent Scheduler widget's hover card above the widget bar, grouped under Running, Next up and Recent: a running docs-link-check with its progress against the time limit, Open and Stop; the next three runs with Run now; and a failed nightly-tests with Open and Seen, then each job's latest result, with a strip of recent runs under the jobs that have five or more" src="docs/screenshots/widget-card-light.png">
+  <img width="325" alt="The Agent Scheduler widget's hover card above the widget bar, grouped under Needs you, Running, Next up and Recent: a staging-deploy run that needs you, with Open; a running docs-link-check with its progress against the time limit, Open and Stop; the next three runs with Run now; and a failed nightly-tests with Open and Seen, then each job's latest result, with a strip of recent runs under the jobs that have five or more" src="docs/screenshots/widget-card-light.png">
 </picture>
 
 ## Create a job
@@ -62,7 +62,7 @@ Press `n` in the manager, or run **Agent Scheduler: New job…** from the [palet
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/new-job-dark.png">
-  <img alt="The New job form: name, prompt, a schedule typed as &quot;every friday 4pm&quot; with a preview of the next runs, Only when, Missed runs (what to do if the Mac was asleep), folder and role, with the Safety settings below" src="docs/screenshots/new-job-light.png">
+  <img alt="The New job form: name, prompt, When set to Schedule (the other choice is On event), a schedule typed as &quot;every friday 4pm&quot; with a preview of the next runs, Only when, Missed runs (what to do if the Mac was asleep), folder and role, with the Safety settings below" src="docs/screenshots/new-job-light.png">
 </picture>
 
 | Field | What it sets |
@@ -154,12 +154,12 @@ At 150 columns or wider, the selected job's details sit beside the list; Enter m
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/job-details-dark.png">
-  <img alt="A wide manager with the timeline on the left and the selected job's details on the right: a one-line total of its runs (7 runs · 6 finished · 1 missed), its latest result, schedule, folder, agent and prompt, and one line per recent run with its outcome, model, summary, duration and cost" src="docs/screenshots/job-details-light.png">
+  <img alt="A wide manager with the timeline on the left and the selected job's details on the right: a one-line total of its runs (7 runs · 6 finished · 1 missed), its latest result, schedule, folder, agent and prompt, and one line per recent run with its outcome, summary, model, duration and cost" src="docs/screenshots/job-details-light.png">
 </picture>
 
-Job details show the totals on one line ("5 runs · 4 finished · 1 failed", with missed and skipped runs counted separately), a run in progress on its own line ("● Running since 09:19" with **Open run**), the latest result, the job's settings and prompt, and one line per recent run with its outcome, duration and cost.
+Job details show the totals on one line ("5 runs · 4 finished · 1 failed", with missed and skipped runs counted separately), a run in progress on its own line ("● Running since 09:19" with **Open run**), the latest result, the job's settings and prompt, and one line per recent run with its outcome, summary, model, duration and cost. Under **Pause all** the status line turns to the warning tone and reads **Ⅱ Paused (all jobs) · would run tomorrow 09:00**, or **Ⅱ Paused (all jobs) · events are skipped** for an event job.
 
-An event job's details read **◇ Waiting for event**, show its sentence as **When**, and add **Last event** (the event that last started a run, and when, or *None yet*) and **Last skipped** (the last event it skipped, when, and why: cooldown, limit reached, Only when said no, paused or too many jobs in a chain). Only when reads *Always runs on the event* when no condition is on, and there's no Missed runs. A run an event started says so in its line: "started by: `npm test` failed in pane 3, 14:02", with "and 2 more" when more events joined it.
+An event job's details read **◇ Waiting for event**, show its sentence as **When**, and add **Last event** (the event that last started a run, and when, or *None yet*) and **Last skipped** (the last event it skipped, when, and why: cooldown, limit reached, Only when said no, paused or too many jobs in a chain). Only when reads *Always runs on the event* when no condition is on, and there's no Missed runs. A run an event started reads *(event)* after its time in Recent runs, and its expanded card says what started it: "Started by `npm test` failed in pane 3", with "and 2 more" when more events joined it.
 
 The dock under the list holds the selected job's actions: Open, Run now, Edit, Pause and **More ▾** (Duplicate, Check conditions, Open prompt file and Delete); on a phone it's Open, Run now and More. What an action did shows on the manager's notice line rather than in a toast.
 

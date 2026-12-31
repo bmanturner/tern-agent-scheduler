@@ -2,6 +2,18 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.18.1 (2026-12-31)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update.
+
+### Fixed
+
+- Moving the selection with the keyboard (`G`, `j`/`k`, `a`) now scrolls the manager to the selected row; before, it could select a row out of sight, with Delete or Resume offered for it.
+- With **Pause all** on, job details now say **Ⅱ Paused (all jobs) · would run …** (or **events are skipped** for an event job) instead of "Active · next …".
+- A folded results row no longer shows "finished" for a job whose newest run failed: it shows the failure and quotes the earlier summary as "latest before the failure".
+- In Recent runs, a run started by an event shows **(event)** after its time and keeps its summary before the model; what started it moves to the expanded run card.
+- On a new job, the suggested `weekdays 09:00` schedule is shown selected, so typing replaces it. Typing an event such as "when npm test fails" there now works, as 0.18.0 promised.
+
 ## 0.18.0 (2026-12-31)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Event jobs can't run on older versions of Agent Scheduler: 0.12.4 and later show them as needing fixing, and so does 0.12.3. Update Agent Scheduler on your other computers before giving their jobs event triggers; Quick add, the palette and Carly refuse an event trigger for a host older than 0.18.0 and say so.

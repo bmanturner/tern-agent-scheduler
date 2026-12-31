@@ -38,17 +38,13 @@ local function kv(label: string, value: string): { Spans }
 	return { { ui.span(label, "muted") } :: Spans, { ui.span(value) } :: Spans }
 end
 
--- "started by: `npm test` failed in pane 3, 14:02" for a run an event started; nil for any other run.
-function D.started_by(run: any, now: number): string?
+-- "Started by `npm test` failed in pane 3" for a run an event started; nil for any other run. No time: the run's
+-- row already says when it started.
+function D.started_by(run: any): string?
 	if run.trigger ~= "event" then
 		return nil
 	end
-	local ev: any = run.trigger_event
-	local text = "started by: " .. trigger_text.event(ev)
-	if type(ev) == "table" and type(ev.at) == "number" then
-		text ..= ", " .. C.when_text(ev.at, now)
-	end
-	return text
+	return "Started by " .. trigger_text.event(run.trigger_event)
 end
 
 -- An event the job saw (`last_event`, `last_skipped`): its phrase, then when (mono), then why it was skipped.
@@ -74,8 +70,10 @@ local function run_item(run: any, now: number, tier: number): Node
 		suffix = " (manual)"
 	elseif run.trigger == "catchup" then
 		suffix = " (caught up)"
+	elseif run.trigger == "event" then
+		-- what the event was is in the expanded card; the row keeps its room for the outcome
+		suffix = " (event)"
 	end
-	local started_by = D.started_by(run, now)
 	local look = C.state_look(C.run_kind(run))
 	if look.tone ~= "neutral" then
 		props.tone = look.tone
@@ -91,13 +89,14 @@ local function run_item(run: any, now: number, tier: number): Node
 	if run.state == "finished" then
 		local parts: { string } = {}
 		local quiet = run.outcome_flag == "quiet"
-		if type(run.model) == "string" then
-			table.insert(parts, run.model)
-		end
+		-- the outcome first, so it is the last thing a narrow row cuts
 		if type(run.summary) == "string" and run.summary ~= "" and not (quiet and run.summary == "nothing to report") then
 			table.insert(parts, "“" .. clip(run.summary, 80) .. "”")
 		elseif run.reason_code == "ok_unobserved" then
 			table.insert(parts, "finished (no window was open to watch it)")
+		end
+		if type(run.model) == "string" then
+			table.insert(parts, run.model)
 		end
 		if not_attached ~= "" then
 			table.insert(parts, not_attached)
@@ -116,9 +115,6 @@ local function run_item(run: any, now: number, tier: number): Node
 	end
 	if run.cond_bypass ~= nil then
 		detail ..= (if detail ~= "" then " · " else "") .. "ran without checking conditions"
-	end
-	if started_by ~= nil then
-		detail = started_by .. (if detail ~= "" then " · " .. detail else "")
 	end
 	-- The state word stays at every width (a glyph alone is not enough on a phone); the detail needs room.
 	table.insert(props.label, ui.span("  " .. look.word .. (if tier >= 2 and detail ~= "" then " · " .. detail else ""), "muted"))
@@ -200,7 +196,7 @@ end
 
 local function expanded_card(run: any, now: number): Node
 	local lines: { Node } = {}
-	local started_by = D.started_by(run, now)
+	local started_by = D.started_by(run)
 	if started_by ~= nil then
 		table.insert(lines, C.text({ ui.span(started_by, "muted") } :: Spans, "started-by"))
 	end
@@ -246,15 +242,23 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		return (string.gsub(word, "^%l", string.upper))
 	end
 	local on: any = if type(job.on) == "table" then job.on else nil
+	-- Pause all holds every job that would otherwise run, in the warning tone like the list's pinned line.
+	local held = not js.done and job.enabled ~= false and jobs.paused_all()
+	local paused = C.state_look("paused")
 	local status = if js.done
 		then C.state_look("finished").glyph .. " Finished"
-		elseif job.enabled == false then C.state_look("paused").glyph .. " " .. cap(C.state_look("paused").word)
+		elseif job.enabled == false then paused.glyph .. " " .. cap(paused.word)
+		elseif held then paused.glyph .. " " .. cap(paused.word) .. " (all jobs)"
 		elseif on ~= nil then C.state_look("waiting_event").glyph .. " " .. cap(C.state_look("waiting_event").word)
 		else "○ Active"
-	if type(js.next_run) == "number" and job.enabled ~= false then status ..= " · next " .. C.when_text(js.next_run, now) end
+	if held and on ~= nil then
+		status ..= " · events are skipped"
+	elseif type(js.next_run) == "number" and job.enabled ~= false then
+		status ..= (if held then " · would run " else " · next ") .. C.when_text(js.next_run, now)
+	end
 	local children: { Node } = {
 		C.with(C.text({ ui.span(job.name, "strong") } :: Spans, "title"), { role = "tas.detail-title" }),
-		C.with(C.text({ ui.span(status, "muted") } :: Spans, "status"), { role = "tas.detail-status" }),
+		C.with(C.text({ ui.span(status, if held then "warning" else "muted") } :: Spans, "status"), { role = "tas.detail-status" }),
 	}
 	-- The run in flight, if any, on its own line: "● Running since 09:19", with a way to it.
 	local live = A.runs_of(job.id)[1]

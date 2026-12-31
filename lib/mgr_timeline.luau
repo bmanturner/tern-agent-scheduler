@@ -84,9 +84,11 @@ function T.model(state: any, model: any, frame_now: number?): any
 	end)
 	if total > 8 then
 		-- Failures keep their own rows (pinned above). Each other job folds into one summary row whose
-		-- "latest" names its newest result that isn't pinned, so a failure is never shown twice.
-		local folded: { Row }, latest: { [string]: Row }, singles: { Row } = {}, {}, {}
+		-- "latest" names its newest result that isn't pinned, so a failure is never shown twice. The row itself
+		-- (its glyph, word and run) is the job's newest result, so it never claims an outcome the job no longer has.
+		local folded: { Row }, latest: { [string]: Row }, newest: { [string]: Row }, singles: { Row } = {}, {}, {}, {}
 		for _, row in results do
+			newest[(row.job :: Obj).id] = row
 			if H.failed(row.run) then
 				table.insert(folded, row)
 			else
@@ -109,11 +111,12 @@ function T.model(state: any, model: any, frame_now: number?): any
 				add(c.missed, "missed")
 				add(c.failed, "failed, shown above")
 				local text = string.format("%d %s since %s: %s", c.total, if c.total == 1 then "run" else "runs", if since > 0 then timefmt.date("%a", since) else "your first visit", table.concat(parts, ", "))
+				local top = newest[j.id]
 				if r then
 					local rr = r.run :: Obj
-					text ..= " · latest “" .. tostring(rr.summary or rr.reason or rr.state) .. "”"
+					text ..= (if top == r then " · latest “" else " · latest before the failure “") .. tostring(rr.summary or rr.reason or rr.state) .. "”"
 				end
-				table.insert(folded, { sec = "results", key = j.id, id = C.item_id("results", j.id), kind = "result", job = j, run = if r then r.run else {}, js = jobs.state(j.id), error = text })
+				table.insert(folded, { sec = "results", key = j.id, id = C.item_id("results", j.id), kind = "result", job = j, run = if top then top.run else {}, js = jobs.state(j.id), error = text })
 			end
 		end
 		for _, r in singles do table.insert(folded, r) end
@@ -178,7 +181,9 @@ function T.result(state: any, row: any, picked: boolean?, frame_now: number?): N
 	if at > (state.shown_at or 0) then state.shown_at = at end
 	local fresh = not seen[stamp]
 	local look = C.state_look(C.run_kind(r))
-	local bad = H.failed(r)
+	-- A folded row's run is its job's newest result; when that failed, its own pinned row carries the red edge and
+	-- the error text, and the summary keeps the muted look.
+	local bad = H.failed(r) and not row.error
 	local word_tone = if look.tone == "neutral" then "muted" else look.tone
 	local text = row.error or tostring(r.summary or r.reason or r.state or "No result recorded")
 	text = string.match(text, "^[^\r\n]*") or text

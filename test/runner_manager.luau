@@ -242,3 +242,41 @@ end
 assert(up ~= nil and up.rows[#up.rows].job.id == ej.id, "the event job comes after the timed runs")
 assert(tm.next_job == nil or tm.next_job.id ~= ej.id, "an event job is never next")
 print("PASS an event job waits in Next runs after the timed runs")
+
+-- A folded backlog row never claims a latest outcome the job no longer has (0.18.1): when the job's newest result is
+-- the pinned failure, the row shows that failure's glyph and word and names the earlier summary as "before the failure".
+do
+ local t0 = os.time()
+ local nightly = jobs.create({ name = "Nightly tests", when = "every 2h", cwd = "/home/u/proj" }, "test", "user", t0)
+ local filler = jobs.create({ name = "Filler", when = "every 2h", cwd = "/home/u/proj" }, "fill", "user", t0)
+ local fst = { looked_at = t0 - 1000, mode = "list", cx = { pane = 124, render = function() end } }
+ T.model(fst, { sections = {} })
+ local function run(j, id, status, summary, t)
+  local r = ledger.new(j, { run_id = id, now = t, slot = t })
+  if status == "finished" then ledger.transition(r, "launching", nil, nil, t); ledger.transition(r, "running", nil, nil, t) end
+  ledger.transition(r, status, nil, { summary = summary }, t)
+  H.record(r)
+  return r
+ end
+ for i = 1, 8 do run(filler, "r_fill_" .. i, "skipped", "Skipped " .. i, t0 - 900 + i) end
+ run(nightly, "r_nightly_ok", "finished", "All 411 tests passed.", t0 - 500)
+ local bad = run(nightly, "r_nightly_bad", "failed", "3 tests failed.", t0 - 400)
+ local fm = T.model(fst, { sections = {} })
+ local folded, fill_row, pinned
+ for _, r in fm.flat do
+  if r.key == nightly.id then folded = r end
+  if r.key == filler.id then fill_row = r end
+  if r.key == bad.run_id then pinned = r end
+ end
+ assert(pinned ~= nil, "the failure keeps its own row")
+ assert(folded ~= nil and folded.error ~= nil, "Nightly tests folds into one summary row")
+ assert(folded.error:find("1 failed, shown above · latest before the failure “All 411 tests passed.”", 1, true), folded.error)
+ assert(not folded.error:find(" · latest “", 1, true), "the passing run is not called the latest: " .. folded.error)
+ assert(folded.run.run_id == bad.run_id, "the folded row stands for the job's newest result")
+ local node = T.result(fst, folded, false, t0)
+ assert(node.p.label[1].t == "✗ Nightly tests" and node.p.label[2].t == " · failed", "the folded row's glyph and word are the newest result's: " .. node.p.label[1].t .. node.p.label[2].t)
+ assert(node.p.detail[1].s == "muted" and node.p.role ~= "tas.new-failed", "the pinned failure row carries the red edge and text, not the summary")
+ assert(fill_row ~= nil and fill_row.error:find(" · latest “Skipped 8”", 1, true), "a group whose newest result isn't a failure still says latest: " .. tostring(fill_row and fill_row.error))
+ assert(T.result(fst, fill_row, false, t0).p.label[1].t == "↷ Filler", "a skipped group keeps the skipped glyph")
+end
+print("PASS a folded row's latest outcome matches the job's newest result")
