@@ -11,16 +11,32 @@
 --
 -- Ids arrive as JSON numbers; they are turned into strings before decoding, as tern_state does, so a handler sees
 -- `pane`, `by` and `conn` as decimal strings.
+--
+-- It is also where event jobs hear about panes (lib/triggers.luau): each agent state change, with the pane's folder
+-- and title (from the stream's `cwd_changed`/`title_changed`, the host's `cwd` event, or `tern.pane.list`), and each
+-- shell command that finished (host.luau hands it the host's `command_started`/`command_finished`; a finish carries
+-- no folder, so it is paired with the pane's last start). One id space throughout: the session daemon's pane ids are
+-- the ids `tern new`/`tern ls`/`tern inspect` print, the stream's `pane` and the host events' `pane` (verified on
+-- 1.0.8: all four gave 4294967299 for one pane). Triggers get `pane` as a number and `at` in os.time() seconds.
 local store = require("./store")
+
+-- triggers is loaded on first use, not here: it starts runs through the runner, which requires this module.
+local load_module: (string) -> any = require :: any
 
 local daemon_events = {}
 
-local FILTER = "status_changed,pane_exited,pane_closed,pane_hibernated,pane_woke,client_connected,client_left"
+local FILTER =
+	"status_changed,pane_exited,pane_closed,pane_hibernated,pane_woke,client_connected,client_left,cwd_changed,title_changed"
 local PID_FILE = "tmp/events.pid"
 -- Wait before each respawn, growing while the child keeps ending soon after it started.
 local BACKOFF_MS = { 1000, 2000, 5000, 15000, 30000, 60000 }
 local STABLE_MS = 60000 -- a child that ran this long starts the backoff over
 local KINDS_MAX = 256 -- connection kinds remembered (for `pane_closed.by`), live ones always kept
+local PANES_MAX = 512 -- panes whose folder, title and agent state are remembered
+local STARTS_MAX = 256 -- commands started and not finished yet
+-- A new child first replays every running pane's state: a pane first heard this soon after the spawn is that
+-- replay (where it already stood), not a change.
+local REPLAY_MS = 2000
 
 export type Event = { [string]: any }
 
@@ -42,6 +58,16 @@ local kinds: { [string]: string } = {}
 local attached: { [string]: boolean } = {}
 local kinds_n = 0
 local clients_known = false
+
+-- pane id -> its folder and title as last reported, and the agent state last heard from the stream
+type PaneFacts = { cwd: string?, title: string?, state: string? }
+local facts: { [string]: PaneFacts } = {}
+local facts_n = 0
+-- pane id -> the command line running in it, until its command_finished; `seq` orders the starts
+type Started = { line: string, cwd: string?, seq: number }
+local started: { [string]: Started } = {}
+local started_n = 0
+local start_seq = 0
 
 local function T(): any
 	return tern
@@ -78,6 +104,96 @@ local function remember(conn: string, kind: string)
 	end
 end
 
+local function facts_of(pane: string): PaneFacts
+	local known = facts[pane]
+	if known ~= nil then
+		return known
+	end
+	if facts_n >= PANES_MAX then
+		facts, facts_n = {}, 0 -- refilled as panes report, or from tern.pane.list
+	end
+	local f: PaneFacts = { cwd = nil, title = nil, state = nil }
+	facts[pane] = f
+	facts_n += 1
+	return f
+end
+
+local function forget(pane: string)
+	if facts[pane] ~= nil then
+		facts[pane] = nil
+		facts_n -= 1
+	end
+	if started[pane] ~= nil then
+		started[pane] = nil
+		started_n -= 1
+	end
+end
+
+-- The pane's folder and title. A pane with no folder heard yet is looked up in the host's pane list (in memory).
+local function where(pane: string): PaneFacts
+	local f = facts_of(pane)
+	if f.cwd ~= nil then
+		return f
+	end
+	local ok, list = pcall(function()
+		return T().pane.list()
+	end)
+	if ok and type(list) == "table" then
+		for _, info in list do
+			if type(info) == "table" and id_text(info.pane) == pane then
+				if type(info.cwd) == "string" and info.cwd ~= "" then
+					f.cwd = info.cwd
+				end
+				if f.title == nil and type(info.title) == "string" and info.title ~= "" then
+					f.title = info.title
+				end
+				break
+			end
+		end
+	end
+	return f
+end
+
+-- Hands one event to lib/triggers.luau, which only queues it.
+local function emit(ev: { [string]: any })
+	local ok, err = pcall(function()
+		load_module("./triggers").event(ev)
+	end)
+	if not ok then
+		log_warn("daemon_events: trigger", ev.kind, tostring(err))
+	end
+end
+
+-- A `status_changed` in the triggers' words: working, waiting (needs you), done, error or idle.
+local function agent_state(ev: Event): string?
+	local s = ev.state
+	if s == "working" then
+		return "working"
+	elseif s == "waiting_input" then
+		return "waiting"
+	elseif s == "idle" then
+		return if ev.outcome == "done" then "done" elseif ev.outcome == "error" then "error" else "idle"
+	end
+	return nil
+end
+
+-- Tells triggers when a pane's agent state changed. The replay a new child starts with repeats states already
+-- known (nothing changed), or is the first word of a pane (where it stood before: not news).
+local function agent_changed(ev: Event, pane: string)
+	local state = agent_state(ev)
+	if state == nil then
+		return
+	end
+	local f = facts_of(pane)
+	local prev = f.state
+	f.state = state
+	if prev == state or (prev == nil and T().now() - spawned_at < REPLAY_MS) then
+		return
+	end
+	where(pane)
+	emit({ kind = "agent_state", pane = tonumber(pane), state = state, cwd = f.cwd, title = f.title, at = os.time() })
+end
+
 local function on_line(line: string)
 	if line == "" then
 		return
@@ -90,6 +206,18 @@ local function on_line(line: string)
 		return
 	end
 	local kind = ev.event
+	if kind == "cwd_changed" or kind == "title_changed" then
+		local pane = id_text(ev.pane)
+		if pane == nil then
+			return
+		end
+		if kind == "cwd_changed" and type(ev.cwd) == "string" and ev.cwd ~= "" then
+			facts_of(pane).cwd = ev.cwd
+		elseif kind == "title_changed" and type(ev.title) == "string" then
+			facts_of(pane).title = if ev.title ~= "" then ev.title else nil
+		end
+		return
+	end
 	if kind == "client_connected" or kind == "client_left" then
 		local conn = id_text(ev.conn)
 		if conn == nil then
@@ -110,6 +238,15 @@ local function on_line(line: string)
 	local hok, err = pcall(handle, ev)
 	if not hok then
 		log_warn("daemon_events: handler", kind, tostring(err))
+	end
+	local pane = id_text(ev.pane)
+	if pane == nil then
+		return
+	end
+	if kind == "status_changed" then
+		agent_changed(ev, pane)
+	elseif kind == "pane_closed" or kind == "pane_exited" then
+		forget(pane)
 	end
 end
 
@@ -216,6 +353,65 @@ function daemon_events.stop()
 		end)
 	end
 	pcall(store.remove, PID_FILE, nil)
+end
+
+-- Host `command_started` (host.luau): kept per pane until its command_finished, which has no folder of its own.
+function daemon_events.command_started(ev: any)
+	local pane = if type(ev) == "table" then id_text(ev.pane) else nil
+	if pane == nil or type(ev.line) ~= "string" then
+		return
+	end
+	local cwd = if type(ev.cwd) == "string" and ev.cwd ~= "" then ev.cwd else nil
+	if started[pane] == nil then
+		if started_n >= STARTS_MAX then
+			-- the oldest start is a command that never reported its end (its shell went away mid-command)
+			local oldest: string? = nil
+			for p, s in pairs(started) do
+				if oldest == nil or s.seq < started[oldest].seq then
+					oldest = p
+				end
+			end
+			if oldest ~= nil then
+				started[oldest] = nil
+				started_n -= 1
+			end
+		end
+		started_n += 1
+	end
+	start_seq += 1
+	started[pane] = { line = ev.line, cwd = cwd, seq = start_seq }
+	if cwd ~= nil then
+		facts_of(pane).cwd = cwd
+	end
+end
+
+-- Host `command_finished` (host.luau): a trigger event with the folder its start reported. A finish with no start
+-- heard (the plugin loaded mid-command) is dropped: there is no folder to match.
+function daemon_events.command_finished(ev: any)
+	local pane = if type(ev) == "table" then id_text(ev.pane) else nil
+	local s = if pane ~= nil then started[pane] else nil
+	if pane == nil or s == nil then
+		return
+	end
+	started[pane] = nil
+	started_n -= 1
+	emit({
+		kind = "command",
+		pane = tonumber(pane),
+		line = if type(ev.line) == "string" then ev.line else s.line,
+		status = tonumber(ev.status) or 0,
+		took_ms = tonumber(ev.took_ms) or 0,
+		cwd = s.cwd,
+		at = os.time(),
+	})
+end
+
+-- Host `cwd` (host.luau): the pane's new folder, for agent events while the stream was down or before it says so.
+function daemon_events.pane_cwd(ev: any)
+	local pane = if type(ev) == "table" then id_text(ev.pane) else nil
+	if pane ~= nil and type(ev.path) == "string" and ev.path ~= "" then
+		facts_of(pane).cwd = ev.path
+	end
 end
 
 -- True while the child runs: pane news reaches the host as it happens.

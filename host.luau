@@ -106,3 +106,24 @@ runner_ok = loaded
 if not runner_ok then
 	tern.log.error("tern-agent-scheduler: runner failed to start", runner_err)
 end
+
+-- Event jobs' command trigger (lib/daemon_events.luau): shell commands finishing in this host's panes, each paired
+-- with its start (a finish carries no folder), and panes' folders. Only remembered or queued: the host budget is 2 s.
+-- Without the runner nothing would match what they queue.
+if runner_ok then
+	local hooked, hook_err = pcall(function()
+		local pane_news = load_module("./lib/daemon_events")
+		tern.on("command_started", function(ev, _cx)
+			pane_news.command_started(ev)
+		end)
+		tern.on("command_finished", function(ev, _cx)
+			pane_news.command_finished(ev)
+		end)
+		tern.on("cwd", function(ev, _cx)
+			pane_news.pane_cwd(ev)
+		end)
+	end)
+	if not hooked then
+		tern.log.error("tern-agent-scheduler: command events unavailable", hook_err)
+	end
+end

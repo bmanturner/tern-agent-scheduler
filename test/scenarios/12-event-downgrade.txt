@@ -1,0 +1,24 @@
+# An event job (0.18) on data the last release opens: it lists the job as needing fixing instead of running it, and
+# keeps its trigger, so this version shows it as an event job again. The fixture is 0.12.3's data with the event job
+# as this version saves it and without its broken job, so the event job is the only one needing fixing. 0.12.3 (the
+# default {{OLD}}) refuses the condition entry it doesn't know; TAS_OLD_TAG=v0.17.0 checks one that refuses `requires`.
+ready
+run "sleep 1" done
+run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; rm -rf $D && mkdir -p $D && cp -R {{FIXTURES}}/data-0.18-event/. $D/" done
+plugins load {{OLD}}
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Fix failing tests"
+plugins expect "needs fixing"
+plugins expect "Nightly tests"
+shot list-event-job-old
+plugins load {{REPO}}
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Nightly tests"
+plugins expect "Fix failing tests"
+plugins expect "◇ waiting for event"
+plugins expect "When `npm test` fails in"
+shot list-event-job-again
+# The job's trigger is still on disk as this version saved it.
+tab 1
+run "grep -qs '\"pattern\": \"npm test\"' $HOME/tmp/tern-plugins-load/data/tern-agent-scheduler/jobs.json && echo TRIGGER-''KEPT" done
+expect "TRIGGER-KEPT"

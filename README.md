@@ -2,7 +2,7 @@
 
 [![test](https://github.com/bmanturner/tern-agent-scheduler/actions/workflows/test.yml/badge.svg)](https://github.com/bmanturner/tern-agent-scheduler/actions/workflows/test.yml)
 
-Scheduled [omp](https://github.com/can1357/oh-my-pi) agent runs for [Tern](https://stencil.so/tern): cron, presets, plain English or one-shot, each launched into its own tab while you keep working.
+Scheduled [omp](https://github.com/can1357/oh-my-pi) agent runs for [Tern](https://stencil.so/tern): cron, presets, plain English, one-shot or on an event, each launched into its own tab while you keep working.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/manager-dark.png">
@@ -13,7 +13,9 @@ Write a prompt, pick a folder and say when ("weekdays 9am", "every 2h", `0 9 * *
 
 A job can also wait for something worth doing: new commits on a branch, working hours, a daily run or spend limit, a script of yours, or a model's answer to a question you write. Runs that don't qualify are skipped quietly and noted in the job's history.
 
-- [Install](#install) ([The widget](#the-widget)), [Create a job](#create-a-job) ([Schedules](#schedules), [Only when](#only-when))
+Or it can run when something happens instead of on a schedule: a command fails in a terminal ("when `npm test` fails, find the cause"), an agent in a pane finishes or needs you, or another job ends.
+
+- [Install](#install) ([The widget](#the-widget)), [Create a job](#create-a-job) ([Schedules](#schedules), [On event](#on-event), [Only when](#only-when))
 - [The manager](#the-manager) ([Palette commands](#palette-commands)), [Settings](#settings), [Notifications](#notifications)
 - [Carly](#carly), [From a script](#from-a-script) ([Job files](#job-files)), [Remote hosts](#remote-hosts)
 - [Good to know](#good-to-know), [Your data](#your-data), [Develop](#develop), [License](#license)
@@ -44,7 +46,7 @@ Hover the widget for its card. It groups what's happening under four headings, e
 
 - **⚠ Needs you:** runs waiting for you, and for how long.
 - **● Running:** runs in progress, each with a bar of how much of its time limit it has used. The row turns amber past 80%.
-- **Next up:** the next three runs.
+- **Next up:** the next three runs. Event jobs have no next run, so they aren't listed.
 - **Recent:** unseen failures, then the three jobs that ran last, each with its latest outcome and, once it has 5 runs or more, a strip of its recent ones. Green is finished, red failed or timed out, amber blocked or missed, and muted quiet, skipped or stopped; failures stand tallest, finished runs at half height, and skipped, missed and stopped runs lowest.
 
 Needs you and Running list at most three runs, and the heading counts them all. Rows use the manager's [state words](#the-manager). Buttons open or stop a run, mark a failure seen, or run a job now; **Run now** takes two clicks, the first turning it into **Run now?** for 8 seconds. Click a row's name to open its run, or to open its job in a new manager tab.
@@ -66,9 +68,9 @@ Press `n` in the manager, or run **Agent Scheduler: New job…** from the [palet
 | Field | What it sets |
 | --- | --- |
 | Prompt | What the agent should do, in Markdown. `ctrl+o` opens it in an editor. Images it links to are attached to every run. |
-| When | The schedule ([Schedules](#schedules)), with a preview of the next three runs. `ctrl+p` picks a preset. |
+| When | **Schedule** (default): the schedule ([Schedules](#schedules)), with a preview of the next three runs; `ctrl+p` picks a preset. **On event**: what starts the job instead ([On event](#on-event)). |
 | Only when | Conditions a due run must meet, or it's skipped. **Change…** opens the [Only when](#only-when) page. |
-| Missed runs | For runs missed while Tern wasn't running or your Mac was asleep: run once when you're back if under 3h late (default), run once however late, or skip them. |
+| Missed runs | For runs missed while Tern wasn't running or your Mac was asleep: run once when you're back if under 3h late (default), run once however late, or skip them. Not shown for an event job. |
 | Folder | Where every run starts. |
 | Role | An omp model role such as `@default` or `@smol`, including your project's roles. |
 | Approval | **Hands-off** (default), **Ask before commands** or **Ask for everything**. |
@@ -100,6 +102,28 @@ When omp is older than a job's spend cap or folder setting needs, that job's run
 
 Times are local, and daylight-saving changes are handled.
 
+### On event
+
+Set **When** to **On event** and the job runs each time something happens, instead of on a schedule. A job has one or the other; switching a saved event job back to **Schedule** removes its trigger. The rows under **When** build a sentence that **When** shows as you change them:
+
+| Event | What you pick | The job runs when | Sentence |
+| --- | --- | --- | --- |
+| **After a job** | **Job**: another of this computer's jobs. **Match**: Fails, Finishes, Reports something or Any of these. | A run of that job ends that way. Fails includes timing out, Finishes includes runs that report something, and Reports something means it finished and wasn't quiet. | "After nightly-tests fails" |
+| **A command finishes** | **Command**: a pattern for the command line. **Match**: Fails (a non-zero exit), Succeeds (exit 0) or Either. **Took at least**: Any time (default) or 1 minute to 1 hour. | A matching command ends that way in a terminal pane. | "When `npm test` fails in ~/app" |
+| **An agent finishes** | **Match**: Done, Error or Either. | An agent in a pane stops, done or on an error. | "When an agent finishes in ~/app" |
+| **An agent needs you** | Nothing. | An agent in a pane has been waiting for your input for a full minute; one you answer sooner doesn't count. | "When an agent needs you anywhere" |
+
+**Where**, for every event but After a job, is **This folder** (default: the job's folder and the folders below it, judged by the pane's folder) or **Anywhere** on this computer. A command pattern is matched against the whole command line, case included, with `*` standing for any text and `?` for one character: `npm test` matches only `npm test`, while `npm test*` also matches `npm test -- --watch`.
+
+You can also type the trigger into **Schedule**: `when npm test fails`, `when pytest* fails after 5m`, `when an agent finishes here`, `when an agent needs you anywhere` or `after nightly-tests fails`. Confirm it and **When** switches to **On event** with the rows filled in.
+
+- **A run starts about 30 seconds after the event.** More events for the job in those 30 seconds join that run instead of starting others, and the run is told how many followed.
+- **Cooldown:** after a run starts, further events for the job are skipped for 5 minutes, as the **Event** row says. Carly, a script or a job file can set another (`cooldown_s`, 1 minute to 24 hours). Skipped events show in the job's details, not in the timeline.
+- **Everything a scheduled run obeys still applies:** a paused job or **Pause all** skips the event, Only when conditions are checked, an event while the job's previous run is still going is skipped, and while as many jobs run as Settings allows, the run waits its turn. Approval, Stop after, the spend cap, the folder setting and result notifications work as for any run. An event that Only when or a limit skipped doesn't start the cooldown.
+- **Runs never trigger runs through their tabs:** commands and agents in Agent Scheduler's own run tabs are ignored, during the run and for an hour after it. Only **After a job** follows runs. A job can't follow itself, saving one that would close a loop is refused with the loop named ("That would make a loop: weekly-report → nightly-tests → weekly-report."), and a chain stops after three jobs have followed one another: in A → B → C → D → E, E's run is skipped as *too many jobs in a chain*.
+- **Events that happen while Tern isn't running are lost;** nothing catches up, and Missed runs doesn't apply. Command events need Tern's shell integration in that pane, and a command that was already running when Agent Scheduler loaded isn't seen. Only this computer's panes and jobs count ([Remote hosts](#remote-hosts)).
+- **What the run is told:** the event's facts, in its `trigger.md`, fenced as untrusted data: the command line, exit status, duration, folder and pane; or the agent's outcome, pane title and folder; or the other job's name, outcome and summary. Never the pane's output. Its instructions say an event started it, and an **Ask an AI** condition is told which event.
+
 ### Only when
 
 The form's second page, **Only when**, has one section per kind of condition. Each is off until you turn it on, and a due run starts only if every condition that's on says yes:
@@ -118,11 +142,11 @@ For example, a nightly review that should only run after someone pushed: set **W
 
 ## The manager
 
-Runs and jobs are described in the same words everywhere: needs you, running, queued, finished, quiet, failed, timed out, blocked, skipped, missed, stopped, paused and needs fixing. The header counts active and running jobs and shows the next run; runs that need you add a **⚠ N needs you** button there that jumps to the next one, as `a` does. The default **Timeline** lists:
+Runs and jobs are described in the same words everywhere: needs you, running, queued, finished, quiet, failed, timed out, blocked, skipped, missed, stopped, paused, needs fixing and, for an event job between events, waiting for event. The header counts active and running jobs and shows the next run; runs that need you add a **⚠ N needs you** button there that jumps to the next one, as `a` does. The default **Timeline** lists:
 
 - **New results** since you last looked, failures first at every count. More than eight fold into one summary per job, with failures still listed one by one. When nothing is new, one line says so ("Nothing new since 08:00.").
 - A **Now** rule, with any run in progress on it. It only appears when something is above it or on it.
-- **Each active job** at its next run, then paused, manual-only and broken jobs at the bottom.
+- **Each active job** at its next run, then paused, manual-only and broken jobs at the bottom. Event jobs follow the timed ones under **Next runs** and show their sentence ("When `npm test` fails in ~/app") where a countdown would go, or **waiting for event** in a narrow pane.
 
 New results keep their edge until you select them and move on, or until you leave the manager after using it. Press `s` or click **Mark all seen** to clear them sooner. A failure marker stays on the job until its next success. **Pause all** (`P`) shows **All jobs paused** in the header, a pinned line with **Resume all**, and the next runs under **Paused: would run next**. A next run less than an hour away counts down live, and every other time in the manager is redrawn each minute.
 
@@ -134,6 +158,8 @@ At 150 columns or wider, the selected job's details sit beside the list; Enter m
 </picture>
 
 Job details show the totals on one line ("5 runs · 4 finished · 1 failed", with missed and skipped runs counted separately), a run in progress on its own line ("● Running since 09:19" with **Open run**), the latest result, the job's settings and prompt, and one line per recent run with its outcome, duration and cost.
+
+An event job's details read **◇ Waiting for event**, show its sentence as **When**, and add **Last event** (the event that last started a run, and when, or *None yet*) and **Last skipped** (the last event it skipped, when, and why: cooldown, limit reached, Only when said no, paused or too many jobs in a chain). Only when reads *Always runs on the event* when no condition is on, and there's no Missed runs. A run an event started says so in its line: "started by: `npm test` failed in pane 3, 14:02", with "and 2 more" when more events joined it.
 
 The dock under the list holds the selected job's actions: Open, Run now, Edit, Pause and **More ▾** (Duplicate, Check conditions, Open prompt file and Delete); on a phone it's Open, Run now and More. What an action did shows on the manager's notice line rather than in a toast.
 
@@ -170,18 +196,19 @@ Text fields in the job form and in Settings open in a card and edit like any tex
 | **New job…** | `ctrl+alt+shift+j` | none |
 | **New job from selection…** (the selected text becomes the prompt) | none | none |
 | **Run a job now…** | `ctrl+alt+shift+r` | none |
-| **Change a job…** (pause or resume, rename, change the schedule or role, allow quiet results, **Notify me of results** or **Don't notify me of results**; **Something else…**, such as approval, prompt, folder or Only when, opens the job's Edit form, saving nothing until you do; delete jobs in the manager) | none | none |
+| **Change a job…** (pause or resume, rename, change the schedule or role, allow quiet results, **Notify me of results** or **Don't notify me of results**; **Something else…**, such as approval, prompt, folder or Only when, opens the job's Edit form, saving nothing until you do; so do an event job's **Change trigger** and a new schedule typed as an event, like `when npm test fails`; delete jobs in the manager) | none | none |
 | **Pause or resume a job…** | none | none |
 | **Open a job…** (its details in the manager) | none | none |
 | **Recent runs…** (runs in progress, then recent ones; opens the picked run as the widget's **Open** does) | none | none |
 | **Stop a run…** (asks first, as the manager does) | none | none |
-| **Quick add…** (one line, such as `weekdays 9am: review open PRs`) | none | none |
+| **New job from this pane's command…** (the New job form for a job that runs when the focused pane's last command finishes again: that command as the pattern, in the pane's folder, matching failures if it last failed and any finish otherwise; nothing is saved until you save) | none | none |
+| **Quick add…** (one line, such as `weekdays 9am: review open PRs` or `when npm test fails: find the cause`) | none | none |
 | **Go to run that needs you** | `ctrl+alt+shift+a` | none |
 | **Reload** (reloads only this plugin) | none | none |
 
 On the PC keymap, Tern's own actions use these keys, so the commands have no default shortcuts. Bind your own in **Settings › Keyboard**; a key you bind there also wins on an Apple keyboard. Agent Scheduler's notices name whichever key is in effect.
 
-**Quick add…** saves a job at once from one line: when it runs, a colon, then what the agent should do. It runs in the focused pane's folder, on that pane's host, with the same defaults as Carly's jobs: a name from the prompt, `@default`, and your default approval and limits. Its placeholder names the folder and the approval the job will get. A line it can't read says why, and nothing is saved. Once saved, a toast names the job and its approval ("Added standup · Hands-off"), then when it next runs and its folder; for a Hands-off job it's a warning that starts with "Runs commands and edits files as you". To change anything else, open the job afterwards.
+**Quick add…** saves a job at once from one line: when it runs, a colon, then what the agent should do. When can be a schedule or an event, as you'd type it in the form ([On event](#on-event)): `when npm test fails: find the cause`, `after nightly-tests fails: summarise what broke`. It runs in the focused pane's folder, on that pane's host, with the same defaults as Carly's jobs: a name from the prompt, `@default`, and your default approval and limits. Its placeholder names the folder and the approval the job will get. A line it can't read says why, and nothing is saved. Once saved, a toast names the job and its approval ("Added standup · Hands-off"), then when it next runs and its folder, or an event job's sentence; for a Hands-off job it's a warning that starts with "Runs commands and edits files as you". To change anything else, open the job afterwards.
 
 ## Settings
 
@@ -212,11 +239,13 @@ With **Quiet when nothing to report** and a cheap **Your own check** condition, 
 
 Ask Tern's assistant to create, list, run, pause or change jobs, or to check a job's conditions, for example *"Schedule a job called standup-notes in ~/Dev/app every weekday at 9am that summarises yesterday's commits, only when there are new commits on main."*
 
-She lists every host's jobs, and a job she creates without a folder goes to the focused pane's host and folder. She can turn on **Quiet when nothing to report** and **Notify me when it has something to report**, and changes a job's name, schedule, role, quiet results, result notifications and pause directly, and so does a change that only tightens a job: a new or lower spend cap (**Stop after $X**), or turning on the untrusted-project setting. For anything else, such as approval, prompt, folder, Only when, a higher cap, removing the cap or turning untrusted project off, she opens the manager's Edit form with the change filled in, and nothing changes until you save it there.
+She lists every host's jobs, and a job she creates without a folder goes to the focused pane's host and folder. She can turn on **Quiet when nothing to report** and **Notify me when it has something to report**, and changes a job's name, schedule, event trigger, role, quiet results, result notifications and pause directly, and so does a change that only tightens a job: a new or lower spend cap (**Stop after $X**), or turning on the untrusted-project setting. For anything else, such as approval, prompt, folder, Only when, a higher cap, removing the cap or turning untrusted project off, she opens the manager's Edit form with the change filled in, and nothing changes until you save it there.
 
 Ask her for a draft (*"draft a nightly test job for ~/Dev/app"*) and she opens the New job form filled in instead of creating the job; nothing is saved until you save it. She can also list a job's recent runs, with when each ran, how it went, a one-line summary and its cost.
 
-With each request, Agent Scheduler tells Carly to use it, rather than her own scheduled tasks, for agent work in a folder that repeats or takes longer than three minutes, and to confirm a job's details with you before creating it. To run a job when something happens, such as an agent finishing, she sets up her own watch whose prompt runs the job; the job itself still runs from Agent Scheduler, in its folder, with its own settings.
+She can give a job an event trigger ([On event](#on-event)) instead of a schedule, with `on` (*"when npm test fails in ~/Dev/app, have an agent find the cause"*), or switch a job between the two. A host older than 0.18.0 can't run event jobs, so she's told to update Agent Scheduler there first.
+
+With each request, Agent Scheduler tells Carly to use it, rather than her own scheduled tasks, for agent work in a folder that repeats or takes longer than three minutes, and to confirm a job's details with you before creating it. For work each time a command fails, an agent finishes or another job ends, she's told to give the job an event trigger rather than set up a watch of her own that runs it.
 
 What Carly tells you about a job or run comes with a link. Clicking it opens the job in the manager, or the run as its **Open** button does. Links only open things: they never run, change or approve a job, so one printed by a run's own output is safe to click.
 
@@ -234,13 +263,19 @@ Scripts, CI jobs and other agents can create a job by dropping a JSON request fi
   "only_when": { "new_commits": true, "branch": "main" } }
 ```
 
-As with Carly, the job is active immediately with your default approval. [docs/script-api.md](docs/script-api.md) has a complete shell example, every field, the reply format and the file naming rules.
+As with Carly, the job is active immediately with your default approval. To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
+
+```json
+"on": { "event": "command", "pattern": "npm test", "outcome": "failed" }
+```
+
+[docs/script-api.md](docs/script-api.md) has a complete shell example, every field, the reply format and the file naming rules.
 
 Request files are only for scripts creating jobs: `script_create` is the one kind applied. Tern windows talk to Agent Scheduler directly.
 
 ### Job files
 
-To have someone review a job before it exists, write it to a file named `<anything>.agent-job.json`, with the same fields as a script request but without `format`, `kind`, `reply` and `expires`:
+To have someone review a job before it exists, write it to a file named `<anything>.agent-job.json`, with the same fields as a script request, `on` included, but without `format`, `kind`, `reply` and `expires`:
 
 ```json
 { "name": "nightly-tests", "prompt": "Run the test suite and summarise any failures.",
@@ -252,6 +287,8 @@ To have someone review a job before it exists, write it to a file named `<anythi
 ## Remote hosts
 
 Jobs run on the machine the plugin is installed on. To schedule runs on a remote host you've attached in Tern, install the plugin there too (run the install command in a pane on that host). Each host keeps its own jobs and manager, which **Open manager** and **New job…** open while you're in one of that host's sessions.
+
+Each host's event jobs react only to that host's own panes and jobs: a command or agent on devbox triggers devbox's jobs, never this computer's, and **After a job** follows a job on the same host. The pickers show another host's event jobs with their sentence, under that host. Quick add, **New job from this pane's command…**, **Change a job…** and Carly refuse an event trigger for a host that runs Agent Scheduler older than 0.18.0 and ask you to update it there first.
 
 Notifications (which name the host, as in "nightly on devbox failed"), the widget card's actions, palette commands and Carly cover every attached host that runs Agent Scheduler 0.14.0 or later. The pickers group jobs and runs by host and act on that host; the card acts on the host whose card it is. The widget shows the focused pane's host when that host runs 0.10.0 or later. A host with an older Agent Scheduler shows as out of date (you're told once), and its runs don't show here until you update it there. Each host still notices when its own runs need you.
 

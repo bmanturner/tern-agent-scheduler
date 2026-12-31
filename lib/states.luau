@@ -20,6 +20,8 @@ local LOOKS: { [string]: Look } = {
 	cancelled = { word = "stopped", glyph = "■", tone = "muted" },
 	paused = { word = "paused", glyph = "Ⅱ", tone = "muted" },
 	needs_fixing = { word = "needs fixing", glyph = "⚠", tone = "warning" },
+	-- a job with an event trigger, between events (the list's Next runs and the details' status line)
+	waiting_event = { word = "waiting for event", glyph = "◇", tone = "muted" },
 }
 
 local M = {}

@@ -487,3 +487,98 @@ assert(not string.find(string.lower(listed), "notif", 1, true) and string.find(l
 print("change-job on a 0.16.0 host: " .. listed)
 wsnap.host = real_host
 print("PASS Change a job… turns result notifications on and off directly, on hosts that know them")
+
+-- ---------- 0.18: event jobs from the palette ----------
+-- Quick add reads an event phrase into `on` and its toast says the trigger; New job from this pane's command…
+-- prefills an event job from the pane's last command; Change a job… leaves triggers to the Edit form. A host older
+-- than 0.18.0 is refused with why.
+wsnap.host = function(h)
+	for _, x in HOSTS do
+		if x.id == (if h == nil then "local" else h) then
+			return { id = x.id, name = x.name, kind = x.kind, state = x.state, version = host_versions[x.id], current = x.current }
+		end
+	end
+	return nil
+end
+host_versions[7] = "0.17.0"
+local OLD_EVENT = "devbox runs Agent Scheduler 0.17.0, which can't run jobs on events. Update it there first."
+local qw, qp, qon = commands.parse_quick("when npm test fails: find the cause", NOW)
+assert(qw == "when npm test fails" and qp == "find the cause" and qon ~= nil and qon.event == "command" and qon.pattern == "npm test" and qon.outcome == "failed", "an event phrase: " .. tostring(qw) .. " | " .. tostring(qp))
+local _, _, jon = commands.parse_quick("after nightly-build fails: look into it", NOW)
+assert(jon ~= nil and jon.event == "job" and jon.job == "nightly-build" and jon.outcome == "failed", "after a job: the job by the name typed")
+local sw, _, son = commands.parse_quick("weekdays 9am: review", NOW)
+assert(sw == "weekdays 9am" and son == nil, "a schedule has no trigger")
+
+local EVENT_ON = { event = "command", pattern = "npm test", outcome = "failed", scope = "folder" }
+answers.quick_create = function(_h, _p)
+	return { ok = true, job_id = "j_new00002", name = "find-the-cause", when = "When npm test fails", next = "on its event", on = EVENT_ON, folder = "~/app", approval = "Hands-off" }
+end
+current = { id = 1, name = "mac", kind = "local" }
+table.insert(prompts, answer("when npm test fails: find the cause"))
+defs["quick-add"].run(window())
+local qs = last_sent()
+assert(qs.op == "quick_create" and qs.payload.when == "" and qs.payload.on.pattern == "npm test" and qs.payload.prompt == "find the cause", "sends the trigger, not a schedule")
+local sentence = __mods.trigger_text.describe(EVENT_ON, commands.name_of(SNAPS["local"]), "~/app")
+assert(string.find(last_toast().sub, sentence, 1, true) and not string.find(last_toast().sub, "next ", 1, true), "the toast says the trigger: " .. tostring(last_toast().sub))
+print("quick event toast: " .. last_toast().text .. " / " .. tostring(last_toast().sub))
+current = { id = 7, name = "devbox", kind = "remote" }
+n_sent = #sent
+table.insert(prompts, answer("when npm test fails: find the cause"))
+defs["quick-add"].run(window())
+assert(#sent == n_sent and last_toast().level == "error" and last_toast().sub == OLD_EVENT, "a 0.17 host is refused: " .. tostring(last_toast().sub))
+current = { id = 1, name = "mac", kind = "local" }
+answers.quick_create = nil
+print("PASS Quick add… sends an event phrase as a trigger and says it, on hosts that run 0.18.0")
+
+local function pane_window(info)
+	local w = window()
+	w.session.pane = function(_self, _p) return info end
+	return w
+end
+local n_opened = #opened
+defs["new-job-from-command"].run(pane_window({ pane = 5, title = "", cwd = "/Users/me/app", last = { line = "  npm test  ", status = 1, took_ms = 5000 } }))
+local nf = opened[#opened]
+assert(#opened == n_opened + 1 and nf.kind == const.MANAGER_KIND and nf.args[1] == "new" and nf.args[2] == "/Users/me/app" and nf.args[3] == "", "opens the New job form in the pane's folder")
+local nfields = tern.json.decode(nf.args[4])
+assert(nfields.on.event == "command" and nfields.on.pattern == "npm test" and nfields.on.outcome == "failed" and nfields.on.scope == "folder", "on the last command, failing as it did: " .. nf.args[4])
+defs["new-job-from-command"].run(pane_window({ pane = 5, title = "", cwd = "/Users/me/app", last = { line = "make build", status = 0, took_ms = 10 } }))
+assert(tern.json.decode(opened[#opened].args[4]).on.outcome == "any", "a command that passed: on any finish")
+n_opened = #opened
+defs["new-job-from-command"].run(pane_window({ pane = 5, title = "", cwd = "/Users/me/app" }))
+assert(#opened == n_opened and last_toast().sub == "Run a command in this pane, then try again.", "no command yet: says so")
+current = { id = 7, name = "devbox", kind = "remote" }
+defs["new-job-from-command"].run(pane_window({ pane = 5, title = "", cwd = "/home/me/app", last = { line = "pytest", status = 1, took_ms = 10 } }))
+assert(#opened == n_opened and last_toast().sub == OLD_EVENT, "a 0.17 host is refused")
+host_versions[7] = "0.18.0"
+defs["new-job-from-command"].run(pane_window({ pane = 5, title = "", cwd = "/home/me/app", last = { line = "pytest", status = 1, took_ms = 10 } }))
+assert(#opened == n_opened + 1 and switched[#switched] == 7 and opened[#opened].args[2] == "/home/me/app", "on the pane's host")
+current = { id = 1, name = "mac", kind = "local" }
+local first = commands.command_job_fields({ pane = 1, title = "", last = { line = "git commit -m x\nsecond line", status = 0, took_ms = 1 } })
+assert(first ~= nil and first.on.pattern == "git commit -m x", "a multi-line command: its first line")
+local long = commands.command_job_fields({ pane = 1, title = "", last = { line = string.rep("é", 150), status = 0, took_ms = 1 } })
+assert(long ~= nil and #long.on.pattern <= 200 and utf8.len(long.on.pattern) ~= nil, "a long command is clipped to 200 bytes on a character boundary")
+print("PASS New job from this pane's command… opens an event job on the pane's last command, on hosts that run 0.18.0")
+
+table.insert(SNAPS["local"].jobs, { id = "j_event001", name = "On test failure", when = "When npm test fails", on = EVENT_ON, folder = "~/app", role = "default", enabled = true })
+local event_items
+table.insert(picks, choose("On test failure"))
+table.insert(picks, function(items)
+	event_items = items
+	return choose("Change trigger")(items)
+end)
+n_sent = #sent
+defs["change-job"].run(window())
+for _, it in event_items do
+	assert(it.what ~= "when", "an event job has no Change schedule")
+end
+local ct = opened[#opened]
+assert(#sent == n_sent and ct.args[1] == "edit" and ct.args[3] == "j_event001", "Change trigger opens the Edit form")
+table.insert(picks, choose("Nightly tests"))
+table.insert(picks, choose("Change schedule"))
+table.insert(prompts, answer("when npm test fails"))
+defs["change-job"].run(window())
+local cs = opened[#opened]
+assert(#sent == n_sent and cs.args[1] == "edit" and cs.args[3] == "j_local001" and tern.json.decode(cs.args[4]).when == "when npm test fails", "an event phrase opens the Edit form with it, unsaved")
+table.remove(SNAPS["local"].jobs)
+wsnap.host = real_host
+print("PASS Change a job… sends triggers to the Edit form")

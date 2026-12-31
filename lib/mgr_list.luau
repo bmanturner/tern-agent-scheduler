@@ -16,6 +16,7 @@ local validate = require("./validate")
 local platform = require("./platform")
 local conditions = require("./conditions")
 local cond_eval = require("./cond_eval")
+local trigger_text = require("./trigger_text")
 
 local T = require("./mgr_timeline")
 local D = require("./mgr_detail")
@@ -390,8 +391,16 @@ local function item_node(row: Row, now: number, tier: number, paused_all: boolea
 		end
 	else
 		local js: any = row.js or {}
+		-- An event job: its sentence is the value, so the detail leads with its state instead of repeating it.
+		local on: any = if type(job.on) == "table" then job.on else nil
+		local waiting = on ~= nil and sec == "upcoming" and not paused_all
 		if tier >= 2 then
-			table.insert(detail_parts, jobs.describe(job))
+			if waiting then
+				local look = C.state_look("waiting_event")
+				table.insert(detail_parts, look.glyph .. " " .. look.word)
+			else
+				table.insert(detail_parts, jobs.describe(job))
+			end
 			local cond = only_when_part(job)
 			if cond ~= nil then
 				table.insert(detail_parts, cond)
@@ -404,7 +413,8 @@ local function item_node(row: Row, now: number, tier: number, paused_all: boolea
 			end
 			table.insert(detail_parts, last_text(js.last_run, now))
 		end
-		if tier >= 4 then
+		if tier >= 4 and not (waiting and on.event ~= "job" and on.scope ~= "anywhere") then
+			-- (an event job's sentence already names its folder)
 			table.insert(detail_parts, C.tilde(job.cwd))
 		end
 		local W: any = if type(js.watch) == "table" then js.watch.conditions else nil
@@ -448,10 +458,18 @@ local function item_node(row: Row, now: number, tier: number, paused_all: boolea
 			local last: any = js.last_run
 			local failed = H.ensure(job.id).failed
 			if failed and not (type(last) == "table" and (last.state == "failed" or last.state == "timed_out")) then table.insert(detail_parts, "✗ Previous failure") end
-			props.icon = if failed then "x-circle" else "clock"
+			props.icon = if failed then "x-circle" elseif on ~= nil then "bolt" else "clock"
 			props.tone = if failed then "error" else "muted"
 			local nxt: any = js.next_run
-			if type(nxt) == "number" then
+			if on ~= nil then
+				-- The sentence where a scheduled job shows its countdown; narrow panes keep the state word.
+				value = if tier >= 3
+					then trigger_text.describe(on, function(id: string): string?
+						local j: any = jobs.get(id)
+						return if j ~= nil then j.name else nil
+					end, if tier >= 4 and job.cwd ~= "" then C.tilde(job.cwd) else nil)
+					else C.state_look("waiting_event").word
+			elseif type(nxt) == "number" then
 				value = if tier >= 3 then C.when_text(nxt, now) .. " · " .. C.in_text(nxt, now) else C.in_text(nxt, now)
 			else
 				value = "manual"
@@ -476,7 +494,9 @@ local function item_node(row: Row, now: number, tier: number, paused_all: boolea
 		-- Under an hour away: the same parts with a countdown Tern ticks on its own.
 		return Live.countdown_row(row, now, tier, false, props.label, if tier >= 2 and #detail_parts > 0 then table.concat(detail_parts, " · ") else nil)
 	end
-	props.value = { ui.span(value, tone .. " mono") }
+	-- Words in sans: an event job's sentence isn't a time.
+	local event_value = row.kind == "job" and sec == "upcoming" and not paused_all and type(job.on) == "table"
+	props.value = { ui.span(value, if event_value then "muted" else tone .. " mono") }
 	props.aria = string.format("%s, %s", job.name, value)
 	return ui.node("item", props)
 end

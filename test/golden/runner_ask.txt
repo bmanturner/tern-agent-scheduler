@@ -5,5 +5,6 @@ PASS commits + ask: commit subjects reach the prompt as untrusted data, @ mentio
 PASS unclear answer and timeout => blocked/cond_error, one alert
 PASS Limits count AI check spend
 PASS check_conditions calls the model and records nothing
+PASS an event run's AI check is told which event started it
 PASS unload ends a running AI check
 PASS no errors

@@ -22,6 +22,7 @@ Host engine:
 - `lib/snapshot.luau`: the read model for windows (`snapshot.json`, kv `hot`).
 - `lib/policy.luau`, `lib/schedule.luau`, `lib/cron.luau`: pure scheduling: due slots, catch-up, text to schedule record, cron in local time.
 - `lib/cond_eval.luau`: evaluates "Only when" conditions and keeps their watermarks ([conditions.md](conditions.md)).
+- `lib/triggers.luau`: event triggers (a job's `on`): queues events from its sources, matches them against jobs, drops the plugin's own run panes and a job's own events, stops job chains at depth 3, holds "needs you" for 60 s, debounces 30 s, applies the cooldown and claims runs with trigger `event`; its queue lives in `state.json`.
 - `lib/launcher.luau`: the launch queue and every file and argv of a run.
 - `lib/bins.luau`, `lib/roles.luau`: absolute `tern` and `omp` paths; omp model roles and folder approval allows per folder (both cached in `cache.json`).
 - `lib/tern_state.luau`: the one reader of `tern ls --json` and `tern inspect --json`.
@@ -33,6 +34,7 @@ Host engine:
 - `lib/host_widget.luau`: the widget-bar widget, drawn by the host.
 - `lib/keepawake.luau`: keeps the computer awake while runs are in flight.
 - `lib/images.luau`, `lib/untrusted.luau`: prompt image staging; cleaning and fencing of text handed to a model as data.
+- `lib/trigger_text.luau` (pure, either half): the words for a trigger ("When `npm test` fails in ~/app") and for the event that started a run.
 - `lib/time_host.luau`: resolves the Automatic time format once and caches it.
 
 Window half:
@@ -89,7 +91,7 @@ Upgrade and downgrade rules:
 
 `lib/launcher.luau` runs one launch at a time from a FIFO queue. For each run it:
 
-1. Writes the run folder `runs/<job>/<run>/`: `prompt.md` (the job's prompt, image links rewritten), `preamble.md` (the run's rules and limits, passed with `--append-system-prompt`), `trigger.md` when conditions collected context, `images/<n>.<ext>`, and `omp.yml`, the per-run settings overlay passed with `--config`. The overlay skips plan review and idle spending in every mode, turns the ask tool off for Hands-off, and neutralises the folder's own approval allows (`roles.approvals`).
+1. Writes the run folder `runs/<job>/<run>/`: `prompt.md` (the job's prompt, image links rewritten), `preamble.md` (the run's rules and limits, passed with `--append-system-prompt`), `trigger.md` when an event started the run or conditions collected context, `images/<n>.<ext>`, and `omp.yml`, the per-run settings overlay passed with `--config`. The overlay skips plan review and idle spending in every mode, turns the ask tool off for Hands-off, and neutralises the folder's own approval allows (`roles.approvals`).
 2. Ensures the runs session (default "Scheduled runs") and starts `tern new tab|session --json --cwd <dir> --keep-open -- omp …`, then renames and focuses as the job asks.
 
 The omp argv is `--model @<role> --approval-mode <mode> --max-time <limit + backstop> --session-dir <run>/session --append-system-prompt <run>/preamble.md --config <run>/omp.yml`, then `--max-cost` when the job has a spend cap, `--session-id` when pinned, `--allow-home` when the job allows its home folder, and finally `@<run>/prompt.md`, `@<run>/trigger.md` and one `@` per image. No user text enters argv: prompts travel as files, images under plugin-made names. Text the plugin writes for omp has every `@` mention defused (`untrusted.no_mentions`), and collected text is fenced as untrusted data.
@@ -100,10 +102,20 @@ An **untrusted run** (job setting `untrusted_project`) adds `--untrusted-project
 
 A run moves `scheduled → launching → running ⇄ needs_input → finished | failed | timed_out | cancelled` (or `blocked`, `skipped`, `missed` before launch); `lib/ledger.luau` refuses any other transition, and facts are read before a run turns terminal.
 
-- `lib/daemon_events.luau` keeps one `tern events --filter status_changed,pane_exited,pane_closed,pane_hibernated,pane_woke,client_connected,client_left` child for the plugin's lifetime, respawned with backoff. Each start resyncs every pane's agent state; while it runs, the daemon never stops for being idle, so runs carry on with every window closed.
+- `lib/daemon_events.luau` keeps one `tern events --filter status_changed,pane_exited,pane_closed,pane_hibernated,pane_woke,client_connected,client_left,cwd_changed,title_changed` child for the plugin's lifetime, respawned with backoff. Each start resyncs every pane's agent state; while it runs, the daemon never stops for being idle, so runs carry on with every window closed.
 - `lib/tern_state.luau` matches panes to runs (by the `@…/runs/<job>/<run>/prompt.md` argument or the session file omp reports) for liveness and after daemon restarts; the runner polls it every `INSPECT_S` while runs are in flight.
 - `lib/session_tail.luau` reads omp's session file and subagent transcripts incrementally through `tail -c +<offset>`, for the summary, the last message and the total cost.
 - `lib/reopen.luau`: when Tern reopens an omp chat whose session lives in a run folder, the chat comes back with the run's own flags and overlay, without the prompt (so it isn't sent again) and without `--session-id`.
+
+## Event triggers
+
+`lib/triggers.luau` matches events against jobs with an `on` trigger. Its sources only hand it events through `triggers.event`, which queues them; the host's pump matches them in `triggers.pump`.
+
+- **Commands:** `host.luau` registers the host's `command_started`, `command_finished` and `cwd` events and passes them to `lib/daemon_events.luau`. `command_finished` has no folder, so each finish is paired with the same pane's last start, which carries `cwd`. A finish with no start heard is dropped, and so is the start of a pane that closed or exited.
+- **Agents:** the `tern events` stream's `status_changed` becomes an agent state: `working`, `waiting` (`waiting_input`), `done` or `error` (`idle` with that outcome), or `idle`. The pane's folder and title come from the stream's `cwd_changed`/`title_changed`, the host's `cwd` event, a command start, or else `tern.pane.list()`. Only changes are sent: the replay a new child starts with repeats states already known, or gives a pane's first state, which isn't news.
+- **Jobs:** the runner sends a job event after it records a run's outcome.
+
+Every source uses one id space: the session daemon's pane ids are the ids `tern new`, `tern ls` and `tern inspect` print, the stream's `pane` and the host events' `pane`. Events carry `pane` as a number and `at` in `os.time()` seconds.
 
 ## Messaging between halves
 

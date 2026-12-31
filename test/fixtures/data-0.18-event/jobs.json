@@ -1,0 +1,172 @@
+{
+  "format": 1,
+  "jobs": [
+    {
+      "after": "keep",
+      "allow_home": false,
+      "approval": "yolo",
+      "catch_up": "within",
+      "created_at": 1788274800,
+      "created_by": "user",
+      "cwd": "/home/u/proj",
+      "enabled": true,
+      "id": "j_nightly1",
+      "max_runtime_s": 2700,
+      "name": "Nightly tests",
+      "notify": "issues",
+      "overlap": "skip",
+      "pause_after_failures": 3,
+      "quiet_ok": true,
+      "role": "default",
+      "schedule": {
+        "expr": "0 2 * * 1-5",
+        "input": "weekdays 2am",
+        "kind": "cron"
+      },
+      "system_notification": true,
+      "tz": {
+        "abbr": "CDT"
+      },
+      "unattended_note": true,
+      "updated_at": 1788274800
+    },
+    {
+      "after": "keep",
+      "allow_home": false,
+      "approval": "write",
+      "catch_up": "within",
+      "created_at": 1788274800,
+      "created_by": "carly",
+      "cwd": "/home/u/proj",
+      "enabled": false,
+      "id": "j_weekly01",
+      "max_runtime_s": 1800,
+      "name": "Weekly audit",
+      "notify": "issues",
+      "overlap": "skip",
+      "pause_after_failures": 3,
+      "role": "smol",
+      "schedule": {
+        "expr": "0 9 * * 1",
+        "input": "every monday 9am",
+        "kind": "cron"
+      },
+      "system_notification": true,
+      "tz": {
+        "abbr": "CDT"
+      },
+      "unattended_note": true,
+      "updated_at": 1791208800
+    },
+    {
+      "after": "keep",
+      "allow_home": false,
+      "approval": "yolo",
+      "catch_up": "within",
+      "created_at": 1788274800,
+      "created_by": "script",
+      "created_source": "ci-bot",
+      "cwd": "/home/u/proj",
+      "enabled": true,
+      "id": "j_docslnk1",
+      "max_runtime_s": 1800,
+      "name": "Docs link check",
+      "notify": "issues",
+      "overlap": "skip",
+      "pause_after_failures": 3,
+      "quiet_ok": false,
+      "role": "default",
+      "schedule": {
+        "expr": "",
+        "input": "manual",
+        "kind": "manual"
+      },
+      "system_notification": true,
+      "tz": {
+        "abbr": "CDT"
+      },
+      "unattended_note": true,
+      "updated_at": 1788274800
+    },
+    {
+      "after": "keep",
+      "allow_home": false,
+      "approval": "always_ask",
+      "catch_up": "skip",
+      "conditions": [
+        {
+          "ack": "ck1:45252e007255cc0b",
+          "id": "check",
+          "path": "./scripts/gate.sh",
+          "type": "check"
+        }
+      ],
+      "created_at": 1788274800,
+      "created_by": "user",
+      "cwd": "/home/u/proj",
+      "enabled": true,
+      "id": "j_scriptg1",
+      "max_runtime_s": 1800,
+      "name": "Script gated",
+      "notify": "issues",
+      "overlap": "skip",
+      "pause_after_failures": 3,
+      "role": "default",
+      "schedule": {
+        "expr": "0 8 * * *",
+        "input": "daily 8am",
+        "kind": "cron"
+      },
+      "system_notification": true,
+      "tz": {
+        "abbr": "CDT"
+      },
+      "unattended_note": true,
+      "updated_at": 1788274800
+    },
+    {
+      "after": "keep",
+      "allow_home": false,
+      "approval": "yolo",
+      "catch_up": "within",
+      "conditions": [
+        {
+          "id": "requires",
+          "note": "Agent Scheduler 0.12.4 or later runs this job; older versions mustn't.",
+          "type": "requires"
+        }
+      ],
+      "created_at": 1788274800,
+      "created_by": "carly",
+      "cwd": "/tmp",
+      "enabled": true,
+      "id": "j_npmfix01",
+      "max_runtime_s": 1800,
+      "name": "Fix failing tests",
+      "notify": "issues",
+      "on": {
+        "event": "command",
+        "outcome": "failed",
+        "pattern": "npm test",
+        "scope": "folder"
+      },
+      "overlap": "skip",
+      "pause_after_failures": 3,
+      "requires": [
+        "on"
+      ],
+      "role": "default",
+      "schedule": {
+        "input": "",
+        "kind": "event"
+      },
+      "system_notification": true,
+      "tz": {
+        "abbr": "CDT"
+      },
+      "unattended_note": true,
+      "updated_at": 1788274800
+    }
+  ],
+  "seq": 6
+}

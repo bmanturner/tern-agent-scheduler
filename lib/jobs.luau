@@ -11,6 +11,7 @@ local meta = require("./meta")
 local policy = require("./policy")
 local store = require("./store")
 local validate = require("./validate")
+local trigger_text = require("./trigger_text")
 
 local jobs = {}
 
@@ -29,6 +30,9 @@ local deleted: { job: Job, state: JobState?, prompt: string, at: number, trash: 
 local spec_cache: { [string]: any } = {}
 -- raw state.json entries of jobs that aren't loaded; written back unchanged (F24)
 local kept_state: { [string]: any } = {}
+-- lib/triggers.luau's small queue (debounced events per job, panes held waiting), saved in state.json so a reload
+-- keeps it
+local trigger_q: { [string]: any } = { pending = {}, waits = {} }
 local SAVE_FAILED_COPY = "Agent Scheduler can't save right now. Check Setup."
 
 local function data_blocked(): boolean
@@ -184,6 +188,7 @@ function jobs.save_state(): boolean
 		saved_at = os.time(),
 		jobs = merged,
 		inflight = array(inflight_ids),
+		triggers = if next(trigger_q.pending) ~= nil or next(trigger_q.waits) ~= nil then trigger_q else nil,
 	}, const.CAP_STATE)
 	return ok
 end
@@ -231,6 +236,7 @@ function jobs.load(now: number): string
 		store.remove("runs/" .. tostring(d.job.id))
 	end
 	job_list, invalid_list, state_tbl, inflight_ids, seq = {}, {}, {}, {}, 0
+	trigger_q = { pending = {}, waits = {} }
 
 	local s = store.load("settings", const.CAP_SETTINGS)
 	settings_tbl = default_settings()
@@ -309,6 +315,10 @@ function jobs.load(now: number): string
 				table.insert(inflight_ids, id)
 			end
 		end
+		local tq = st.triggers
+		if type(tq) == "table" and type(tq.pending) == "table" and type(tq.waits) == "table" then
+			trigger_q = { pending = tq.pending, waits = tq.waits }
+		end
 	end
 	-- EN §2.2.6: jobs without a state entry are armed now (never "catch up" on history). Jobs with
 	-- state get next_run recomputed from their cursor: the cached value may come from an older
@@ -319,7 +329,7 @@ function jobs.load(now: number): string
 			e = fresh_state(now)
 			state_tbl[j.id] = e
 			e.next_run = jobs.next_run(j, now)
-		elseif j.enabled ~= false and e.done ~= true and j.schedule.kind ~= "manual" and type(e.cursor) == "number" then
+		elseif j.enabled ~= false and e.done ~= true and jobs.timed(j) and type(e.cursor) == "number" then
 			local view = jobs.policy_view(j)
 			e.next_run = policy.next_after(view, e.cursor)
 		end
@@ -380,6 +390,11 @@ end
 -- Mutable list of in-flight run ids (stored in state.json).
 function jobs.inflight(): { string }
 	return inflight_ids
+end
+
+-- Mutable trigger queue ({pending, waits}, lib/triggers.luau), stored in state.json.
+function jobs.trigger_queue(): { [string]: any }
+	return trigger_q
 end
 
 function jobs.settings(): { [string]: any }
@@ -564,15 +579,18 @@ function jobs.policy_view(job: Job): any
 	}
 end
 
--- First scheduled instant strictly after `now` (nil for manual, disabled, or a finished one-shot).
+-- True when the job has due times: not Manual only, not started by events (`on`).
+function jobs.timed(job: Job): boolean
+	local kind = job.schedule.kind
+	return kind ~= "manual" and kind ~= "event"
+end
+
+-- First scheduled instant strictly after `now` (nil for manual, event, disabled, or a finished one-shot).
 function jobs.next_run(job: Job, now: number): number?
-	if job.enabled == false then
+	if job.enabled == false or not jobs.timed(job) then
 		return nil
 	end
 	local s = job.schedule
-	if s.kind == "manual" then
-		return nil
-	end
 	local view = {
 		sched = {
 			kind = s.kind,
@@ -588,7 +606,12 @@ end
 
 function jobs.describe(job: Job): string
 	local s = job.schedule
-	if s.kind == "manual" then
+	if s.kind == "event" then
+		return trigger_text.describe(job.on, function(id: string): string?
+			local j = jobs.get(id)
+			return if j ~= nil then j.name else nil
+		end, validate.tilde(tostring(job.cwd), home()))
+	elseif s.kind == "manual" then
 		return "Manual only"
 	elseif s.kind == "cron" then
 		local spec = spec_for(s.expr)

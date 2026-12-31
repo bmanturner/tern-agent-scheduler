@@ -1,0 +1,9 @@
+PASS a finished command reaches triggers with its start's folder
+PASS finishes pair with their own pane's last start; unpaired finishes are dropped
+PASS unfinished starts are bounded, oldest first
+PASS a failing triggers.event doesn't reach the host's handler
+PASS the replay a new child starts with is not news; the runner still hears it
+PASS status_changed maps to working, waiting, done, error and idle, with the pane's folder and title
+PASS a pane's folder comes from the host's pane list or cwd event when the stream hasn't said
+PASS a respawn's replay tells only what changed while the stream was down
+PASS a closed pane's start is forgotten

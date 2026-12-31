@@ -33,6 +33,7 @@ command manager-settings keys ,
 command manager-stop keys x
 command manager-undo keys u
 command new-job keys ctrl+alt+shift+j
+command new-job-from-command
 command new-job-from-selection
 command open-job
 command open-manager keys ctrl+alt+shift+m ctrl+alt+shift+s
@@ -48,16 +49,16 @@ action plugin.tern-agent-scheduler.go-to-needs-you
 action plugin.tern-agent-scheduler.open-manager
 action plugin.tern-agent-scheduler.reload
 widget tern-agent-scheduler/status
-carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}
+carly job_add (name: string?, prompt: string, when: string?, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?, on: {event: string, job: string?, outcome: string?, pattern: string?, min_ms: number?, scope: string?, cooldown_s: number?}?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}
 carly job_check (name: string, host: string?) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}
-carly job_edit (name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}
+carly job_edit (name: string, changes: {name: string?, when: string?, on: ({[string]: any} | false)?, role: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}
 carly job_pause (name: string, paused: boolean, host: string?) -> string
 carly job_run (name: string, host: string?) -> {text: string, link: string?}
 carly job_runs (job: string, host: string?, limit: number?) -> {{when: string, outcome: string, summary: string, cost: string?, link: string?}}
 carly jobs_list (host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string, link: string?}}
 carly jobs_pause_all (paused: boolean, host: string?) -> string
 intent script_create
-script_create fields expires folder format kind max_cost name notify_results only_when prompt quiet_ok reply role source untrusted_project when
+script_create fields expires folder format kind max_cost name notify_results on only_when prompt quiet_ok reply role source untrusted_project when
 script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
 run-pane marker @.-/runs/(j_[%w]+)/(r_[%w_]+)/prompt%.md
 reopen session pattern /runs/(j_[%w]+)/(r_[%w_]+)/session/

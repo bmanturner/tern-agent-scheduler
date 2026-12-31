@@ -26,7 +26,7 @@ assert(fake.events_spawned == 1 and fake.events_child ~= nil, "one events child 
 local ev_argv = fake.calls_of("events")[1]
 assert(ev_argv[1] == fake.tern_bin and ev_argv[3] == "--filter", "the resolved tern binary, filtered")
 assert(
-	ev_argv[4] == "status_changed,pane_exited,pane_closed,pane_hibernated,pane_woke,client_connected,client_left",
+	ev_argv[4] == "status_changed,pane_exited,pane_closed,pane_hibernated,pane_woke,client_connected,client_left,cwd_changed,title_changed",
 	"filter: " .. tostring(ev_argv[4])
 )
 assert(fake.read("/d/tmp/events.pid") == string.format("%.0f", fake.events_child.child.pid), "the new child's pid is kept")

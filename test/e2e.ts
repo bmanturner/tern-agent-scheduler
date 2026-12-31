@@ -4,7 +4,8 @@
 //
 // Isolation: everything lives under a temp root in /tmp: the daemon's socket and state (TERN_DAEMON_SOCKET,
 // TERN_CONFIG_DIR), its logs (STENCIL_LOG_DIR), HOME, TMPDIR, the XDG_* dirs, omp's agent dir (PI_CODING_AGENT_DIR) and
-// an empty ZDOTDIR, so neither the daemon nor its panes read your ~/.omp, your logins or your shell profile. No
+// a ZDOTDIR holding only an empty .zshrc (a zsh with no startup files at all gets no Tern shell integration, so no
+// command events), so neither the daemon nor its panes read your ~/.omp, your logins or your shell profile. No
 // variable of the caller's reaches them (API keys only with TAS_E2E_REAL_OMP=1). On macOS the daemon, its panes and the
 // `tern` commands this runs go through sandbox-exec: no writes under your home folder, no reads of ~/.omp, no
 // connection to the live daemon's socket, no osascript or open (no desktop banners), and, unless TAS_E2E_REAL_OMP=1,
@@ -17,6 +18,11 @@
 // agent dir and TAS_E2E_MODEL (default anthropic/claude-haiku-5-5 when ANTHROPIC_API_KEY is set). It needs an API key
 // in the environment (*_API_KEY) and never reads credential files; without one it says why and uses the stub. Runs held
 // across the restart always use the stub.
+//
+// Event jobs (`on`): zsh panes in their folders run a failing command once and in a burst (Tern's shell integration
+// reports command_started/finished), a script pane reports an agent's done as omp does (OSC 7501), and a job follows
+// e2e-basic; at the end the data goes back to the release, which must show the event job as needing fixing, and
+// forward again, which must keep its trigger.
 //
 // Each step prints PASS, FAIL, SKIP (can't be checked here, and why) or PEND (waits on work that hasn't landed, and
 // what); any FAIL exits 1. TERN_BIN picks the tern binary (default: `tern` on PATH); TAS_OLD_TAG the release to upgrade
@@ -262,9 +268,12 @@ type RunRec = {
 	block?: string;
 	session_file?: string;
 	trigger?: string;
+	created?: number;
+	ended?: number;
 	notified?: Record<string, number>;
 };
 type Reply = { ok?: boolean; error?: string; job_id?: string; link?: string; next_at?: number; untrusted_project?: boolean };
+type JobState = { last_event?: { at?: number; text?: string; run_id?: string }; last_skipped?: { why?: string; text?: string; pane?: number } };
 type Pane = { pane?: string; args?: string[]; hibernated?: boolean; omp_session_file?: string };
 
 const dataPath = (...p: string[]) => join(data, ...p);
@@ -295,6 +304,22 @@ const runsOf = (jobId: string) =>
 		.map((l) => (JSON.parse(l) as RunRec).run_id);
 const runDir = (r: RunRec) => dataPath(r.run_dir);
 const ended = (r: RunRec | undefined) => ["finished", "failed", "timed_out", "cancelled"].includes(r?.state ?? "");
+const runCount = (jobId: string | undefined) => (jobId && existsSync(dataPath("ledger", `${jobId}.jsonl`)) ? new Set(runsOf(jobId)).size : 0);
+const jobState = (jobId: string | undefined) => readJson<{ jobs?: Record<string, JobState> }>(dataPath("state.json"))?.jobs?.[jobId ?? ""];
+const storedJob = (jobId: string | undefined) =>
+	readJson<{ jobs?: { id: string; on?: unknown; requires?: string[] }[] }>(dataPath("jobs.json"))?.jobs?.find((j) => j.id === jobId);
+const snapshotJob = (jobId: string | undefined) =>
+	readJson<{ jobs?: { id: string; on?: unknown; invalid?: string }[] }>(dataPath("snapshot.json"))?.jobs?.find((j) => j.id === jobId);
+// JSON text with sorted keys: the plugin's encoder doesn't keep key order from one save to the next.
+const canonical = (v: unknown): string =>
+	v && typeof v === "object" && !Array.isArray(v)
+		? `{${Object.keys(v)
+				.sort()
+				.map((k) => `${q(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+				.join(",")}}`
+		: Array.isArray(v)
+			? `[${v.map(canonical).join(",")}]`
+			: JSON.stringify(v);
 
 type Call = { kind: string; pwd: string; argv: string[] };
 function stubCalls(): Call[] {
@@ -348,6 +373,22 @@ async function catalog() {
 	return { entry: j.plugins?.find((p) => p.id === PLUGIN), problems: j.problems ?? [] };
 }
 
+// A tab in `dir` (zsh unless `argv` is given), its block id kept as text.
+async function newTab(dir: string, argv: string[] = []): Promise<string> {
+	const r = await tern(["new", "tab", "--json", "--cwd", dir, "--keep-open", ...(argv.length ? ["--", ...argv] : [])]);
+	const block = r.stdout.match(/"block"\s*:\s*(\d+)/)?.[1];
+	if (r.code !== 0 || !block) throw new Error(`tern new tab in ${dir} exited ${r.code}: ${said(r)}`);
+	return block;
+}
+// A zsh tab in `dir` once its prompt is up: the prompt mark comes from Tern's shell integration, which command events
+// need too.
+async function shellTab(dir: string): Promise<string> {
+	const block = await newTab(dir);
+	const w = await tern(["wait", block, "--until", "prompt", "--timeout", "20"], 30_000);
+	if (w.code !== 0) throw new Error(`pane ${block} showed no integrated shell prompt (tern wait exited ${w.code}: ${said(w)})`);
+	return block;
+}
+
 // ---------- main ----------
 
 let failed = true;
@@ -371,11 +412,33 @@ try {
 	}
 	copyFileSync(join(repo, "test", "e2e", "omp"), stub);
 	await $`chmod +x ${stub}`.quiet();
+	// For the event jobs: zsh panes get Tern's shell integration (an empty .zshrc of their own), a command that fails
+	// with output the run must never see, and a pane where an agent reports working and then done (OSC 7501), in its
+	// folder (OSC 7).
+	writeFileSync(join(env.ZDOTDIR, ".zshrc"), "# test/e2e.ts: no startup files of yours\n");
+	writeFileSync(join(stubDir, "e2e-fail"), '#!/bin/bash\necho "E2E-PANE-OUTPUT $*"\nexit 3\n');
+	writeFileSync(
+		join(stubDir, "e2e-agent"),
+		[
+			"#!/bin/bash",
+			"trap 'exit 0' HUP TERM",
+			"printf '\\033]7;file://%s%s\\007' \"$(/bin/hostname)\" \"$(pwd -P)\"",
+			"printf '\\033]0;e2e agent\\007'",
+			"sleep 2",
+			"printf '\\033]7501;state=working\\033\\\\'",
+			"sleep 2",
+			"printf '\\033]7501;state=done\\033\\\\'",
+			'echo "E2E-PANE-OUTPUT agent done"',
+			"while :; do sleep 1 & wait $!; done",
+			"",
+		].join("\n"),
+	);
+	await $`chmod +x ${join(stubDir, "e2e-fail")} ${join(stubDir, "e2e-agent")}`.quiet();
 
 	// The plugin's settings: the stub as omp, room for every run at once, no keep-awake helper, no welcome.
 	writeFileSync(
 		dataPath("settings.json"),
-		JSON.stringify({ format: 1, omp_path: stub, max_concurrent: 6, keep_awake: "off", welcomed: true, first_scheduled_toast_done: true }),
+		JSON.stringify({ format: 1, omp_path: stub, max_concurrent: 10, keep_awake: "off", welcomed: true, first_scheduled_toast_done: true }),
 	);
 
 	// The release, with a job made through the script API.
@@ -442,6 +505,42 @@ try {
 		check(notifyMissing || notifyJob.ok === true, `the notify_results request was refused: ${notifyJob.error}`);
 	});
 
+	// The event jobs, each in a folder of its own (both command jobs match the same command line: the folder tells them
+	// apart), and the events, which they collect for 30 s before a run starts.
+	const cmdDir = mk("work", "cmd");
+	const burstDir = mk("work", "burst");
+	const agentFolder = mk("work", "agent");
+	// by its full path: the pane's shell builds its own PATH
+	const failCmd = join(stubDir, "e2e-fail");
+	const failing = { event: "command", pattern: "*/e2e-fail *", outcome: "failed" };
+	const [evCmd, evBurst, evAgent, evChain] = await Promise.all([
+		scriptCreate({ name: "e2e-on-command", prompt: prompt("on-command"), folder: cmdDir, on: failing }),
+		scriptCreate({ name: "e2e-on-burst", prompt: prompt("on-burst"), folder: burstDir, on: failing }),
+		// E2E-STATUS: the stub reports working and done from the run's own pane, which must not trigger the job again
+		scriptCreate({ name: "e2e-on-agent", prompt: `${prompt("on-agent")} E2E-STATUS`, folder: agentFolder, on: { event: "agent_done", outcome: "finished" } }),
+		scriptCreate({ name: "e2e-after-basic", prompt: prompt("after-basic"), folder: project, on: { event: "job", job: basic.job_id, outcome: "finished" } }),
+	]);
+	const evPanes: string[] = [];
+	let cmdPane = "";
+	let burstPane = "";
+	let evSetup = "";
+	try {
+		cmdPane = await shellTab(cmdDir);
+		evPanes.push(cmdPane);
+		burstPane = await shellTab(burstDir);
+		evPanes.push(burstPane);
+		evPanes.push(await newTab(agentFolder, [join(stubDir, "e2e-agent")]));
+		const ran = await tern(["run", cmdPane, `${failCmd} --flag`]);
+		if (ran.code !== 0) throw new Error(`tern run ${cmdPane} exited ${ran.code}: ${said(ran)}`);
+		for (let n = 1; n <= 5; n++) {
+			const b = await tern(["run", burstPane, `${failCmd} burst ${n}`]);
+			if (b.code !== 0) throw new Error(`tern run ${burstPane} exited ${b.code}: ${said(b)}`);
+			await Bun.sleep(400);
+		}
+	} catch (e) {
+		evSetup = e instanceof Error ? e.message : String(e);
+	}
+
 	const due = Math.max(...[basic, notifyJob, hold, untrusted].map((r) => r.next_at ?? 0));
 	const waitMs = Math.max(0, due * 1000 - Date.now()) + (real ? 180_000 : 60_000);
 	console.log(`… waiting for the runs due at ${new Date(due * 1000).toLocaleTimeString()}`);
@@ -476,6 +575,71 @@ try {
 		const plain = runOf(basic.job_id);
 		check(!plain?.notified?.result, "the run without notify_results sent a result notice too");
 	});
+
+	// An event run: started by the event, finished, and the only one of its job.
+	const eventRun = async (j: Reply, what: string) => {
+		check(!evSetup, evSetup);
+		check(j.ok === true, `the ${what} job was refused: ${j.error}`);
+		await waitFor(() => ended(runOf(j.job_id)), 90_000, 1000);
+		const r = runOf(j.job_id);
+		check(r, `no run started (its trigger state: ${JSON.stringify(jobState(j.job_id))})`);
+		check(r.trigger === "event", `run trigger ${JSON.stringify(r.trigger)}, expected event`);
+		check(r.state === "finished", `run ${r.state}: ${r.reason ?? ""} ${r.detail ?? ""}`);
+		const mdPath = join(runDir(r), "trigger.md");
+		check(existsSync(mdPath), `the run has no trigger.md in ${runDir(r)}`);
+		const md = readFileSync(mdPath, "utf8");
+		check(!md.includes("E2E-PANE-OUTPUT"), "trigger.md holds pane output");
+		return { r, md };
+	};
+
+	await step("command event: a failing command in the folder starts one run, told the command line and status", async () => {
+		const { md } = await eventRun(evCmd, "command");
+		check(md.includes(`Command: ${failCmd} --flag`), `trigger.md doesn't name the command line:\n${md}`);
+		check(md.includes("Exit status: 3"), `trigger.md doesn't give exit status 3:\n${md}`);
+		check(!md.includes("More events like it"), "the burst in another folder was counted for it");
+		check(runCount(evCmd.job_id) === 1, `${runCount(evCmd.job_id)} runs (the burst in another folder matched it?)`);
+	});
+
+	await step("job event: a job finishing starts the job that follows it, told its summary", async () => {
+		const a = runOf(basic.job_id);
+		check(a?.state === "finished", `e2e-basic's run ${a?.state}`);
+		const { r, md } = await eventRun(evChain, "chained");
+		check(md.includes("Job: e2e-basic"), `trigger.md doesn't name e2e-basic:\n${md}`);
+		// a real omp's summary may span lines, which trigger.md runs together
+		check(md.includes(real ? "Summary: " : `Summary: ${a.summary}`), `trigger.md doesn't hold e2e-basic's summary ${JSON.stringify(a.summary)}:\n${md}`);
+		check((r.created ?? 0) >= (a.ended ?? 0), "the chained run started before e2e-basic's run ended");
+		check(runCount(evChain.job_id) === 1, `${runCount(evChain.job_id)} runs`);
+	});
+
+	await step("agent event: an agent done in the folder starts one run; the run's own pane reporting done doesn't", async () => {
+		const { r, md } = await eventRun(evAgent, "agent");
+		check(md.includes("Agent outcome: finished"), `trigger.md doesn't give the agent's outcome:\n${md}`);
+		check(md.includes(`Folder: ${agentFolder}`), `trigger.md doesn't give the folder ${agentFolder}:\n${md}`);
+		// the run's pane said working and done as its omp ended (its run counts as observed); a match would have been
+		// noted as skipped (cooldown) by now
+		check(r.reason_code === "ok", `run reason ${r.reason_code}: its pane's status reports weren't seen`);
+		await Bun.sleep(5000);
+		const st = jobState(evAgent.job_id);
+		check(st?.last_event?.run_id === r.run_id, `last_event ${JSON.stringify(st?.last_event)}`);
+		check(!st?.last_skipped, `an event was matched after the run: ${JSON.stringify(st?.last_skipped)}`);
+		check(runCount(evAgent.job_id) === 1, `${runCount(evAgent.job_id)} runs`);
+	});
+
+	await step("event burst: five failures start one run that counts them; another in the cooldown is skipped", async () => {
+		const { md } = await eventRun(evBurst, "burst");
+		check(md.includes(`Command: ${failCmd} burst 1`), `trigger.md doesn't describe the first failure:\n${md}`);
+		check(md.includes("More events like it in the next 30 seconds: 4"), `trigger.md doesn't say 4 more followed:\n${md}`);
+		const more = await tern(["run", burstPane, `${failCmd} burst 6`]);
+		check(more.code === 0, `tern run ${burstPane} exited ${more.code}: ${said(more)}`);
+		await waitFor(() => jobState(evBurst.job_id)?.last_skipped !== undefined, 20_000);
+		const skipped = jobState(evBurst.job_id)?.last_skipped;
+		check(skipped?.why === "cooldown", `last_skipped ${JSON.stringify(skipped)}, expected why cooldown`);
+		await Bun.sleep(3000);
+		check(runCount(evBurst.job_id) === 1, `${runCount(evBurst.job_id)} runs`);
+	});
+
+	// The event panes go before the restart, which would bring them back running.
+	for (const p of evPanes) await tern(["close", p]);
 
 	// A daemon restart with two runs in flight.
 	const inFlight = await waitFor(
@@ -533,6 +697,40 @@ try {
 		const file = runOf(untrusted.job_id)?.session_file;
 		check(file && c.argv.includes(file), `omp didn't get the run's session file ${file}: ${c.argv.join(" ")}`);
 		check(c.argv.includes("--untrusted-project"), `omp reopened without --untrusted-project: ${c.argv.join(" ")}`);
+	});
+
+	await step(`downgrade to ${oldTag}: the event job needs fixing there; back on ${newVersion} it keeps its trigger`, async () => {
+		check(evCmd.ok === true, `the command job was refused: ${evCmd.error}`);
+		const oldValidate = join(oldPkg, "lib", "validate.luau");
+		if (existsSync(oldValidate) && /KNOWN_FEATURES\s*=\s*\{[^}]*\bon\s*=\s*true/.test(readFileSync(oldValidate, "utf8")))
+			throw new Pending(`${oldTag} already knows event jobs; set TAS_OLD_TAG to a release before 0.18`);
+		const before = storedJob(evCmd.job_id);
+		check(before?.on, `jobs.json has no trigger for ${evCmd.job_id}`);
+		check(before.requires?.includes("on"), `jobs.json's requires ${JSON.stringify(before.requires)} doesn't list on`);
+		const runs = runCount(evCmd.job_id);
+		const swap = async (pkg: string, version: string) => {
+			await installPlugin(pkg);
+			const r = await tern(["plugin", "reload", PLUGIN], 70_000);
+			check(r.code === 0, `tern plugin reload (${version}) exited ${r.code}: ${said(r)}`);
+			const up = await waitFor(async () => {
+				const e = (await catalog()).entry;
+				return e?.status === "ready" && e.version === version;
+			}, 20_000);
+			check(up, `${version} isn't ready: ${JSON.stringify((await catalog()).entry)}`);
+		};
+		await swap(oldPkg, oldVersion);
+		await waitFor(() => typeof snapshotJob(evCmd.job_id)?.invalid === "string", 30_000);
+		const there = snapshotJob(evCmd.job_id);
+		check(there?.invalid, `${oldTag} doesn't show the event job as needing fixing: ${JSON.stringify(there)}`);
+		check(/newer/i.test(there.invalid), `${oldTag} says ${JSON.stringify(there.invalid)}, not that a newer version made it`);
+		check(runCount(evCmd.job_id) === runs, `${oldTag} ran the event job`);
+		check(canonical(storedJob(evCmd.job_id)?.on) === canonical(before.on), `${oldTag} changed the stored trigger: ${JSON.stringify(storedJob(evCmd.job_id))}`);
+		await swap(newPkg, newVersion);
+		await waitFor(() => canonical(snapshotJob(evCmd.job_id)?.on) === canonical(before.on), 30_000);
+		const back = snapshotJob(evCmd.job_id);
+		check(canonical(back?.on) === canonical(before.on), `back on ${newVersion} the job's trigger is ${JSON.stringify(back?.on)}, was ${JSON.stringify(before.on)}`);
+		check(back?.invalid === undefined, `back on ${newVersion} the job needs fixing: ${back?.invalid}`);
+		check(canonical(storedJob(evCmd.job_id)?.on) === canonical(before.on), `jobs.json's trigger changed: ${JSON.stringify(storedJob(evCmd.job_id))}`);
 	});
 
 	report(

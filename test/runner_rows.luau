@@ -163,5 +163,56 @@ fake.advance(130000)
 assert(fresh.renders == 2, "stops once the block unmounts: " .. fresh.renders)
 print("PASS an open manager re-renders each minute and stops when it unmounts")
 
+-- 5. An event job (0.18): its sentence where a countdown goes, the details' Last event and Last skipped, started by.
+local fixer = jobs.create({ name = "Fixer", on = { event = "command", pattern = "npm test", outcome = "failed", scope = "folder" }, cwd = "/home/u/proj" }, "fix it", "user", os.time())
+assert(fixer ~= nil, "event job created")
+local es = mkstate()
+local emain = L.view(es)
+local erow = find(emain, function(n) return n.k == "item" and n.p.key == fixer.id end)
+assert(erow ~= nil and erow.p.icon == "bolt", "an event job sits in Next runs")
+assert(erow.p.value[1].t == "When `npm test` fails in ~/proj" and erow.p.value[1].s == "muted", "its sentence, in sans: " .. tostring(erow.p.value[1].t))
+assert(string.find(erow.p.detail[1].t, "◇ waiting for event", 1, true) == 1, "detail leads with its state: " .. erow.p.detail[1].t)
+assert(string.find(erow.p.detail[1].t, "~/proj", 1, true) == nil, "the folder isn't repeated")
+print("PASS an event job's row: " .. erow.p.value[1].t .. " · " .. erow.p.detail[1].t)
+rawset(tern.ui, "kv", function(rows) return { k = "kv", p = { rows = rows }, c = {} } end)
+local function facts(node)
+	local out = {}
+	local kv = find(node, function(n) return n.k == "kv" and n.p.rows ~= nil and #n.p.rows > 1 end)
+	for _, r in kv.p.rows do
+		local parts = {}
+		for _, s in r[2] do table.insert(parts, s.t) end
+		out[r[1][1].t] = table.concat(parts)
+	end
+	return out
+end
+es.mode = "detail"
+es.detail = { job_id = fixer.id, sel = nil, expanded = nil }
+local dmain = D.view(es)
+local status = find(dmain, function(n) return n.p.role == "tas.detail-status" end)
+local f = facts(dmain)
+assert(f.When == "When `npm test` fails in ~/proj", "When: " .. tostring(f.When))
+assert(f["Last event"] == "None yet" and f["Last skipped"] == nil and f["Missed runs"] == nil, "no events yet, no Missed runs")
+assert(f["Only when"] == "Always runs on the event")
+local js = jobs.state(fixer.id) :: any
+local t0 = os.time()
+js.last_event = { kind = "command", at = t0 - 120, text = "`npm test` failed", pane = 3 }
+js.last_skipped = { kind = "command", at = t0 - 60, text = "`npm test` failed", pane = 3, why = "cooldown" }
+local hm = function(t) return __mods.timefmt.date("%H:%M", t) end
+local r = __mods.ledger.new(fixer, { run_id = "r_" .. fixer.id:sub(3) .. "_1", now = t0 - 120, slot = t0 - 120, trigger = "event" })
+r.trigger = "event"
+r.trigger_event = { kind = "command", text = "`npm test` failed", pane = 3, at = t0 - 120 }
+__mods.ledger.transition(r, "finished", nil, { summary = "Fixed it" }, t0 - 60)
+__mods.ledger.save(r)
+dmain = D.view(es)
+f = facts(dmain)
+assert(f["Last event"] == "`npm test` failed in pane 3 · " .. hm(t0 - 120), "Last event: " .. tostring(f["Last event"]))
+assert(f["Last skipped"] == "`npm test` failed in pane 3 · " .. hm(t0 - 60) .. " · cooldown", "Last skipped: " .. tostring(f["Last skipped"]))
+local runrow = find(dmain, function(n) return n.p.role == "tas.run-row" end)
+local label = {}
+for _, s in runrow.p.label do table.insert(label, s.t) end
+label = table.concat(label)
+assert(string.find(label, "started by: `npm test` failed in pane 3, " .. hm(t0 - 120), 1, true) ~= nil, "started by: " .. label)
+print("PASS details: " .. tostring(status.c[1].t) .. " · Last event " .. f["Last event"] .. " · Last skipped " .. f["Last skipped"])
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

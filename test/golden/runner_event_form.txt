@@ -1,0 +1,12 @@
+PASS trigger sentences and started-by texts
+PASS event phrasing parses into a trigger
+PASS When turns On event: Event, Command, Match, Took at least, Where; no Missed runs
+PASS the sentence follows the rows
+PASS rows per event and the Pick the job it follows check
+PASS keyboard flips When and Where
+PASS event phrasing in Schedule fills in the On event rows
+PASS an open On event form survives a reload
+PASS Save makes an event job
+PASS Edit saves only the changed trigger and switching to Schedule clears it
+PASS edit and draft args open On event
+PASS a loop is refused with the cycle named: That would make a loop: nightly-tests → weekly-report → nightly-tests.

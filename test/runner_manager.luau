@@ -229,3 +229,16 @@ end
 local confirm = { mode = "list", sheet = { kind = "confirm_stop", run_id = "r_none" } }
 assert(Sheets.layer(confirm).p.actions == nil, "the stop confirm has no backdrop action")
 print("PASS a backdrop press closes dialogs but never answers the stop confirm")
+
+-- An event job (0.18) sits in Next runs after the timed runs, and is never what runs next.
+local followed = jobs.create({ name = "Hourly", when = "every 1h", cwd = "/home/u/proj" }, "review", "user", now)
+local ej = jobs.create({ name = "After hourly", on = { event = "job", job = followed.id, outcome = "failed" }, cwd = "/home/u/proj" }, "look into it", "user", now)
+assert(ej ~= nil, "event job created")
+local tm = __mods.mgr_list.model({ looked_at = os.time(), seen_results = {}, folds = {} })
+local up
+for _, sec in tm.sections do
+ if sec.id == "upcoming" then up = sec end
+end
+assert(up ~= nil and up.rows[#up.rows].job.id == ej.id, "the event job comes after the timed runs")
+assert(tm.next_job == nil or tm.next_job.id ~= ej.id, "an event job is never next")
+print("PASS an event job waits in Next runs after the timed runs")

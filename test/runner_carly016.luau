@@ -170,7 +170,7 @@ for _, name in { "jobs_list", "job_add", "job_edit", "job_run", "job_runs", "job
 end
 assert(#carly.ADD_DOC <= 1024 and #carly.EDIT_DOC <= 1024, "docs fit uncut")
 assert(#carly.context_text(string.rep("x", 500)) <= 400 and #carly.GUIDE < 380, "context fits")
-assert(string.find(carly.GUIDE, "agent_finished", 1, true) and string.find(carly.GUIDE, "not tern.carly.schedule", 1, true), "guide: watches and a separate engine")
+assert(string.find(carly.GUIDE, "on={", 1, true) and string.find(carly.GUIDE, "not a watch", 1, true) and string.find(carly.GUIDE, "not tern.carly.schedule", 1, true), "guide: event jobs over watches, and a separate engine")
 print("PASS Carly's exports and context fit Tern's limits, uncut")
 
 -- jobs_list rows link to their job; a remote job's link names its host.

@@ -24,3 +24,7 @@ change-job Notify me of results -> job_edit {notify_results = true} on local
 change-job Don't notify me of results -> job_edit {notify_results = false} on 7
 change-job on a 0.16.0 host: Pause, Rename, Change schedule, Change role, Allow quiet results, Don't allow quiet results, Something else…
 PASS Change a job… turns result notifications on and off directly, on hosts that know them
+quick event toast: Added find-the-cause · Hands-off / Runs commands and edits files as you · When `npm test` fails in ~/app
+PASS Quick add… sends an event phrase as a trigger and says it, on hosts that run 0.18.0
+PASS New job from this pane's command… opens an event job on the pane's last command, on hosts that run 0.18.0
+PASS Change a job… sends triggers to the Edit form

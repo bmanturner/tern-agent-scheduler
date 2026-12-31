@@ -9,6 +9,7 @@ local jobs = require("./jobs")
 local ledger = require("./ledger")
 local conditions = require("./conditions")
 local validate = require("./validate")
+local trigger_text = require("./trigger_text")
 
 local H = require("./mgr_history")
 local Live = require("./mgr_live")
@@ -37,6 +38,32 @@ local function kv(label: string, value: string): { Spans }
 	return { { ui.span(label, "muted") } :: Spans, { ui.span(value) } :: Spans }
 end
 
+-- "started by: `npm test` failed in pane 3, 14:02" for a run an event started; nil for any other run.
+function D.started_by(run: any, now: number): string?
+	if run.trigger ~= "event" then
+		return nil
+	end
+	local ev: any = run.trigger_event
+	local text = "started by: " .. trigger_text.event(ev)
+	if type(ev) == "table" and type(ev.at) == "number" then
+		text ..= ", " .. C.when_text(ev.at, now)
+	end
+	return text
+end
+
+-- An event the job saw (`last_event`, `last_skipped`): its phrase, then when (mono), then why it was skipped.
+local function event_kv(label: string, ev: any, now: number, why: boolean): { Spans }
+	local value: { Span | string } = { ui.span(trigger_text.event(ev)) }
+	if type(ev.at) == "number" then
+		table.insert(value, ui.span(" · ", "muted"))
+		table.insert(value, ui.span(C.when_text(ev.at, now), "mono"))
+	end
+	if why then
+		table.insert(value, ui.span(" · " .. trigger_text.why(ev.why), "muted"))
+	end
+	return { { ui.span(label, "muted") } :: Spans, value :: Spans }
+end
+
 -- Runs ---------------------------------------------------------------------------------------------------------
 
 local function run_item(run: any, now: number, tier: number): Node
@@ -48,6 +75,7 @@ local function run_item(run: any, now: number, tier: number): Node
 	elseif run.trigger == "catchup" then
 		suffix = " (caught up)"
 	end
+	local started_by = D.started_by(run, now)
 	local look = C.state_look(C.run_kind(run))
 	if look.tone ~= "neutral" then
 		props.tone = look.tone
@@ -88,6 +116,9 @@ local function run_item(run: any, now: number, tier: number): Node
 	end
 	if run.cond_bypass ~= nil then
 		detail ..= (if detail ~= "" then " · " else "") .. "ran without checking conditions"
+	end
+	if started_by ~= nil then
+		detail = started_by .. (if detail ~= "" then " · " .. detail else "")
 	end
 	-- The state word stays at every width (a glyph alone is not enough on a phone); the detail needs room.
 	table.insert(props.label, ui.span("  " .. look.word .. (if tier >= 2 and detail ~= "" then " · " .. detail else ""), "muted"))
@@ -167,8 +198,12 @@ local function md_head(text: string, max: number): (string, boolean)
 	return src, cut
 end
 
-local function expanded_card(run: any): Node
+local function expanded_card(run: any, now: number): Node
 	local lines: { Node } = {}
+	local started_by = D.started_by(run, now)
+	if started_by ~= nil then
+		table.insert(lines, C.text({ ui.span(started_by, "muted") } :: Spans, "started-by"))
+	end
 	local msg: any = run.last_message
 	if type(msg) == "string" and msg ~= "" then
 		local src, cut = md_head(msg, 14)
@@ -210,9 +245,11 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	local function cap(word: string): string
 		return (string.gsub(word, "^%l", string.upper))
 	end
+	local on: any = if type(job.on) == "table" then job.on else nil
 	local status = if js.done
 		then C.state_look("finished").glyph .. " Finished"
 		elseif job.enabled == false then C.state_look("paused").glyph .. " " .. cap(C.state_look("paused").word)
+		elseif on ~= nil then C.state_look("waiting_event").glyph .. " " .. cap(C.state_look("waiting_event").word)
 		else "○ Active"
 	if type(js.next_run) == "number" and job.enabled ~= false then status ..= " · next " .. C.when_text(js.next_run, now) end
 	local children: { Node } = {
@@ -266,14 +303,32 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		kv("When", jobs.describe(job)),
 		kv("Folder", C.tilde(job.cwd)),
 		kv("Agent", "@" .. tostring(job.role) .. " · " .. C.approval_label(job.approval) .. " · stops after " .. C.span_text(job.max_runtime_s or 1800)),
-		kv("Only when", if type(job.conditions) == "table" and #job.conditions > 0 then conditions.describe(job.conditions) else "Always runs when due"),
-		kv("Missed runs", C.catch_up_label(job.catch_up, job.catch_up_window_s or tonumber(jobs.settings().catchup_window_s))),
+		kv(
+			"Only when",
+			if type(job.conditions) == "table" and #job.conditions > 0
+				then conditions.describe(job.conditions)
+				elseif on ~= nil then "Always runs on the event"
+				else "Always runs when due"
+		),
 	}
+	-- Missed runs are a schedule's; events while Tern isn't running are lost.
+	if on == nil then
+		table.insert(facts, kv("Missed runs", C.catch_up_label(job.catch_up, job.catch_up_window_s or tonumber(jobs.settings().catchup_window_s))))
+	end
 	if type(job.max_cost) == "number" then
 		table.insert(facts, 4, kv("Spend cap", "Stops after spending " .. validate.usd(job.max_cost) .. " a run"))
 	end
 	if job.untrusted_project == true then
 		table.insert(facts, if type(job.max_cost) == "number" then 5 else 4, kv("Folder settings", "Ignores this folder's omp settings"))
+	end
+	-- An event job: the last event that started a run and the last one skipped, and why, right under When.
+	if on ~= nil then
+		local skipped: any = js.last_skipped
+		if type(skipped) == "table" then
+			table.insert(facts, 2, event_kv("Last skipped", skipped, now, true))
+		end
+		local last: any = js.last_event
+		table.insert(facts, 2, if type(last) == "table" then event_kv("Last event", last, now, false) else kv("Last event", "None yet"))
 	end
 	table.insert(children, C.with(ui.kv(facts), { key = "facts", role = "tas.detail-settings" }))
 	local prompt = jobs.prompt(d.job_id) or ""
@@ -289,7 +344,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		table.insert(items, node)
 	end
 	table.insert(children, ui.node("list", { key = "runs", role = "tas.run-list", selected = if sel then (if embedded then C.item_id("runs", sel.run_id) else "main.detail-card.runs." .. sel.run_id) else nil, empty = { ui.span("Never run. Press " .. K.word("manager-run-now", "Run now") .. " to run it now.", "muted") } }, items))
-	if sel ~= nil and d.expanded == sel.run_id then table.insert(children, expanded_card(sel)) end
+	if sel ~= nil and d.expanded == sel.run_id then table.insert(children, expanded_card(sel, now)) end
 
 	-- Dock.
 	local ctx: Node

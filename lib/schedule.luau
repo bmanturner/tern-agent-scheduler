@@ -129,4 +129,95 @@ function M.parse(input: string, now: number)
   end
   return nil, "Not understood. Try: 'weekdays at 9am', 'every monday 9am', 'mon,thu 18:30', 'every 2h', 'in 20m', 'tomorrow 9am', '2026-10-12 09:00', or cron '0 9 * * 1-5'"
 end
+
+-- Event phrasing -> an event trigger (a job's `on`). Words at the end of the text, longest first, and what they set.
+local SCOPE_WORDS = {
+  { " in this folder", "folder" }, { " on this computer", "anywhere" }, { " in any folder", "anywhere" },
+  { " anywhere", "anywhere" }, { " here", "folder" },
+}
+local AGENT_VERBS = {
+  { "finishes or fails", "agent_done", "any" }, { "is done", "agent_done", "finished" }, { "finishes", "agent_done", "finished" },
+  { "is finished", "agent_done", "finished" }, { "fails", "agent_done", "failed" }, { "errors", "agent_done", "failed" },
+  { "stops", "agent_done", "any" }, { "ends", "agent_done", "any" }, { "needs you", "agent_needs_you", nil },
+  { "needs input", "agent_needs_you", nil }, { "is waiting", "agent_needs_you", nil }, { "waits for you", "agent_needs_you", nil },
+}
+local COMMAND_VERBS = {
+  { " fails", "failed" }, { " succeeds", "finished" }, { " passes", "finished" }, { " finishes", "any" },
+  { " ends", "any" }, { " exits", "any" }, { " completes", "any" }, { " runs", "any" },
+}
+local JOB_VERBS = {
+  { " finishes or fails", "any" }, { " reports something", "reported" }, { " has something to report", "reported" },
+  { " reports", "reported" }, { " fails", "failed" }, { " finishes", "finished" }, { " succeeds", "finished" },
+  { " runs", "any" }, { " ends", "any" },
+}
+local EVENT_HINT = "Not understood. Try: 'when npm test fails', 'when an agent finishes here', 'when an agent needs you anywhere' or 'after nightly-tests fails'"
+
+-- `l` ends with `suffix` (lowercased text): the text before it.
+local function cut(l: string, suffix: string): string?
+  if #l > #suffix and l:sub(-#suffix) == suffix then return l:sub(1, #l - #suffix) end
+  return nil
+end
+
+local function unquote(s: string): string
+  s = s:gsub("^%s+", ""):gsub("%s+$", "")
+  local q = s:match("^`(.*)`$") or s:match("^\"(.*)\"$") or s:match("^'(.*)'$")
+  return ((q or s):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- "when <command> fails|succeeds|finishes [after N min] [here|anywhere]", "when an agent finishes|fails|needs you
+-- [here|anywhere]", "after <job> fails|finishes|reports something". Returns { on = {...}, job_name = string? } (the caller
+-- resolves job_name to the job's id); nil, nil for text that isn't event phrasing (a schedule); nil, hint for text that
+-- starts like an event but isn't understood. The command keeps its case; scope is "folder" unless the text says anywhere.
+function M.parse_event(input: string)
+  local t = input:gsub("^%s+", ""):gsub("%s+$", ""):gsub("%s+", " ")
+  local l = t:lower()
+  if l:sub(1, 6) == "after " then
+    local rest, rl = t:sub(7), l:sub(7)
+    local outcome = "any"
+    for _, v in JOB_VERBS do
+      local head = cut(rl, v[1])
+      if head then rest, rl, outcome = rest:sub(1, #head), head, v[2]; break end
+    end
+    local name = unquote(rest)
+    if name == "" then return nil, EVENT_HINT end
+    return { on = { event = "job", outcome = outcome }, job_name = name }
+  end
+  if l:sub(1, 5) ~= "when " then return nil, nil end
+  local rest, rl = t:sub(6), l:sub(6)
+  local scope = "folder"
+  for _, w in SCOPE_WORDS do
+    local head = cut(rl, w[1])
+    if head then rest, rl, scope = rest:sub(1, #head), head, w[2]; break end
+  end
+  local agent = rl:match("^an? agent ()") or rl:match("^agents? ()")
+  if agent then
+    local verb = rl:sub(agent)
+    for _, v in AGENT_VERBS do
+      if verb == v[1] then
+        return { on = { event = v[2], outcome = v[3], scope = scope } }
+      end
+    end
+    return nil, EVENT_HINT
+  end
+  -- "… after 5m" / "… after at least 2 minutes": the command ran at least that long
+  local min_ms = nil
+  local n, u = rl:match(" after at least (%d+) ?(%a+)$")
+  if not n then n, u = rl:match(" after (%d+) ?(%a+)$") end
+  if n and UNIT[u] and UNIT[u] <= 3600 then
+    local at = rl:find(" after ", 1, true)
+    local last = at
+    while at do last = at; at = rl:find(" after ", at + 1, true) end
+    min_ms = tonumber(n) * UNIT[u] * 1000
+    rest, rl = rest:sub(1, last - 1), rl:sub(1, last - 1)
+  end
+  for _, v in COMMAND_VERBS do
+    local head = cut(rl, v[1])
+    if head then
+      local pattern = unquote(rest:sub(1, #head))
+      if pattern == "" then return nil, EVENT_HINT end
+      return { on = { event = "command", outcome = v[2], pattern = pattern, min_ms = min_ms, scope = scope } }
+    end
+  end
+  return nil, EVENT_HINT
+end
 return M

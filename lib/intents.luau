@@ -77,7 +77,7 @@ end
 local SCRIPT_FIELDS: { [string]: boolean } = {
 	format = true, kind = true, reply = true, expires = true, source = true,
 	name = true, prompt = true, when = true, folder = true, role = true, quiet_ok = true, only_when = true,
-	max_cost = true, untrusted_project = true, notify_results = true,
+	max_cost = true, untrusted_project = true, notify_results = true, on = true,
 }
 local SCRIPT_TEXT = { "name", "prompt", "when", "folder", "role", "source" }
 
@@ -108,6 +108,9 @@ local function script_problem(p: { [string]: any }): string?
 	end
 	if p.notify_results ~= nil and type(p.notify_results) ~= "boolean" then
 		return "notify_results must be true or false."
+	end
+	if p.on ~= nil and (type(p.on) ~= "table" or p.on[1] ~= nil) then
+		return "on must be an object, like {\"event\": \"command\", \"pattern\": \"npm test\"}."
 	end
 	if p.source ~= nil and validate.source(p.source) == nil then
 		return "source: use 1 to 24 letters, digits, - or _."

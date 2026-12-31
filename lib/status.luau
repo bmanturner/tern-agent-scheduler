@@ -474,7 +474,8 @@ local function build_card(
 	if not paused_all then
 		local upcoming: { any } = {}
 		for _, j in (if type(snap.jobs) == "table" then snap.jobs else {}) :: { any } do
-			if is_active(j) and type(j.next_run) == "number" then
+			-- timed runs only: an event job has no next run to list
+			if is_active(j) and j.kind ~= "event" and type(j.next_run) == "number" then
 				table.insert(upcoming, j)
 			end
 		end
@@ -864,7 +865,8 @@ function status.diff(
 					out[#out + 1] = {
 						level = "success",
 						text = who .. " scheduled " .. tostring(j.name),
-						sub = tostring(j.when) .. " · next " .. next_when(j.next_run),
+						-- an event job's `when` is its sentence; it has no next run
+						sub = if j.kind == "event" then tostring(j.when) else tostring(j.when) .. " · next " .. next_when(j.next_run),
 					}
 				end
 			elseif before ~= "failures" and j.paused_reason == "failures" and not skip[id] then

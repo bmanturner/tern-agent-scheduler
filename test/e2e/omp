@@ -4,7 +4,8 @@
 # - `--version` and `config get|list … --json` answer as omp 19.9.1 with a default role.
 # - A run (a `--session-dir`) writes a session file as omp does (named for `--session-id` when given), reports it to
 #   Tern (OSC 1337 omp_session_file, and OSC 7 for its folder: `--cwd` when given), then either finishes with a
-#   RESULT line and a cost and exits, or, when the prompt holds E2E-HOLD, keeps running until it is stopped.
+#   RESULT line and a cost and exits, or, when the prompt holds E2E-HOLD, keeps running until it is stopped. When the
+#   prompt holds E2E-STATUS it also reports its state as omp does (OSC 7501: working, then done before it exits).
 # - A reopened chat (`--resume`, `--restore` or `--fork` FILE) reports FILE and keeps running.
 # Every call is logged to <root>/omp-calls.log: call, pid, working directory, then the arguments split by \x1f.
 # With TAS_E2E_REAL_OMP_BIN set (TAS_E2E_REAL_OMP=1), every call except an E2E-HOLD run goes to that omp.
@@ -12,10 +13,13 @@ here=$(cd "$(dirname "$0")" && pwd -P)
 box=$(dirname "$here")
 log="$box/omp-calls.log"
 
-hold=0
+hold=0 status=0
 for a in "$@"; do
 	case "$a" in
-	@*/prompt.md) grep -q 'E2E-HOLD' "${a#@}" 2>/dev/null && hold=1 ;;
+	@*/prompt.md)
+		grep -q 'E2E-HOLD' "${a#@}" 2>/dev/null && hold=1
+		grep -q 'E2E-STATUS' "${a#@}" 2>/dev/null && status=1
+		;;
 	esac
 done
 if [ -n "$TAS_E2E_REAL_OMP_BIN" ] && [ "$hold" = 0 ]; then
@@ -88,6 +92,7 @@ name=${name#E2E-NAME=}
 	printf '{"type":"message","id":"e0000002","parentId":"e0000001","timestamp":"%s","message":{"role":"user","content":[{"type":"text","text":"Run the scheduled job described in the attached file."}]}}\n' "$now"
 } >>"$file"
 report "$file"
+[ "$status" = 1 ] && printf '\033]7501;state=working\033\\'
 echo "omp stub: run ${name:-unnamed}"
 if [ "$hold" = 1 ]; then
 	hold_on
@@ -95,4 +100,5 @@ fi
 summary="Stub run ${name:-unnamed} finished."
 printf '{"type":"message","id":"e0000003","parentId":"e0000002","timestamp":"%s","message":{"role":"assistant","content":[{"type":"text","text":"RESULT: %s"}],"model":"stub/e2e","stopReason":"stop","usage":{"input":10,"output":5,"cost":{"total":0.0123}}}}\n' "$now" "$summary" >>"$file"
 echo "RESULT: $summary"
+[ "$status" = 1 ] && printf '\033]7501;state=done\033\\'
 exit 0

@@ -1,0 +1,71 @@
+# An event job made in the New job form: When turns to On event, the Event, Command, Match and Where rows build the
+# live sentence, and the saved job waits in Next runs with that sentence; its details have no event yet.
+ready
+run "sleep 1" done
+size 1280 1400
+# New job fills in the shell's folder.
+run "cd /tmp" done
+plugins run plugin.tern-agent-scheduler.open-manager
+expect-node "[data-surface='plugin.tern-agent-scheduler.manager']"
+plugins expect "Run an agent on a schedule."
+key n
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='name']"
+# Each text row is opened with Enter and typed into once its editor has the focus.
+key Enter
+expect-node ".pf-editor.on .sf-input.focused"
+type "fix-failing-tests"
+key Enter
+key ArrowDown
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='prompt']"
+key Enter
+expect-node ".pf-editor.on"
+type "Find out why npm test failed and fix it."
+# The prompt is multi-line: Tab ends its edit and moves on to When.
+key Tab
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='trigger']"
+# When: Schedule → On event, which brings the event rows in place of the schedule's.
+key ArrowRight
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='on_event']"
+key ArrowDown
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='on_event']"
+# Event: A command finishes, picked from its menu.
+key Enter
+key Enter
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='on_pattern']"
+key ArrowDown
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='on_pattern']"
+key Enter
+expect-node ".pf-editor.on .sf-input.focused"
+type "npm test"
+key Enter
+key ArrowDown
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='on_outcome']"
+# Match: Fails, picked from its menu.
+key Enter
+key Enter
+key ArrowDown
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='on_long']"
+key ArrowDown
+# Where: This folder, the default.
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='on_scope']"
+key ArrowDown
+key ArrowDown
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='folder'] .pf-in .v"
+# Forms are sheets `plugins expect` can't read: the shots show the live sentence, "When `npm test` fails in /tmp".
+shot event-form
+key Control+Enter
+# Saving a first job offers to run it now; Esc is Not now.
+expect-node "[data-role='tas.job-row']"
+key Escape
+# The list row: in Next runs, waiting for an event, with its sentence where a scheduled job shows its countdown.
+plugins expect "Next runs"
+plugins expect "fix-failing-tests"
+plugins expect "◇ waiting for event"
+plugins expect "When `npm test` fails in"
+# The details beside it, with the whole sentence and no event yet.
+expect-node "[data-role='tas.detail-title']"
+plugins expect "◇ Waiting for event"
+plugins expect "When `npm test` fails in /tmp"
+plugins expect "Last event"
+plugins expect "None yet"
+shot event-job

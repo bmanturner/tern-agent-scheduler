@@ -63,6 +63,22 @@ local function last_of(st: { [string]: any }): any?
 	}
 end
 
+-- A run's trigger_event as windows show it ("started by: …"); its facts for trigger.md stay in the ledger.
+local function event_of(te: any): any?
+	if type(te) ~= "table" then
+		return nil
+	end
+	return { kind = te.kind, text = te.text, pane = te.pane, at = te.at, count = te.count }
+end
+
+-- A job's last_event / last_skipped ({at, kind, text, pane?, why?}) as published.
+local function noted(e: any): any?
+	if type(e) ~= "table" then
+		return nil
+	end
+	return { at = e.at, kind = e.kind, text = e.text, pane = e.pane, why = e.why }
+end
+
 local function job_entries(paused_all: boolean, home: string): ({ any }, { id: string, name: string, at: number }?)
 	local out: { any } = {}
 	local nxt: { id: string, name: string, at: number }? = nil
@@ -84,6 +100,10 @@ local function job_entries(paused_all: boolean, home: string): ({ any }, { id: s
 			created_by = j.created_by or "user",
 			created_source = j.created_source,
 			last = last_of(st),
+			-- event jobs (kind "event"): the trigger, the last event that started a run and the last one skipped
+			on = j.on,
+			last_event = if j.on ~= nil then noted(st.last_event) else nil,
+			last_skipped = if j.on ~= nil then noted(st.last_skipped) else nil,
 		})
 		if not paused_all and next_run ~= nil and (nxt == nil or next_run < nxt.at) then
 			nxt = { id = j.id, name = j.name, at = next_run }
@@ -125,6 +145,7 @@ local function recent_entries(now: number): ({ any }, number, number)
 					summary = r.summary,
 					ended = r.ended,
 					trigger = r.trigger,
+					trigger_event = event_of(r.trigger_event),
 					incident_repeat = r.incident_repeat,
 					acked = r.acked == true or nil,
 					block = if r.block ~= nil then tostring(r.block) else nil, -- a window clears its pane's alert once seen
@@ -206,6 +227,7 @@ function snapshot.publish(view: View, now: number)
 			-- change, so they don't rewrite the file on every tick.
 			limit = tonumber(r.max_runtime_s) or const.MAXRUN_DEFAULT_S,
 			slept = tonumber(r.slept_s),
+			trigger_event = event_of(r.trigger_event),
 		})
 	end
 

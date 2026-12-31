@@ -138,6 +138,8 @@ local snap = {
 		{ id = "j_aaa1", name = "nightly", enabled = true, next_run = T0 + 3600 },
 		{ id = "j_bbb2", name = "report", enabled = true, next_run = T0 + 7200 },
 		{ id = "j_old9", name = "broken", enabled = false, invalid = "bad when" },
+		-- an event job has no next run: Next up lists only timed runs
+		{ id = "j_ccc3", name = "fixer", enabled = true, kind = "event", when = "When `npm test` fails in ~/app" },
 	},
 	inflight = {
 		{ run_id = "r_aaa1_1", job_id = "j_aaa1", job_name = "nightly", state = "running", started = T0 - 1500, limit = 1800, slept = 60 },
@@ -190,6 +192,9 @@ local want = {
 assert(#card == #want, "card rows: " .. #card)
 for i, w in want do
 	assert(line(card[i]) == w, "card row " .. i .. ": " .. line(card[i]))
+end
+for _, r in card do
+	assert(string.find(r.text or "", "fixer", 1, true) == nil, "an event job isn't under Next up")
 end
 print("PASS card groups under headings, with a time-limit meter, spark strips and links")
 

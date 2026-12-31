@@ -12,6 +12,7 @@ local wsnap = require("./wsnap")
 local platform = require("./platform")
 local schedule = require("./schedule")
 local timefmt = require("./timefmt")
+local trigger_text = require("./trigger_text")
 local K = require("./mgr_keys")
 local states = require("./states")
 
@@ -204,7 +205,8 @@ function commands.run_items(jobs: { any }, inflight: { any }, host: any?, host_n
 			job_id = tostring(j.id),
 			invalid = j.invalid ~= nil,
 			enabled = j.enabled == true,
-			when = tostring(j.when),
+			when = tostring(j.when), -- an event job's trigger sentence
+			on = if type(j.on) == "table" then j.on else nil,
 			role = tostring(j.role),
 			folder = tostring(j.folder),
 			run_id = if run ~= nil then tostring(run.run_id) else nil,
@@ -239,6 +241,7 @@ local function all_job_items(): ({ PickItem }, boolean)
 			paused = paused and host_paused
 			for _, it in commands.run_items(jobs, list_of(h.snap, "inflight"), h.target, if grouped then h.name else nil) do
 				it.paused_all = host_paused
+				it.host_name = h.name
 				table.insert(items, it)
 			end
 		end
@@ -314,6 +317,8 @@ end
 
 -- The Agent Scheduler version that added job.notify_results; an older host doesn't know the setting.
 commands.NOTIFY_RESULTS_SINCE = "0.17.0"
+-- The version that added event triggers (job.on); an older host can't run a job on an event.
+commands.ON_EVENT_SINCE = "0.18.0"
 
 local function version_number(v: string?): number?
 	local a, b, c = string.match(tostring(v or ""), "^(%d+)%.(%d+)%.(%d+)")
@@ -341,13 +346,66 @@ function commands.no_notify_text(name: string, version: string?): string
 	return string.format("%s runs %s, which can't notify on results. Update it there first.", name, runs)
 end
 
+-- Why host `name` (running `version`, nil: not known) can't take an event trigger.
+function commands.no_event_text(name: string, version: string?): string
+	local runs = if version ~= nil then "Agent Scheduler " .. version else "an older Agent Scheduler"
+	return string.format("%s runs %s, which can't run jobs on events. Update it there first.", name, runs)
+end
+
+-- A job name on the host whose snapshot is `snap`, by job id (trigger_text.describe's `name_of`).
+function commands.name_of(snap: { [string]: any }?): (string) -> string?
+	local list = (if snap ~= nil and type(snap.jobs) == "table" then snap.jobs else {}) :: { any }
+	return function(id: string): string?
+		for _, j in list do
+			if j.id == id then
+				return tostring(j.name)
+			end
+		end
+		return nil
+	end
+end
+
+-- `on` with its `job` as a job id on the host whose snapshot is `snap`: a name is matched case-insensitively when
+-- no job has that id, as the host's ops.resolve_on does for what it saves. The forms take ids.
+function commands.resolve_on(snap: { [string]: any }?, on: { [string]: any }): { [string]: any }
+	local out = table.clone(on)
+	if out.event ~= "job" or type(out.job) ~= "string" then
+		return out
+	end
+	local want = string.lower(string.match(out.job, "^%s*(.-)%s*$") or "")
+	local by_name: string? = nil
+	for _, j in (if snap ~= nil and type(snap.jobs) == "table" then snap.jobs else {}) :: { any } do
+		if j.id == out.job then
+			return out
+		elseif by_name == nil and type(j.name) == "string" and string.lower(j.name) == want then
+			by_name = tostring(j.id)
+		end
+	end
+	if by_name ~= nil then
+		out.job = by_name
+	end
+	return out
+end
+
+-- An event phrase schedule.parse_event read ("after nightly-tests fails") as a job's `on`, naming the job it follows
+-- by the name typed (the host resolves it to the job's id).
+function commands.event_on(parsed: any): { [string]: any }
+	local on = table.clone(parsed.on)
+	if type(parsed.job_name) == "string" then
+		on.job = parsed.job_name
+	end
+	return on
+end
+
 -- What "Change a job…" offers for `job`: `what` is the job_edit field, or "form" for the manager. The result
--- notification items need a host that knows the setting.
+-- notification items need a host that knows the setting. An event job's trigger is changed in the Edit form.
 function commands.change_items(job: any): { PickItem }
 	local items: { PickItem } = {
 		{ label = if job.enabled then "Pause" else "Resume", what = "enabled", icon = if job.enabled then "pause" else "play" },
 		{ label = "Rename", what = "name", detail = tostring(job.label) },
-		{ label = "Change schedule", what = "when", detail = tostring(job.when) },
+		if job.on ~= nil
+			then { label = "Change trigger", what = "form", detail = tostring(job.when) }
+			else { label = "Change schedule", what = "when", detail = tostring(job.when) },
 		{ label = "Change role", what = "role", detail = "@" .. tostring(job.role) },
 		{ label = "Allow quiet results", what = "quiet_on", detail = "A run with nothing to report ends silently" },
 		{ label = "Don't allow quiet results", what = "quiet_off", detail = "Every run reports" },
@@ -430,6 +488,16 @@ local function change_field(cx: WindowCx, job: any, choice: any)
 				v = (string.gsub(v, "^@", ""))
 			end
 			if v == "" or v == value or (what == "role" and v == job.role) then
+				return
+			end
+			-- an event phrase ("when npm test fails") turns the job into an event job: the Edit form shows the trigger
+			if what == "when" and schedule.parse_event(v) ~= nil then
+				local ok, version = commands.host_runs(job.host, commands.ON_EVENT_SINCE)
+				if not ok then
+					cx3:toast("error", tostring(job.label), commands.no_event_text(tostring(job.host_name or "That host"), version))
+					return
+				end
+				commands.open_manager_on(cx3, job.host, edit_args(job, tern.json.encode({ when = v })))
 				return
 			end
 			commands.send_edit(cx3, job, { [what] = v })
@@ -637,11 +705,12 @@ end
 
 -- Splits a Quick add line, "<when>: <what to do>", at the first colon followed by a space (so "9:30: …" keeps its
 -- time), else at the first colon not followed by a digit. Returns when and prompt, or nil and why; nil and nil for
--- a blank line.
-function commands.parse_quick(text: string, now: number): (string?, string?)
+-- a blank line. When is a schedule or an event phrase ("when npm test fails"); for an event, the third value is the
+-- job's `on` (commands.event_on).
+function commands.parse_quick(text: string, now: number): (string?, string?, { [string]: any }?)
 	local line = trim(text)
 	if line == "" then
-		return nil, nil
+		return nil, nil, nil
 	end
 	local when, prompt = string.match(line, "^(.-):%s+(.+)$")
 	if when == nil then
@@ -651,19 +720,25 @@ function commands.parse_quick(text: string, now: number): (string?, string?)
 		when, prompt = string.sub(line, 1, -2), ""
 	end
 	if when == nil or prompt == nil then
-		return nil, "Write when it runs, a colon, then what the agent should do: " .. QUICK_EXAMPLE .. "."
+		return nil, "Write when it runs, a colon, then what the agent should do: " .. QUICK_EXAMPLE .. ".", nil
 	end
 	when, prompt = trim(when), trim(prompt :: string) -- non-nil after the check above; the solver loses it
 	if when == "" then
-		return nil, "When should it run? Put it before the colon: " .. QUICK_EXAMPLE .. "."
+		return nil, "When should it run? Put it before the colon: " .. QUICK_EXAMPLE .. ".", nil
 	elseif prompt == "" then
-		return nil, "Write what the agent should do after the colon: " .. QUICK_EXAMPLE .. "."
+		return nil, "Write what the agent should do after the colon: " .. QUICK_EXAMPLE .. ".", nil
+	end
+	local event, event_hint = schedule.parse_event(when)
+	if event ~= nil then
+		return when, prompt, commands.event_on(event)
+	elseif event_hint ~= nil then
+		return nil, event_hint, nil
 	end
 	local spec, hint = schedule.parse(when, now)
 	if spec == nil then
-		return nil, tostring(hint or ("Couldn't read “" .. when .. "”."))
+		return nil, tostring(hint or ("Couldn't read “" .. when .. "”.")), nil
 	end
-	return when, prompt
+	return when, prompt, nil
 end
 
 -- A folder short enough for a toast line: its last part alone when the whole path is long.
@@ -676,27 +751,32 @@ end
 
 -- Quick add's answer as a toast that fits one line: "Added <name> · <approval>", then when it next runs and where
 -- (with the host when it isn't this machine). A Hands-off job leads with what Hands-off means, the warning every
--- Hands-off job shows, and is a warning toast so it stays long enough to read.
-function commands.added_toast(reply: any, host_name: string?): (ToastLevel, string, string)
+-- Hands-off job shows, and is a warning toast so it stays long enough to read. An event job says its trigger
+-- ("When `npm test` fails in ~/app"), which names the folder; `name_of` names the job it follows.
+function commands.added_toast(reply: any, host_name: string?, name_of: ((string) -> string?)?): (ToastLevel, string, string)
 	local approval: string? = if type(reply.approval) == "string" then reply.approval else nil
 	local title = "Added " .. tostring(reply.name) .. (if approval ~= nil then " · " .. approval else "")
 	local hands_off = approval == const.APPROVAL_LABEL.yolo
+	local event = type(reply.on) == "table"
+	local when = if event
+		then trigger_text.describe(reply.on, name_of or commands.name_of(nil), short_folder(tostring(reply.folder or "")))
+		else tostring(reply.when or "")
 	local parts: { string } = {}
 	if hands_off then
 		table.insert(parts, "Runs commands and edits files as you")
 	else
-		table.insert(parts, tostring(reply.when or ""))
+		table.insert(parts, when)
 	end
-	if type(reply.next_at) == "number" then
+	if not event and type(reply.next_at) == "number" then
 		table.insert(parts, "next " .. tostring(reply.next))
 	elseif hands_off then
-		table.insert(parts, tostring(reply.when or ""))
+		table.insert(parts, when)
 	end
-	local where = "in " .. short_folder(tostring(reply.folder or ""))
-	if host_name ~= nil then
-		where ..= " on " .. host_name
+	if not event then
+		table.insert(parts, "in " .. short_folder(tostring(reply.folder or "")) .. (if host_name ~= nil then " on " .. host_name else ""))
+	elseif host_name ~= nil then
+		table.insert(parts, "on " .. host_name)
 	end
-	table.insert(parts, where)
 	return if hands_off then "warning" else "success", title, table.concat(parts, " · ")
 end
 
@@ -718,14 +798,21 @@ local function quick_add(cx: WindowCx)
 			if type(text) ~= "string" or cx2 == nil then
 				return
 			end
-			local when, prompt_or_why = commands.parse_quick(text, os.time())
+			local when, prompt_or_why, on = commands.parse_quick(text, os.time())
 			if when == nil then
 				if prompt_or_why ~= nil then
 					cx2:toast("error", "Couldn't add the job", prompt_or_why)
 				end
 				return
 			end
-			local payload = { when = when, prompt = prompt_or_why, folder = cwd }
+			if on ~= nil then
+				local ok, version = commands.host_runs(host, commands.ON_EVENT_SINCE)
+				if not ok then
+					cx2:toast("error", "Couldn't add the job", commands.no_event_text(host_name, version))
+					return
+				end
+			end
+			local payload = { when = if on ~= nil then "" else when, prompt = prompt_or_why, folder = cwd, on = on }
 			link.send(cx2, host, "quick_create", payload, function(reply, rcx)
 				local c = rcx or cx2
 				if reply.code == "timeout" then
@@ -733,11 +820,56 @@ local function quick_add(cx: WindowCx)
 				elseif reply.ok ~= true then
 					c:toast("error", "Couldn't add the job", tostring(reply.error or "Agent Scheduler couldn't create the job."))
 				else
-					c:toast(commands.added_toast(reply, if host ~= "local" then host_name else nil))
+					c:toast(commands.added_toast(reply, if host ~= "local" then host_name else nil, commands.name_of((wsnap.get(host)))))
 				end
 			end, { timeout_ms = QUICK_SEND_MS })
 		end
 	)
+end
+
+-- New job from this pane's command… ---------------------------------------------------------------------
+
+local PATTERN_MAX = 200 -- bytes, as validate.luau takes on.pattern
+
+-- The New job form's fields for a job that runs when `pane`'s last command (Tern's PaneInfo.last) finishes again:
+-- its first line as the pattern, on a failure when it last failed, else on any finish. Nil and why without one.
+function commands.command_job_fields(pane: PaneInfo?): ({ [string]: any }?, string?)
+	local last = if pane ~= nil then pane.last else nil
+	local line = if last ~= nil and type(last.line) == "string" then last.line else ""
+	line = trim((string.gsub(string.match(line, "^%s*([^\n]*)") or "", "%c", " ")))
+	if line == "" then
+		return nil, "Run a command in this pane, then try again."
+	end
+	if #line > PATTERN_MAX then
+		local n = PATTERN_MAX
+		while n > 0 and (string.byte(line, n + 1) :: number) >= 0x80 and (string.byte(line, n + 1) :: number) < 0xC0 do
+			n -= 1 -- not inside a UTF-8 character
+		end
+		line = trim(string.sub(line, 1, n))
+	end
+	local failed = last ~= nil and last.status ~= 0
+	return { on = { event = "command", pattern = line, outcome = if failed then "failed" else "any", scope = "folder" } }, nil
+end
+
+-- Opens the New job form on the focused pane's host, in its folder, as an event job on the pane's last command.
+local function new_job_from_command(cx: WindowCx)
+	local host, host_name, _ = commands.focused_target(cx)
+	local ok, pane = pcall(function(): PaneInfo?
+		local target = cx.session:focused()
+		return if target ~= nil then cx.session:pane(target) else nil
+	end)
+	local fields, why = commands.command_job_fields(if ok then pane else nil)
+	if fields == nil then
+		cx:toast("info", "No command in this pane yet", why)
+		return
+	end
+	local runs, version = commands.host_runs(host, commands.ON_EVENT_SINCE)
+	if not runs then
+		cx:toast("error", "Couldn't start the job", commands.no_event_text(host_name, version))
+		return
+	end
+	local cwd = if ok and pane ~= nil and type(pane.cwd) == "string" then pane.cwd else ""
+	commands.open_manager_on(cx, host, { "new", cwd, "", tern.json.encode(fields) })
 end
 
 -- Manager keys -------------------------------------------------------------------------------------------
@@ -898,6 +1030,14 @@ function commands.register()
 		run = run_job_now,
 	})
 	tern.command({
+		id = "new-job-from-command",
+		title = "New job from this pane's command…",
+		description = "Start a job that runs when the focused pane's last command finishes again",
+		icon = "terminal",
+		group = GROUP,
+		run = new_job_from_command,
+	})
+	tern.command({
 		id = "change-job",
 		title = "Change a job…",
 		description = "Pause, resume, rename or reschedule a job, or change its role, quiet results or result notifications",
@@ -940,7 +1080,7 @@ function commands.register()
 	tern.command({
 		id = "quick-add",
 		title = "Quick add…",
-		description = "Add a job from one line, like “weekdays 9am: review open PRs”, in the focused pane's folder",
+		description = "Add a job from one line, like “weekdays 9am: review open PRs” or “when npm test fails: find the cause”, in the focused pane's folder",
 		icon = "plus",
 		group = GROUP,
 		run = quick_add,

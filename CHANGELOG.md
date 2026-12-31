@@ -2,6 +2,31 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.18.0 (2026-12-31)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Event jobs can't run on older versions of Agent Scheduler: 0.12.4 and later show them as needing fixing, and so does 0.12.3. Update Agent Scheduler on your other computers before giving their jobs event triggers; Quick add, the palette and Carly refuse an event trigger for a host older than 0.18.0 and say so.
+
+### Added
+
+- **On event:** **When** in the job form is now **Schedule** or **On event**. An event job runs each time another job's run fails, finishes or reports something; a command matching a pattern such as `npm test` or `pytest*` fails, succeeds or either in a terminal, optionally only one that took at least a few minutes; or an agent in a pane finishes, or has been waiting for you for a minute. **Where** limits it to the job's folder and the folders below it (default) or lets it react anywhere on the computer. The form shows the trigger as a sentence: "When `npm test` fails in ~/app", "After nightly-tests fails".
+- **Guard rails for events:** a run starts about 30 seconds after the event, and events in those 30 seconds join it; after a run starts, more events are skipped for 5 minutes. Pause, Pause all, Only when and the running-jobs limit apply as for scheduled runs. Commands and agents in Agent Scheduler's own run tabs never trigger a job, a job can't follow itself, a loop of jobs following each other is refused when you save, and a chain stops after three jobs. Events that happen while Tern isn't running are lost, and command events need Tern's shell integration.
+- **The run knows what happened:** its `trigger.md` holds the event's facts (the command line, exit status and duration; the agent's outcome and pane title; or the other job's outcome and summary), fenced as untrusted data, and never any pane output. An **Ask an AI** condition is told which event started the run.
+- **Event jobs in the manager:** they wait under **Next runs** with their sentence where a countdown would go and the new state word **waiting for event**. Their details show the **Last event** that started a run and the **Last skipped** one, with why (cooldown, limit reached, Only when said no, paused, too many jobs in a chain), and a run an event started says so: "started by: `npm test` failed in pane 3, 14:02".
+- **Type an event:** `when npm test fails`, `when an agent finishes here` or `after nightly-tests fails` works in the form's **Schedule** field (which switches to On event), in **Quick add…** (`when npm test fails: find the cause`) and in Carly's `when`.
+- **New job from this pane's command…** in the palette opens the New job form for a job that runs when the focused pane's last command finishes again, in that pane's folder.
+- **Carly, `script_create` and job files** take an optional `on` field for the trigger; Carly can also switch a job between a schedule and an event (`on = false` goes back to `when`). A `script_create` reply for an event job gives its sentence as `when`, `on its event` as `next`, and the trigger as `on`.
+
+### Changed
+
+- **Change a job…** offers **Change trigger** for an event job, which opens its Edit form; typing an event as a job's new schedule opens the Edit form with it filled in.
+- **Carly** is told to give a job an event trigger rather than set up her own watch that runs it.
+- **Widget card:** event jobs have no next run, so **Next up** lists only timed runs.
+- **Job form:** the **Schedule** field's placeholder reads "weekdays 9am or when npm test fails", and typing an event there says "An event, not a schedule: Enter turns When to On event."
+
+### Fixed
+
+- Typing quickly into the job form, straight onto a field or right after Enter, could drop a character while the field took the focus.
+
 ## 0.17.0 (2026-12-31)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. Turning on result notifications for a job on another computer needs Agent Scheduler 0.17.0 there; the palette and Carly say so.

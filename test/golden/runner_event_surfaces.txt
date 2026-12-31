@@ -1,0 +1,10 @@
+PASS carly_create saves a trigger, naming the followed job by name, and refuses one with a schedule
+PASS script_create takes on in place of when, and refuses a mistyped one
+PASS quick_create saves a trigger
+PASS job files carry a trigger, naming the followed job by name
+job_edit loop: That would make a loop: nightly-build → after-nightly → nightly-build.
+PASS job_edit sets a trigger, switches back to a schedule, and refuses a loop
+carly job_add on devbox: devbox runs Agent Scheduler 0.17.0, which can't run jobs on events. Update it there first.
+PASS Carly's job_add takes on or an event phrase, refuses both, and opens drafts with the job's id
+PASS Carly's job_edit takes on, and refuses a host older than 0.18.0
+PASS no errors

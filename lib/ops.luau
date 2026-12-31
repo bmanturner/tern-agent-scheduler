@@ -50,7 +50,7 @@ local NOT_RUNNING = "Agent Scheduler couldn't start on this computer. Check Sett
 
 -- The order a job's field errors are reported in, as the manager form lists them.
 local FIELD_ORDER = {
-	"name", "prompt", "when",
+	"name", "prompt", "when", "on.job", "on.pattern", "on",
 	"only_when.branch", "only_when.folders", "only_when.days", "only_when.hours", "only_when.limits", "only_when.script",
 	"only_when.ask", "only_when.ask_role",
 	"role", "cwd", "approval", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
@@ -91,6 +91,7 @@ local EDIT_TYPE_COPY: { [string]: string } = {
 -- (validate.restricts_only); clearing or raising the spend cap, or trusting the folder again, needs the manager.
 local COST_TYPE_COPY = "max_cost must be a number of US dollars, or false to remove the spend cap."
 local TRUST_TYPE_COPY = "untrusted_project must be true or false."
+local ON_TYPE_COPY = "on must be a table of fields, like {event = \"command\", pattern = \"npm test\"}, or false to remove it."
 
 -- A request's max_cost / untrusted_project, checked for type: (value, nil) or (nil, error sentence). max_cost may be
 -- false to clear it; nil stays nil.
@@ -278,12 +279,49 @@ local function derive_name(prompt: string): string
 	return name
 end
 
+-- A request's event trigger (`on`) with its `job` as a job id: callers may name the job instead, matched
+-- case-insensitively when no job has that id. nil and false (no trigger) stay as they are; anything but a table is
+-- refused with why. The trigger's own checks are validate.job's.
+function ops.resolve_on(on: any): (any, string?)
+	if on == nil or on == false then
+		return on, nil
+	elseif type(on) ~= "table" then
+		return nil, ON_TYPE_COPY
+	end
+	local out = table.clone(on)
+	if out.event == "job" and type(out.job) == "string" and jobs.get(out.job) == nil then
+		local want = string.lower(trim(out.job))
+		for _, j in ipairs(jobs.list()) do
+			if string.lower(j.name) == want then
+				out.job = j.id
+				break
+			end
+		end
+	end
+	return out, nil
+end
+
+-- Whether two triggers are the same, field by field.
+local function same_on(a: { [string]: any }, b: { [string]: any }): boolean
+	for k, v in a do
+		if b[k] ~= v then
+			return false
+		end
+	end
+	for k, v in b do
+		if a[k] ~= v then
+			return false
+		end
+	end
+	return true
+end
+
 -- Who asked for a job: the stored creator, a script's own name, and how the notification names it.
 type Creator = { created_by: string, source: string?, who: string }
 
--- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), only_when, quiet_ok,
--- notify_results, max_cost, untrusted_project (raw request values). Always answers, now or once the folder check
--- returns.
+-- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), on, only_when, quiet_ok,
+-- notify_results, max_cost, untrusted_project (raw request values). A job with `on` runs on that event instead of a
+-- schedule, so its `when` stays empty. Always answers, now or once the folder check returns.
 local function create_job(f: { [string]: any }, creator: Creator, respond: Respond, h: Handlers)
 	local function failed(err: any)
 		log_warn("ops: " .. creator.created_by .. "_create failed", tostring(err))
@@ -303,6 +341,16 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 		local when = f.when :: string
 		local now = os.time()
 		local input: { [string]: any } = { name = name, prompt = prompt, when = when, role = role, cwd = folder }
+		if f.on ~= nil and f.on ~= false then
+			local on, onerr = ops.resolve_on(f.on)
+			if onerr ~= nil then
+				return respond(fail("invalid", onerr))
+			end
+			input.on = on
+			if trim(when) == "" then
+				input.when = nil
+			end
+		end
 		if f.only_when ~= nil then
 			local ow, owerr = conditions.from_fields(f.only_when)
 			if ow == nil then
@@ -357,8 +405,9 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 					end
 					h.changed() -- recompute + publish the snapshot before the window sees the reply
 					local st = jobs.state(job.id)
-					local nxt = "manual only"
-					if type(st.next_run) == "number" then
+					local on: any = if type(job.on) == "table" then job.on else nil
+					local nxt = if on ~= nil then "on its event" else "manual only"
+					if on == nil and type(st.next_run) == "number" then
 						local dok, d = pcall(function()
 							return timefmt.stamp(st.next_run)
 						end)
@@ -377,9 +426,10 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 						ok = true,
 						job_id = job.id,
 						name = job.name,
-						when = jobs.describe(job),
+						when = jobs.describe(job), -- an event job's trigger sentence
 						next = nxt,
-						next_at = if type(st.next_run) == "number" then st.next_run else nil,
+						next_at = if on == nil and type(st.next_run) == "number" then st.next_run else nil,
+						on = on, -- only for an event job
 						folder = folder_label,
 						role = "@" .. tostring(job.role),
 						approval = approval,
@@ -449,8 +499,17 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 			return respond(fail("invalid", verr))
 		end
 	end
+	-- an event trigger applies at once: it changes when the job runs, not what a run may do
+	local on, onerr = ops.resolve_on(changes.on)
+	if onerr ~= nil then
+		return respond(fail("invalid", onerr))
+	end
 	for k in pairs(changes) do
-		if k == "max_cost" or k == "untrusted_project" then
+		if k == "on" then
+			if fixing then
+				return respond(needs_form(job, changes))
+			end
+		elseif k == "max_cost" or k == "untrusted_project" then
 			if fixing or not validate.restricts_only(job, k, changes[k]) then
 				return respond(needs_form(job, changes))
 			end
@@ -471,8 +530,20 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 	if changes.name ~= nil and trim(changes.name) ~= job.name then
 		input.name = changes.name
 	end
+	-- switching between a schedule and an event clears the other
+	local had_on = type(job.on) == "table"
+	if on == false then
+		if had_on then
+			input.on = false
+		end
+	elseif on ~= nil and not (had_on and same_on(job.on, on)) then
+		input.on = on
+	end
 	if changes.when ~= nil and trim(changes.when) ~= trim(tostring(job.schedule.input or "")) then
 		input.when = changes.when
+		if had_on and on == nil then
+			input.on = false
+		end
 	end
 	if changes.role ~= nil then
 		local role = trim(changes.role):gsub("^@", "")
@@ -701,6 +772,7 @@ local OPS: { [string]: Op } = {
 			when = str(p.when, 200) or "",
 			folder = str(p.folder, 1100) or "",
 			role = str(p.role, 100) or "",
+			on = p.on,
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
 			notify_results = p.notify_results,
@@ -709,8 +781,8 @@ local OPS: { [string]: Op } = {
 		}, { created_by = "carly", who = "Carly" }, respond, h)
 	end,
 
-	-- The palette's Quick add: one line split into when and prompt, in the focused pane's folder, with job_add's
-	-- defaults. The user made it, so no banner: the palette shows the answer.
+	-- The palette's Quick add: one line split into when (or an event trigger, `on`) and prompt, in the focused pane's
+	-- folder, with job_add's defaults. The user made it, so no banner: the palette shows the answer.
 	quick_create = function(p, _origin, respond, h)
 		local prompt = if type(p.prompt) == "string" then p.prompt else ""
 		if trim(prompt) == "" then
@@ -724,6 +796,7 @@ local OPS: { [string]: Op } = {
 			when = str(p.when, 200) or "",
 			folder = str(p.folder, 1100) or "",
 			role = "",
+			on = p.on,
 		}, { created_by = "user", who = "" }, respond, h)
 	end,
 
@@ -736,6 +809,7 @@ local OPS: { [string]: Op } = {
 			when = p.when or "",
 			folder = p.folder or "",
 			role = p.role or "",
+			on = p.on,
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
 			notify_results = p.notify_results,

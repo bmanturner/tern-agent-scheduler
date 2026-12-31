@@ -4,6 +4,7 @@ local cron = require("./cron")
 local schedule = require("./schedule")
 local const = require("./const")
 local conditions = require("./conditions")
+local trigger_text = require("./trigger_text")
 
 local validate = {}
 
@@ -27,6 +28,8 @@ export type JobInput = {
 	-- USD > 0 sets the spend cap, false (or 0) clears it; true/false turns "don't trust this folder" on/off.
 	max_cost: any,
 	untrusted_project: any,
+	-- An event trigger (validate.trigger), or false to clear it (then `when` is required). A job has `on` or a schedule.
+	on: any,
 }
 
 -- ctx: jobs = existing jobs (for uniqueness), self_id = job being edited, now, home,
@@ -185,6 +188,117 @@ local function int_in(v: any, lo: number, hi: number): number?
 	return n
 end
 
+-- ---------- event triggers (a job's `on`) ----------
+
+validate.PATTERN_MAX = 200 -- bytes of a command pattern
+validate.COOLDOWN_MIN_S = 60
+validate.COOLDOWN_DEFAULT_S = 300
+validate.COOLDOWN_MAX_S = 86400
+validate.MIN_MS_MAX = 86400000
+local ON_KEYS = { event = true, job = true, outcome = true, pattern = true, min_ms = true, scope = true, cooldown_s = true }
+local ON_OUTCOMES: { [string]: { [string]: boolean } } = {
+	job = { failed = true, finished = true, reported = true, any = true },
+	command = { failed = true, finished = true, any = true },
+	agent_done = { failed = true, finished = true, any = true },
+	agent_needs_you = { any = true },
+}
+local EVENT_COPY = "Pick the event that starts this job."
+local FOLLOW_COPY = "Pick the job it follows."
+
+-- Checks the shape of an event trigger and returns it normalized (only the keys its event uses, the outcome and, but
+-- for "After a job", the scope filled in), or nil, the field the error belongs to ("on", "on.job", "on.pattern") and
+-- the error. Doesn't check that the followed job exists (validate.job does).
+function validate.trigger(v: any): ({ [string]: any }?, string?, string?)
+	if type(v) ~= "table" then
+		return nil, "on", EVENT_COPY
+	end
+	for k in pairs(v) do
+		if type(k) ~= "string" or ON_KEYS[k] ~= true then
+			return nil, "on", string.format("Unknown event setting “%s”.", tostring(k))
+		end
+	end
+	local event = v.event
+	local outcomes = if type(event) == "string" then ON_OUTCOMES[event] else nil
+	if outcomes == nil then
+		return nil, "on", EVENT_COPY
+	end
+	local out: { [string]: any } = { event = event }
+	local outcome = if v.outcome == nil then trigger_text.default_outcome(event) else v.outcome
+	if type(outcome) ~= "string" or outcomes[outcome] ~= true then
+		return nil, "on", "Pick which outcome starts this job."
+	end
+	if event ~= "agent_needs_you" then
+		out.outcome = outcome
+	end
+	if event == "job" then
+		if type(v.job) ~= "string" or v.job == "" then
+			return nil, "on.job", FOLLOW_COPY
+		end
+		out.job = v.job
+	else
+		local scope = if v.scope == nil then "folder" else v.scope
+		if scope ~= "folder" and scope ~= "anywhere" then
+			return nil, "on", "Pick where: in the job's folder or anywhere."
+		end
+		out.scope = scope
+	end
+	if event == "command" then
+		local p = if type(v.pattern) == "string" then trim(v.pattern) else ""
+		if p == "" then
+			return nil, "on.pattern", "Enter the command to watch for, e.g. npm test."
+		elseif #p > validate.PATTERN_MAX or p:find("%c") ~= nil then
+			return nil, "on.pattern", "Use one line of up to 200 characters."
+		end
+		out.pattern = p
+		if v.min_ms ~= nil and v.min_ms ~= 0 then
+			local n = int_in(v.min_ms, 1, validate.MIN_MS_MAX)
+			if n == nil then
+				return nil, "on", "Use a duration of up to 24 hours."
+			end
+			out.min_ms = n
+		end
+	end
+	if v.cooldown_s ~= nil then
+		local n = int_in(v.cooldown_s, validate.COOLDOWN_MIN_S, validate.COOLDOWN_MAX_S)
+		if n == nil then
+			return nil, "on", "Use a cooldown from 1 minute to 24 hours."
+		end
+		out.cooldown_s = n
+	end
+	return out, nil, nil
+end
+
+-- The loop that giving job `self_id` (named `self_name`) the trigger `on` would close among `list`, as its names
+-- ("weekly-report → nightly-tests → weekly-report"), or nil. Pure: lib/triggers.luau's would_loop calls it with
+-- the live job list.
+function validate.trigger_loop(list: { any }, self_id: string?, self_name: string, on: any): string?
+	if self_id == nil or type(on) ~= "table" or on.event ~= "job" then
+		return nil
+	end
+	local by: { [string]: any } = {}
+	for _, j in ipairs(list) do
+		by[j.id] = j
+	end
+	local names = { self_name }
+	local seen: { [string]: boolean } = {}
+	local cur: any = on.job
+	while type(cur) == "string" and not seen[cur] do
+		if cur == self_id then
+			table.insert(names, self_name)
+			return table.concat(names, " → ")
+		end
+		seen[cur] = true
+		local j = by[cur]
+		if j == nil then
+			return nil
+		end
+		table.insert(names, tostring(j.name))
+		local o = j.on
+		cur = if type(o) == "table" and o.event == "job" then o.job else nil
+	end
+	return nil
+end
+
 -- Returns ok, errors_by_field, normalized partial job (only the supplied fields; `schedule` is the record).
 function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string }, { [string]: any }?)
 	local errs: { [string]: string } = {}
@@ -228,8 +342,42 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 		end
 	end
 
-	-- when
-	if fields.when ~= nil or creating then
+	-- on: an event trigger instead of a schedule
+	local on_table = type(fields.on) == "table"
+	local when_given = fields.when ~= nil and trim(fields.when) ~= ""
+	local had_on = existing ~= nil and type(existing.on) == "table"
+	if fields.on ~= nil then
+		if fields.on == false then
+			out.on = false
+		elseif not on_table then
+			errs.on = EVENT_COPY
+		elseif when_given then
+			errs.on = "A job runs on a schedule or on an event, not both."
+		else
+			local on, key, msg = validate.trigger(fields.on)
+			if on == nil then
+				errs[key or "on"] = msg or EVENT_COPY
+			elseif on.event == "job" and on.job == ctx.self_id then
+				errs["on.job"] = "A job can't follow itself."
+			elseif on.event == "job" and find_job(ctx.jobs, on.job) == nil then
+				errs["on.job"] = FOLLOW_COPY
+			else
+				local self_name = trim(fields.name or (existing and existing.name) or "this job")
+				local loop = validate.trigger_loop(ctx.jobs, ctx.self_id, self_name, on)
+				if loop ~= nil then
+					errs.on = "That would make a loop: " .. loop .. "."
+				else
+					out.on = on
+					out.schedule = { kind = "event", input = "" }
+				end
+			end
+		end
+	elseif had_on and when_given then
+		out.on = false -- a schedule replaces the event trigger
+	end
+
+	-- when (an event job has none; clearing `on` needs one)
+	if not on_table and (fields.when ~= nil or creating or (fields.on == false and had_on)) then
 		local text = trim(fields.when or "")
 		local old = existing and existing.schedule
 		if
@@ -430,13 +578,16 @@ local KINDS = { manual = true, cron = true, interval = true, once = true }
 
 -- The features a stored job's `requires` list may name. A newer Agent Scheduler lists one there when a job depends
 -- on it (anything that limits or redirects its runs); a version that doesn't know it never runs the job.
-validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true } :: { [string]: boolean }
--- The job fields that restrict a run, each listed in `requires` (under its own name) while it is set.
-local RESTRICTIONS = { "max_cost", "untrusted_project" }
+validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true, on = true } :: { [string]: boolean }
+-- The job fields that restrict a run, each listed in `requires` (under its own name) while it is set. `on` is listed
+-- because an older version would read an event job as one it can run on a schedule.
+local RESTRICTIONS = { "max_cost", "untrusted_project", "on" }
 
 local function restricted(job: any, key: string): boolean
 	if key == "max_cost" then
 		return type(job.max_cost) == "number"
+	elseif key == "on" then
+		return type(job.on) == "table"
 	end
 	return job[key] == true
 end
@@ -450,6 +601,9 @@ function validate.sync_requires(job: { [string]: any })
 	end
 	if job.untrusted_project ~= true then
 		job.untrusted_project = nil
+	end
+	if job.on == false then
+		job.on = nil
 	end
 	local list: { string } = {}
 	if type(job.requires) == "table" then
@@ -485,7 +639,7 @@ end
 
 -- A stored-only condition entry that makes Agent Scheduler 0.12.3 (which has no `requires`) refuse a job with a
 -- restricting field: it marks a condition type it doesn't know "needs fixing" instead of running the job
--- unrestricted. 0.12.4–0.15 refuse such a job by its `requires` first; this version adds the entry on save
+-- unrestricted. 0.12.4–0.17 refuse such a job by its `requires` first; this version adds the entry on save
 -- (jobs.luau) and drops it on load, so nothing else ever sees it.
 validate.MARKER = "requires"
 
@@ -553,7 +707,14 @@ function validate.stored(job: any): string?
 		return "Missing or invalid name."
 	end
 	local s = job.schedule
-	if type(s) ~= "table" or not KINDS[s.kind] then
+	if type(s) == "table" and s.kind == "event" and type(job.on) == "table" then
+		local _, _, msg = validate.trigger(job.on)
+		if msg ~= nil then
+			return msg
+		end
+	elseif job.on ~= nil then
+		return "It has both a schedule and an event trigger."
+	elseif type(s) ~= "table" or not KINDS[s.kind] then
 		-- Quote what the user wrote; the manager's line for the row says what to do next.
 		if type(s) == "table" and type(s.input) == "string" and trim(s.input) ~= "" then
 			return string.format("“%s” isn't a schedule Agent Scheduler can read.", trim(s.input))

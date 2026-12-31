@@ -44,6 +44,16 @@ export type Form = {
 	notify_results: boolean, -- notify when a finished run has something to report (job.notify_results)
 	max_cost: number?, -- the spend cap (USD), nil for none
 	untrusted: boolean, -- ignore the folder's omp settings (job.untrusted_project)
+	-- When: "schedule" (the `when` text) or "event" (the on_ rows, saved as job.on). on_job is a job id ("" = none
+	-- picked), on_long the command's least duration in minutes (0 = any), on_cooldown_s the saved cooldown, kept.
+	trigger: string,
+	on_event: string,
+	on_job: string,
+	on_outcome: string,
+	on_pattern: textfield.Field,
+	on_long: number,
+	on_scope: string,
+	on_cooldown_s: number?,
 	-- Only when page: one switch per condition and its values. c_branch "" = this folder's current branch;
 	-- c_runs / c_usd nil = no limit on that.
 	c_commits: boolean,
@@ -160,6 +170,9 @@ export type State = {
 	-- render focused (C.follow_field).
 	field_kind: string?,
 	field_focused: string?,
+	-- When the form last had a key (tern.now()), and whether a focus waits for the keys to pause (C.follow_field).
+	typed_at: number?,
+	focus_waiting: boolean?,
 	-- Set by the block's `unmount` (pane closed, exited or reloaded): timers holding the state stop on it.
 	unmounted: boolean?,
 }
@@ -466,14 +479,36 @@ function C.field_card(state: State, kind: "editor" | "input", title: Spans, f: t
 	}), { key = "pe", slot = "editor", role = if foot.low then "tas.field-card-low" else "tas.field-card" })
 end
 
+-- Tern drops a key that arrives while a field is taking the focus, so a field opened while the user types (typing onto
+-- a row, or typing right after Enter) takes it only once the keys pause this long. Until then each key reaches the
+-- key handler, which edits the same text the field shows.
+C.FOCUS_QUIET_MS = 300
+
 -- After a view: focuses the text field it shows, or clears the focus once none shows. Sent from the render, the focus
 -- names the field this render adds. A field of another kind under the same id is a new node, so it's focused again.
 function C.follow_field(state: State)
 	local kind = state.field_kind
-	if kind ~= state.field_focused then
-		state.field_focused = kind
-		C.focus(state.cx, if kind ~= nil then C.FIELD_ID else nil)
+	if kind == state.field_focused then
+		return
 	end
+	if kind ~= nil and state.typed_at ~= nil then
+		local quiet = tern.now() - state.typed_at
+		if quiet < C.FOCUS_QUIET_MS then
+			if not state.focus_waiting then
+				state.focus_waiting = true
+				-- whole milliseconds, at least one: a timer due now would run again at the same tern.now()
+				tern.timer(math.max(1, math.ceil(C.FOCUS_QUIET_MS - quiet)), function()
+					state.focus_waiting = nil
+					if not state.unmounted then
+						C.follow_field(state)
+					end
+				end)
+			end
+			return
+		end
+	end
+	state.field_focused = kind
+	C.focus(state.cx, if kind ~= nil then C.FIELD_ID else nil)
 end
 
 -- Re-renders after an async callback; the pane may be gone by then.

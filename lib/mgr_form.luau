@@ -21,6 +21,7 @@ local cond_eval = require("./cond_eval")
 local R = require("./mgr_run")
 local bins = require("./bins")
 local K = require("./mgr_keys")
+local trigger_text = require("./trigger_text")
 
 local F = {}
 
@@ -43,12 +44,23 @@ export type Seed = {
 	notify_results: boolean?,
 	max_cost: number?,
 	untrusted_project: boolean?,
+	-- an event trigger (job.on, its job an id); the job runs on it instead of `when`
+	on: { [string]: any }?,
+	-- the job name event phrasing named that matches no job ("after nightly-tests fails")
+	on_missing: string?,
 }
 
 local ROW_ORDER = {
 	"name",
 	"prompt",
+	"trigger",
 	"when",
+	"on_event",
+	"on_job",
+	"on_pattern",
+	"on_outcome",
+	"on_long",
+	"on_scope",
 	"only_when",
 	"catch_up",
 	"folder",
@@ -82,7 +94,14 @@ local ROW_ORDER = {
 local ROW_LABEL: { [string]: string } = {
 	name = "Name",
 	prompt = "Prompt",
-	when = "When",
+	trigger = "When",
+	when = "Schedule",
+	on_event = "Event",
+	on_job = "Job",
+	on_pattern = "Command",
+	on_outcome = "Match",
+	on_long = "Took at least",
+	on_scope = "Where",
 	only_when = "Only when",
 	-- Tern's prefs rows lowercase a label after its first letter, so "Mac" goes in the hint, not here
 	catch_up = "Missed runs",
@@ -147,17 +166,19 @@ local C_ROWS: { [string]: boolean } = {
 -- The "Right now" rows that follow each switch after Check now.
 local NOW_ROWS: { [string]: boolean } = { c_commits_now = true, c_window_now = true, c_limits_now = true, c_check_now = true, c_ask_now = true }
 -- Segmented choices (click or ←→ flips them, no menu), number steppers, and rows that open the time picker.
-local SEG_ROWS: { [string]: boolean } = { c_outside = true, c_per = true }
-local NUM_ROWS: { [string]: boolean } = { c_runs = true, c_usd = true, max_cost = true }
+local SEG_ROWS: { [string]: boolean } = { c_outside = true, c_per = true, trigger = true, on_scope = true }
+local NUM_ROWS: { [string]: boolean } = { c_runs = true, c_usd = true, max_cost = true, on_long = true }
 local TIME_ROWS: { [string]: boolean } = { c_from = true, c_to = true }
 local DAY_ORDER = { 1, 2, 3, 4, 5, 6, 0 }
 local DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 local SWITCH_ROWS: { [string]: boolean } = { active = true, quiet = true, notify = true, untrusted = true, c_commits = true, c_window = true, c_limits = true, c_check = true, c_ask = true }
-local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = true, folder = true, c_paths = true, c_script = true, c_ask_prompt = true }
+local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = true, folder = true, on_pattern = true, c_paths = true, c_script = true, c_ask_prompt = true }
 -- Text rows edited in the multi-line overlay editor (Enter adds a line, ctrl+Enter finishes). The overlay sits at the
 -- top of the page, so only rows near the top may use it.
 local MULTI_ROWS: { [string]: boolean } = { prompt = true }
-local MENU_ROWS: { [string]: boolean } = { catch_up = true, approval = true, stop = true }
+local MENU_ROWS: { [string]: boolean } = { catch_up = true, approval = true, stop = true, on_event = true, on_job = true, on_outcome = true }
+-- The On event rows, shown instead of the schedule's while When is On event.
+local ON_ROWS: { [string]: boolean } = { on_event = true, on_job = true, on_pattern = true, on_outcome = true, on_long = true, on_scope = true }
 -- Validation field -> form row, for the fields that don't share their row's name.
 local ERROR_ROW: { [string]: string } = {
 	cwd = "folder",
@@ -172,6 +193,13 @@ local ERROR_ROW: { [string]: string } = {
 	["only_when.ask_role"] = "c_ask_role",
 	untrusted_project = "untrusted",
 	notify_results = "notify",
+	on = "trigger",
+	["on.event"] = "on_event",
+	["on.job"] = "on_job",
+	["on.pattern"] = "on_pattern",
+	["on.outcome"] = "on_outcome",
+	["on.min_ms"] = "on_long",
+	["on.scope"] = "on_scope",
 }
 
 local function error_row(field: string): string
@@ -232,6 +260,13 @@ local function snapshot_of(form: Form): { [string]: any }
 		notify_results = form.notify_results,
 		max_cost = form.max_cost or 0,
 		untrusted = form.untrusted,
+		trigger = form.trigger,
+		on_event = form.on_event,
+		on_job = form.on_job,
+		on_outcome = form.on_outcome,
+		on_pattern = form.on_pattern.text,
+		on_long = form.on_long,
+		on_scope = form.on_scope,
 		c_commits = form.c_commits,
 		c_branch = form.c_branch,
 		c_paths = form.c_paths.text,
@@ -280,6 +315,9 @@ end
 
 function F.new(seed: Seed, id: string?, title: string): Form
 	local d = defaults()
+	local on: any = if type(seed.on) == "table" then seed.on else nil
+	local on_event: string = if on ~= nil and trigger_text.EVENT_LABEL[on.event] ~= nil then on.event else "command"
+	local outcomes: { string } = trigger_text.OUTCOMES[on_event] or {}
 	local ow: any = seed.only_when or {}
 	local cm: any, wn: any, lm: any, ck: any, ak: any = ow.commits, ow.window, ow.limits, ow.check, ow.ask
 	local form: Form = {
@@ -298,6 +336,14 @@ function F.new(seed: Seed, id: string?, title: string): Form
 		notify_results = seed.notify_results == true,
 		max_cost = if type(seed.max_cost) == "number" and seed.max_cost > 0 then seed.max_cost else nil,
 		untrusted = seed.untrusted_project == true,
+		trigger = if on ~= nil then "event" else "schedule",
+		on_event = on_event,
+		on_job = if on ~= nil and type(on.job) == "string" then on.job else "",
+		on_outcome = if on ~= nil and table.find(outcomes, on.outcome) ~= nil then on.outcome else trigger_text.default_outcome(on_event),
+		on_pattern = textfield.new(if on ~= nil and type(on.pattern) == "string" then on.pattern else nil),
+		on_long = if on ~= nil and type(on.min_ms) == "number" and on.min_ms > 0 then on.min_ms / 60000 else 0,
+		on_scope = if on ~= nil and on.scope == "anywhere" then "anywhere" else "folder",
+		on_cooldown_s = if on ~= nil and type(on.cooldown_s) == "number" then on.cooldown_s else nil,
 		page = "job",
 		c_commits = cm ~= nil,
 		c_branch = if cm ~= nil and type(cm.branch) == "string" then cm.branch else "",
@@ -335,8 +381,71 @@ function F.new(seed: Seed, id: string?, title: string): Form
 		was_done = false,
 		return_to = nil,
 	}
+	if seed.on_missing ~= nil then
+		form.extra.on_job = string.format("No job named %s. Pick the job it follows.", seed.on_missing)
+		form.touched.on_job = true
+	end
 	form.orig = snapshot_of(form)
 	return form
+end
+
+-- The id of the job named `name` (any case), nil when there is none.
+local function job_by_name(name: string): string?
+	local want = string.lower(C.trim(name))
+	for _, j in jobs.list() do
+		if string.lower((j :: any).name) == want then
+			return (j :: any).id
+		end
+	end
+	return nil
+end
+
+-- Event phrasing parsed by schedule.parse_event as a seed's `on`, its job name resolved; the second value is the
+-- name when no job has it.
+local function parsed_on(parsed: any): ({ [string]: any }, string?)
+	local on: { [string]: any } = table.clone(parsed.on)
+	local missing: string? = nil
+	if type(parsed.job_name) == "string" then
+		on.job = job_by_name(parsed.job_name)
+		if on.job == nil then
+			missing = parsed.job_name
+		end
+	end
+	return on, missing
+end
+
+-- The form's event trigger as the job's `on`.
+function F.on_input(form: Form): { [string]: any }
+	local ev = form.on_event
+	local on: { [string]: any } = { event = ev }
+	if ev == "job" then
+		on.job = if form.on_job ~= "" then form.on_job else nil
+	else
+		on.scope = form.on_scope
+	end
+	if ev ~= "agent_needs_you" then
+		on.outcome = form.on_outcome
+	end
+	if ev == "command" then
+		on.pattern = C.trim(form.on_pattern.text)
+		if form.on_long > 0 then
+			on.min_ms = math.floor(form.on_long * 60000 + 0.5)
+		end
+	end
+	on.cooldown_s = form.on_cooldown_s
+	return on
+end
+
+-- The job's name by id for the event sentence.
+local function name_of(id: string): string?
+	local j: any = jobs.get(id)
+	return if j ~= nil then j.name else nil
+end
+
+-- The form's event trigger as a sentence ("When `npm test` fails in ~/app").
+function F.sentence(form: Form): string
+	local folder = expand(form.folder.text)
+	return trigger_text.describe(F.on_input(form), name_of, if folder ~= "" then C.tilde(folder) else nil)
 end
 
 local function default_for(form: Form, row: string): any
@@ -491,10 +600,13 @@ end
 function F.input(form: Form): validate.JobInput
 	local home = C.home()
 	local cwd = expand(form.folder.text)
+	local event = form.trigger == "event"
 	return {
 		name = form.name.text,
 		prompt = form.prompt.text,
-		when = form.when.text,
+		-- An event job has no schedule; switching an edited event job back to a schedule clears its trigger.
+		when = if event then nil else form.when.text,
+		on = if event then F.on_input(form) elseif form.id ~= nil and form.orig.trigger == "event" then false else nil,
 		role = form.role,
 		cwd = form.folder.text,
 		approval = form.approval,
@@ -530,6 +642,33 @@ function F.errors(state: State): { [string]: string }
 		local row = error_row(field)
 		if out[row] == nil then
 			out[row] = msg
+		end
+	end
+	-- What the On event rows need, in the form's words; only the rows on show keep their errors.
+	if form.trigger == "event" then
+		out.when = nil
+		if form.on_event == "job" then
+			if form.on_job == "" then
+				out.on_job = form.extra.on_job or "Pick the job it follows."
+			elseif jobs.get(form.on_job) == nil then
+				out.on_job = "That job no longer exists. Pick the job it follows."
+			else
+				-- a new job can't close a loop yet: nothing follows it
+				local loop = if form.id ~= nil then validate.trigger_loop(jobs.list(), form.id, form.name.text, F.on_input(form)) else nil
+				if loop ~= nil then
+					out.on_job = "That would make a loop: " .. loop .. "."
+					if out.trigger ~= nil and string.find(out.trigger, loop, 1, true) ~= nil then
+						out.trigger = nil
+					end
+				end
+			end
+		elseif form.on_event == "command" and C.trim(form.on_pattern.text) == "" then
+			out.on_pattern = "Type a command pattern."
+		end
+	else
+		out.trigger = nil
+		for row in ON_ROWS do
+			out[row] = nil
 		end
 	end
 	local fok = form.folder_ok
@@ -595,7 +734,7 @@ function F.preview(form: Form): string
 	end
 	local rec = schedule.parse(text, now)
 	if rec == nil then
-		return ""
+		return if schedule.parse_event(text) ~= nil then "An event, not a schedule: Enter turns When to On event." else ""
 	end
 	local tz = timefmt.date("%Z", now)
 	if rec.kind == "manual" then
@@ -631,7 +770,7 @@ end
 -- The hint under the Only when row on the Job page: what the switched-on conditions read as.
 function F.only_when_summary(form: Form): string
 	if not only_when_on(form) then
-		return "Always runs when due."
+		return if form.trigger == "event" then "Always runs on the event." else "Always runs when due."
 	end
 	local list = conditions.build(F.only_when_input(form))
 	if list == nil then
@@ -990,6 +1129,111 @@ local function only_when_sections(state: State, errs: { [string]: string }?): { 
 	return sections
 end
 
+-- The On event rows: Event, what it matches (the job it follows, or the command and its result, or the agent's
+-- result) and Where (not for After a job, which is the other job's business).
+local function event_rows(form: Form, warn: (string) -> string?): { P.Row }
+	local ev = form.on_event
+	local event_options: { any } = {}
+	for _, e in trigger_text.EVENTS do
+		table.insert(event_options, { value = e, label = trigger_text.EVENT_LABEL[e] })
+	end
+	local cooldown = trigger_text.minutes((form.on_cooldown_s or 300) * 1000)
+	local rows: { P.Row } = {
+		{
+			id = "on_event",
+			label = ROW_LABEL.on_event,
+			hint = string.format(
+				"Events that happen while Tern isn't running are lost; nothing catches up. After a run starts, more events are skipped for %s.",
+				cooldown
+			),
+			warning = warn("on_event"),
+			control = { k = "choice", value = ev, options = event_options, style = "menu" },
+		},
+	}
+	if ev == "job" then
+		local others: { any } = {}
+		for _, j in jobs.list() do
+			local job: any = j
+			if job.id ~= form.id then
+				table.insert(others, { value = job.id, label = job.name })
+			end
+		end
+		table.sort(others, function(a: any, b: any)
+			return string.lower(a.label) < string.lower(b.label)
+		end)
+		if form.on_job ~= "" and jobs.get(form.on_job) == nil then
+			table.insert(others, 1, { value = form.on_job, label = "A deleted job" })
+		end
+		local options: { any } = if form.on_job == "" then { { value = "", label = "Pick a job" } } else {}
+		for _, o in others do
+			table.insert(options, o)
+		end
+		table.insert(rows, {
+			id = "on_job",
+			label = ROW_LABEL.on_job,
+			hint = if #others == 0 then "Make the job it follows first." else "Runs after this job's runs.",
+			warning = warn("on_job"),
+			control = { k = "choice", value = form.on_job, options = options, style = "menu" },
+		})
+	elseif ev == "command" then
+		table.insert(rows, {
+			id = "on_pattern",
+			label = ROW_LABEL.on_pattern,
+			hint = "Matched against the whole command line; * matches anything, as in pytest*. Needs Tern's shell integration in that pane.",
+			warning = warn("on_pattern"),
+			control = { k = "text", value = form.on_pattern.text, placeholder = "npm test", mono = true },
+		})
+	end
+	local outcomes: { string }? = trigger_text.OUTCOMES[ev]
+	if outcomes ~= nil then
+		local labels: { [string]: string } = trigger_text.OUTCOME_LABEL[ev]
+		local options: { any } = {}
+		for _, o in outcomes do
+			table.insert(options, { value = o, label = labels[o] })
+		end
+		table.insert(rows, {
+			id = "on_outcome",
+			label = ROW_LABEL.on_outcome,
+			hint = if ev == "job"
+				then "Reports something means it finished and wasn't quiet."
+				elseif ev == "command" then "Succeeds means it exited with status 0."
+				else "Error means the agent stopped on an error.",
+			warning = warn("on_outcome"),
+			control = { k = "choice", value = form.on_outcome, options = options, style = "menu" },
+		})
+	end
+	if ev == "command" then
+		local num = number_control({ 1, 2, 5, 10, 15, 30, 60 }, if form.on_long > 0 then form.on_long else nil, function(n: number): string
+			return trigger_text.minutes(n * 60000)
+		end)
+		num.labels["0"] = "Any time"
+		table.insert(rows, {
+			id = "on_long",
+			label = ROW_LABEL.on_long,
+			hint = "Only commands that ran this long.",
+			warning = warn("on_long"),
+			changed = form.on_long > 0,
+			defaultLabel = "Any time",
+			control = num,
+		})
+	end
+	if ev ~= "job" then
+		table.insert(rows, {
+			id = "on_scope",
+			label = ROW_LABEL.on_scope,
+			hint = if form.on_scope == "anywhere" then "Any folder on this computer." else "The job's folder and the folders below it.",
+			warning = warn("on_scope"),
+			control = {
+				k = "choice",
+				style = "segmented",
+				value = form.on_scope,
+				options = { { value = "folder", label = "This folder" }, { value = "anywhere", label = "Anywhere" } },
+			},
+		})
+	end
+	return rows
+end
+
 -- The form's rows. `errs` are the current errors (F.errors); nil builds the structure only (ids, options), which is
 -- all the key handlers need, so they skip validation and the schedule preview.
 function F.sections(state: State, errs: { [string]: string }?): { P.Section }
@@ -1082,12 +1326,35 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 			control = { k = "text", value = summary_line(form.prompt.text), placeholder = "What should the agent do?" },
 		},
 		{
+			id = "trigger",
+			label = ROW_LABEL.trigger,
+			-- On event: the live sentence the rows below build.
+			hint = if form.trigger == "event"
+				then (if light then "" else F.sentence(form))
+				else "On a schedule, or when a command, an agent or another job finishes.",
+			warning = warn("trigger"),
+			control = {
+				k = "choice",
+				style = "segmented",
+				value = form.trigger,
+				options = { { value = "schedule", label = "Schedule" }, { value = "event", label = "On event" } },
+			},
+		},
+	}
+	if form.trigger == "event" then
+		for _, r in event_rows(form, warn) do
+			table.insert(job_rows, r)
+		end
+	else
+		table.insert(job_rows, {
 			id = "when",
 			label = ROW_LABEL.when,
 			hint = if when_hint ~= "" then when_hint .. " · ctrl+p presets" else "ctrl+p presets",
 			warning = warn("when"),
-			control = { k = "text", value = form.when.text, placeholder = "weekdays 9am", mono = true },
-		},
+			control = { k = "text", value = form.when.text, placeholder = "weekdays 9am or when npm test fails", mono = true },
+		})
+	end
+	local rest_rows: { P.Row } = {
 		{
 			id = "only_when",
 			label = ROW_LABEL.only_when,
@@ -1121,6 +1388,12 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 			control = { k = "choice", value = form.role, options = role_options, style = "menu" },
 		},
 	}
+	for _, r in rest_rows do
+		-- Missed runs are a schedule's: events while Tern isn't running are lost, nothing catches up.
+		if not (r.id == "catch_up" and form.trigger == "event") then
+			table.insert(job_rows, r)
+		end
+	end
 	local safety_rows: { P.Row } = {
 		{
 			id = "approval",
@@ -1215,8 +1488,35 @@ local function field_of(form: Form, row: string): textfield.Field?
 		return form.c_ask_prompt
 	elseif row == "folder" then
 		return form.folder
+	elseif row == "on_pattern" then
+		return form.on_pattern
 	end
 	return nil
+end
+
+-- Event phrasing typed in the Schedule row ("after nightly-tests fails", "when npm test fails"): When turns to On
+-- event with the rows it produced; the Schedule text goes back to what it was.
+local function use_event_text(form: Form, f: textfield.Field, initial: string): boolean
+	local parsed = schedule.parse_event(f.text)
+	if parsed == nil then
+		return false
+	end
+	local on, missing = parsed_on(parsed)
+	textfield.set(f, initial)
+	form.trigger = "event"
+	form.on_event = on.event
+	form.on_outcome = if type(on.outcome) == "string" then on.outcome else trigger_text.default_outcome(on.event)
+	form.on_job = if type(on.job) == "string" then on.job else ""
+	if type(on.pattern) == "string" then
+		textfield.set(form.on_pattern, on.pattern)
+	end
+	form.on_long = if type(on.min_ms) == "number" then on.min_ms / 60000 else 0
+	form.on_scope = if on.scope == "anywhere" then "anywhere" else "folder"
+	form.extra.on_job = if missing ~= nil then string.format("No job named %s. Pick the job it follows.", missing) else nil
+	form.touched.trigger = true
+	form.touched.on_job = missing ~= nil
+	form.focus = "trigger"
+	return true
 end
 
 local function set_focus(state: State, row: string?)
@@ -1334,6 +1634,9 @@ local function stop_edit(state: State, revert: boolean)
 		textfield.forget(f)
 	end
 	if not revert and f ~= nil and f.text ~= e.initial then
+		if e.row == "when" and use_event_text(form, f, e.initial) then
+			return
+		end
 		form.touched[e.row] = true
 		form.extra[e.row] = nil
 		if C_ROWS[e.row] then
@@ -1360,6 +1663,16 @@ local function menu_current(form: Form, row: string): string
 		return form.catch_up
 	elseif row == "approval" then
 		return form.approval
+	elseif row == "trigger" then
+		return form.trigger
+	elseif row == "on_event" then
+		return form.on_event
+	elseif row == "on_job" then
+		return form.on_job
+	elseif row == "on_outcome" then
+		return form.on_outcome
+	elseif row == "on_scope" then
+		return form.on_scope
 	end
 	return tostring(form.stop_s)
 end
@@ -1404,6 +1717,29 @@ local function apply_choice(state: State, row: string, value: string)
 		form.max_cost = if n ~= nil and n > 0 then n else nil
 	elseif row == "c_per" then
 		form.c_per = if value == "week" then "week" else "day"
+	elseif row == "trigger" then
+		form.trigger = if value == "event" then "event" else "schedule"
+	elseif row == "on_event" then
+		if trigger_text.EVENT_LABEL[value] == nil then
+			return
+		end
+		form.on_event = value
+		-- the outcome carries over where the new event has it, else the new event's default
+		if table.find(trigger_text.OUTCOMES[value] or {}, form.on_outcome) == nil then
+			form.on_outcome = trigger_text.default_outcome(value)
+		end
+		for r in ON_ROWS do
+			form.extra[r] = nil
+		end
+	elseif row == "on_job" then
+		form.on_job = value
+	elseif row == "on_outcome" then
+		form.on_outcome = value
+	elseif row == "on_scope" then
+		form.on_scope = if value == "anywhere" then "anywhere" else "folder"
+	elseif row == "on_long" then
+		local n = tonumber(value)
+		form.on_long = if n ~= nil and n > 0 then n else 0
 	end
 	form.touched[row] = true
 	form.extra[row] = nil
@@ -1438,7 +1774,7 @@ local function reset_row(state: State, row: string)
 		apply_choice(state, row, default_for(form, row) :: string)
 	elseif row == "stop" then
 		apply_choice(state, row, tostring(default_for(form, row)))
-	elseif row == "max_cost" then
+	elseif row == "max_cost" or row == "on_long" then
 		apply_choice(state, row, "0")
 	elseif row == "c_ask_role" then
 		F.set_ask_role(state, "smol")
@@ -1476,6 +1812,7 @@ function F.set_when(state: State, phrase: string)
 		return
 	end
 	textfield.set(form.when, phrase)
+	form.trigger = "schedule"
 	form.touched.when = true
 	form.extra.when = nil
 	if form.was_done == true then
@@ -1586,6 +1923,10 @@ function F.request_cancel(state: State)
 end
 
 local function next_text(job_id: string): string
+	local job: any = jobs.get(job_id)
+	if job ~= nil and type(job.on) == "table" then
+		return trigger_text.describe(job.on, name_of, if job.cwd ~= "" then C.tilde(job.cwd) else nil)
+	end
 	local js: any = jobs.state(job_id)
 	local nxt = if type(js) == "table" then js.next_run else nil
 	if type(nxt) == "number" then
@@ -1668,10 +2009,13 @@ local function saved_seed(job_id: string): Seed?
 		return nil
 	end
 	local sched: any = job.schedule
+	local on: any = if type(job.on) == "table" then table.clone(job.on) else nil
 	local seed: Seed = {
 		name = job.name,
 		prompt = jobs.prompt(job_id) or "",
-		when = if type(sched) == "table" and type(sched.input) == "string" then sched.input else "manual",
+		-- an event job has no schedule; Schedule shows the usual default if the user switches to it
+		when = if on ~= nil then nil elseif type(sched) == "table" and type(sched.input) == "string" then sched.input else "manual",
+		on = on,
 		cwd = job.cwd,
 		role = job.role,
 		enabled = job.enabled ~= false,
@@ -1713,6 +2057,14 @@ local SAVE_FIELDS: { [string]: { string } } = {
 	notify_results = { "notify_results" },
 	max_cost = { "max_cost" },
 	untrusted = { "untrusted_project" },
+	-- Schedule ↔ On event saves both: the new one, and the old one cleared.
+	trigger = { "when", "on" },
+	on_event = { "on" },
+	on_job = { "on" },
+	on_outcome = { "on" },
+	on_pattern = { "on" },
+	on_long = { "on" },
+	on_scope = { "on" },
 }
 
 -- The fields of `full` the user changed in the form (`mine`), so a Save leaves fields changed elsewhere while the
@@ -1902,7 +2254,24 @@ local function apply_changes(seed: Seed, changes: { [string]: any })
 	end
 	seed.name = text("name") or seed.name
 	seed.prompt = text("prompt") or seed.prompt
-	seed.when = text("when") or seed.when
+	-- When: event phrasing becomes the trigger; a schedule replaces one; `on` (a table, or false to clear) wins.
+	local when = text("when")
+	if when ~= nil then
+		local parsed = schedule.parse_event(when)
+		if parsed ~= nil then
+			local on, missing = parsed_on(parsed)
+			seed.on, seed.on_missing = on, missing
+		else
+			seed.when = when
+			seed.on, seed.on_missing = nil, nil
+		end
+	end
+	if type(changes.on) == "table" then
+		seed.on = table.clone(changes.on)
+		seed.on_missing = nil
+	elseif changes.on == false then
+		seed.on, seed.on_missing = nil, nil
+	end
 	local cwd = text("cwd") or text("folder")
 	if cwd ~= nil and C.trim(cwd) ~= "" then
 		seed.cwd = expand(cwd)
@@ -1961,7 +2330,9 @@ end
 local CHANGE_ROWS: { { string } } = {
 	{ "name", "name" },
 	{ "prompt", "prompt" },
+	{ "trigger", "trigger" },
 	{ "when", "when" },
+	{ "on_", "on_event" },
 	{ "c_", "only_when" },
 	{ "catch_up", "catch_up" },
 	{ "folder", "folder" },
@@ -1979,9 +2350,9 @@ local function first_changed(form: Form): string?
 	local now = snapshot_of(form)
 	for _, pair in CHANGE_ROWS do
 		local key, row = pair[1], pair[2]
-		if key == "c_" then
+		if key == "c_" or key == "on_" then
 			for k, v in now do
-				if string.sub(k, 1, 2) == "c_" and form.orig[k] ~= v then
+				if string.sub(k, 1, #key) == key and form.orig[k] ~= v then
 					return row
 				end
 			end
@@ -2063,6 +2434,14 @@ function F.snapshot(form: Form): { [string]: any }
 		notify_results = form.notify_results,
 		max_cost = form.max_cost or 0,
 		untrusted = form.untrusted,
+		trigger = form.trigger,
+		on_event = form.on_event,
+		on_job = form.on_job,
+		on_outcome = form.on_outcome,
+		on_pattern = form.on_pattern.text,
+		on_long = form.on_long,
+		on_scope = form.on_scope,
+		on_cooldown_s = form.on_cooldown_s,
 		window_s = form.catch_up_window_s,
 		draft_path = form.draft_path,
 		draft_seed = form.draft_seed,
@@ -2193,6 +2572,33 @@ function F.restore(state: State, saved: any): boolean
 	if type(s.c_ask_role) == "string" and s.c_ask_role ~= "" then
 		form.c_ask_role = s.c_ask_role
 	end
+	-- The When choice and its On event rows (saved since 0.18; older snapshots have none and stay a schedule).
+	if s.trigger == "event" then
+		form.trigger = "event"
+	end
+	if type(s.on_event) == "string" and trigger_text.EVENT_LABEL[s.on_event] ~= nil then
+		form.on_event = s.on_event
+	end
+	if type(s.on_job) == "string" then
+		form.on_job = s.on_job
+	end
+	if type(s.on_outcome) == "string" and table.find(trigger_text.OUTCOMES[form.on_event] or {}, s.on_outcome) ~= nil then
+		form.on_outcome = s.on_outcome
+	else
+		form.on_outcome = trigger_text.default_outcome(form.on_event)
+	end
+	if type(s.on_pattern) == "string" then
+		textfield.set(form.on_pattern, s.on_pattern)
+	end
+	if type(s.on_long) == "number" and s.on_long >= 0 then
+		form.on_long = s.on_long
+	end
+	if s.on_scope == "anywhere" then
+		form.on_scope = "anywhere"
+	end
+	if type(s.on_cooldown_s) == "number" then
+		form.on_cooldown_s = s.on_cooldown_s
+	end
 	if s.page == "only_when" then
 		form.page = "only_when"
 		form.focus = "c_commits"
@@ -2271,6 +2677,7 @@ function F.view(state: State): (Node, Node)
 		lead = if form.page == "only_when"
 			then "All enabled conditions must pass. A no skips the due run and records it in history without notifying you. Run now asks before ignoring a condition."
 			elseif form.id ~= nil then "Change this job. Saved changes apply from its next run."
+			elseif form.trigger == "event" then "Run an agent when something happens."
 			else "Run an agent on a schedule.",
 		pages = C.arr({
 			{ id = "job", label = "Job", icon = "timer" },
@@ -2481,8 +2888,17 @@ local function activate(state: State, row: string): boolean
 	elseif TIME_ROWS[row] then
 		state.sheet = { kind = "time", row = row, query = textfield.new(), sel = tostring(if row == "c_to" then form.c_to else form.c_from) }
 		return true
-	elseif SEG_ROWS[row] then
+	elseif row == "c_outside" or row == "c_per" then
 		apply_choice(state, row, if row == "c_outside" then (if form.c_outside then "inside" else "outside") else (if form.c_per == "day" then "week" else "day"))
+		return true
+	elseif SEG_ROWS[row] then
+		-- Schedule / On event, This folder / Anywhere: Enter or space flips to the other one.
+		local values = choice_values(state, row)
+		local at = table.find(values, menu_current(form, row)) or 0
+		local nxt = values[at % #values + 1]
+		if nxt ~= nil then
+			apply_choice(state, row, nxt)
+		end
 		return true
 	elseif NOW_ROWS[row] then
 		check_now(state)
@@ -2610,6 +3026,16 @@ local function key_inner(state: State, k: Key): boolean?
 			end
 			apply_choice(state, row, values[j])
 			return true
+		elseif SEG_ROWS[row] and row ~= "c_outside" and row ~= "c_per" then
+			local values = choice_values(state, row)
+			local cur = menu_current(form, row)
+			local at = table.find(values, cur) or 0
+			local j = math.clamp(at + (if name == "left" then -1 else 1), 1, math.max(#values, 1))
+			if values[j] == nil or values[j] == cur then
+				return false
+			end
+			apply_choice(state, row, values[j])
+			return true
 		elseif SEG_ROWS[row] then
 			local want_second = name == "right"
 			if row == "c_outside" then
@@ -2659,6 +3085,8 @@ end
 
 function F.key(state: State, k: Key): boolean?
 	local form = state.form :: Form
+	-- the field the key opens takes the focus once the keys pause (C.follow_field)
+	state.typed_at = tern.now()
 	local pending = form.esc_at ~= nil
 	local handled = key_inner(state, k)
 	-- A key that clears the "esc again" prompt must redraw even when it does nothing else.

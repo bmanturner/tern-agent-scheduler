@@ -85,6 +85,9 @@ local v = manager.view(st, st.cx)
 manager.view(st, st.cx)
 local input = find(v.main, "input")
 assert(input ~= nil and input.p.key == "text" and input.p.text == "", "Name is a real input in the editor card")
+-- Tern drops a key that arrives while a field takes the focus: the field opened by a key waits for the keys to pause.
+assert(#frames == 0, "no focus while the keys come: " .. table.concat(frames, ","))
+fake.advance(C.FOCUS_QUIET_MS)
 assert(#frames == 1 and frames[1] == C.FIELD_ID, "the field is focused once: " .. table.concat(frames, ","))
 print("PASS a text row opens as a focused input in the editor card")
 
@@ -254,3 +257,42 @@ runner.changed()
 assert(live and rendered, "a mounted manager re-renders on changes")
 assert(st4.unmounted == true and st4.token == nil and renders[54] == before and table.find(runner.managers(), "54") == nil, "unmount unsubscribes and unregisters")
 print("PASS unmount unsubscribes the manager")
+
+-- ---------- typing straight onto a focused text row ----------
+-- The first key opens the row's card; the field takes the focus only once the keys pause (a key that arrives while
+-- it does is lost in Tern), so every key in the run reaches the key handler and lands in order.
+fake.advance(C.FOCUS_QUIET_MS) -- the managers above settle their own focus first
+frames = {}
+local st5 = manager.init(block_cx(55), { "new", "/home/u/proj" }, nil)
+local f5 = st5.form
+assert(f5.focus == "name" and f5.editing == nil, "Name focused, no card")
+manager.view(st5, st5.cx)
+local typed = "Find out why it fails"
+for i = 1, #typed do
+	local ch = string.sub(typed, i, i)
+	manager.key(st5, key(if ch == " " then "space" else ch, ch), st5.cx)
+	manager.view(st5, st5.cx) -- a render between keys, as Tern does
+	fake.advance(5)
+end
+assert(f5.editing ~= nil and f5.editing.row == "name" and f5.name.text == typed, "every key landed in order: " .. f5.name.text)
+assert(#frames == 0, "no focus while the keys come: " .. table.concat(frames, ","))
+fake.advance(C.FOCUS_QUIET_MS)
+assert(#frames == 1 and frames[1] == C.FIELD_ID, "then the field takes the focus once: " .. table.concat(frames, ","))
+manager.key(st5, key("enter"), st5.cx)
+manager.view(st5, st5.cx)
+assert(f5.editing == nil and f5.name.text == typed and frames[#frames] == "null", "Enter keeps the name and ends the focus")
+-- Enter then typing at once: the same wait, so the first keys after Enter aren't lost either.
+frames = {}
+manager.key(st5, key("down"), st5.cx)
+manager.key(st5, key("enter"), st5.cx)
+assert(f5.editing ~= nil and f5.editing.row == "prompt", "Enter opens the prompt")
+manager.view(st5, st5.cx)
+for _, ch in { "F", "i", "x", " ", "i", "t" } do
+	manager.key(st5, key(if ch == " " then "space" else ch, ch), st5.cx)
+	manager.view(st5, st5.cx)
+end
+assert(f5.prompt.text == "Fix it" and #frames == 0, "typed after Enter: " .. f5.prompt.text)
+fake.advance(C.FOCUS_QUIET_MS)
+assert(#frames == 1 and frames[1] == C.FIELD_ID, "then focused")
+F.cancel(st5)
+print("PASS keys typed onto a row or right after Enter land in order; the field takes the focus when they pause")

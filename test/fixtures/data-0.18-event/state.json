@@ -1,0 +1,76 @@
+{
+  "format": 1,
+  "inflight": [
+    "r_nightly1_1791986100_k3v9"
+  ],
+  "jobs": {
+    "j_docslnk1": {
+      "armed_at": 1788274800,
+      "cursor": 1788274800,
+      "failure_streak": 0,
+      "runs_total": 0
+    },
+    "j_nightly1": {
+      "armed_at": 1788274800,
+      "cursor": 1791961200,
+      "failure_streak": 0,
+      "last_run": {
+        "ended": 1791961777,
+        "reason": "Finished (no window was open to watch it).",
+        "reason_code": "ok_unobserved",
+        "run_id": "r_nightly1_1791961200",
+        "slot": 1791961200,
+        "started": 1791961204,
+        "state": "finished",
+        "summary": "All 415 tests passed."
+      },
+      "manager_history": {
+        "failed": false,
+        "latest": "r_nightly1_1791961200",
+        "pending": {
+          "failed": 0,
+          "missed": 0,
+          "ok": 1,
+          "skipped": 0,
+          "total": 1
+        },
+        "totals": {
+          "failed": 1,
+          "missed": 2,
+          "ok": 4,
+          "skipped": 1,
+          "total": 8
+        }
+      },
+      "next_run": 1792047600,
+      "runs_total": 5
+    },
+    "j_scriptg1": {
+      "armed_at": 1788274800,
+      "cursor": 1791982800,
+      "failure_streak": 0,
+      "next_run": 1792069200,
+      "runs_total": 0,
+      "watch": {
+        "conditions": {
+          "c": {
+            "check": {
+              "at": 1791982800,
+              "sig": "b9039200c6128695",
+              "tok": "queue-17"
+            }
+          }
+        },
+        "v": 1
+      }
+    },
+    "j_weekly01": {
+      "armed_at": 1788274800,
+      "cursor": 1791208800,
+      "failure_streak": 0,
+      "paused_reason": "user",
+      "runs_total": 0
+    }
+  },
+  "saved_at": 1791986130
+}

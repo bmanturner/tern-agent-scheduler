@@ -263,6 +263,22 @@ assert(#rows(dj) == rows7 and fake.read("/d/state.json") == state7, "nothing rec
 no_tmp_leftovers()
 print("PASS check_conditions calls the model and records nothing")
 
+-- 7b. an event run: the prompt says which event started it
+omp.text, omp.timed_out = "ANSWER: skip\nREASON: not now", false
+local ej = jobs.create({ name = "on-fail", prompt = "x", on = { event = "command", pattern = "make check" }, cwd = "/home/u/proj", only_when = { ask = { prompt = QUESTION } } }, "do it", "user", os.time())
+assert(ej ~= nil, "event job with an ask condition")
+local before7b = omp_calls()
+__mods.triggers.event({ kind = "command", pane = 4, line = "make check", status = 2, took_ms = 5000, cwd = "/home/u/proj", at = os.time() })
+settle_until(function()
+	return omp_calls() > before7b
+end, 60000)
+assert(prompts[#prompts]:find("- Started by: an event: `make check` failed in pane 4\n", 1, true), "the event in the prompt:\n" .. prompts[#prompts])
+settle_until(function()
+	local r = newest(ej)
+	return r ~= nil and r.state == "skipped"
+end, 60000)
+print("PASS an event run's AI check is told which event started it")
+
 -- 8. unload ends an AI check still running
 omp.timed_out = true
 local before8 = omp_calls()

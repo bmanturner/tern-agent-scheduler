@@ -12,3 +12,4 @@ PASS sv 2 round-trips the open edit and the caret
 PASS a v2 state read as 0.14 reads it still restores the form
 PASS 0.14 saved state restores and saves as v2
 PASS unmount unsubscribes the manager
+PASS keys typed onto a row or right after Enter land in order; the field takes the focus when they pause

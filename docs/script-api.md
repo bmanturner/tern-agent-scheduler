@@ -29,7 +29,8 @@ The request is one JSON object:
 | `format` | `1` |
 | `kind` | `"script_create"` |
 | `reply` | Required. Exactly 12 lowercase letters and digits; names the reply file. Make it unique per request: nothing checks, and a reused ID overwrites the earlier reply. |
-| `prompt`, `when`, `folder` | Required. What the agent should do, the schedule as you'd type it in the form, and the project folder (a full path or `~/…`). Your home folder itself is refused; pick a project folder. |
+| `prompt`, `when`, `folder` | Required. What the agent should do, the schedule as you'd type it in the form, and the project folder (a full path or `~/…`). Your home folder itself is refused; pick a project folder. A request with `on` leaves out `when`. |
+| `on` | Optional object, from 0.18: run the job on an event instead of a schedule, described below. A request can't have both `on` and `when`. Earlier versions refuse the field. |
 | `name` | Optional. When missing, it's made from the prompt's first five words, with `-2`, `-3` and so on added if that name is taken. |
 | `role` | Optional omp role, e.g. `@smol`; `@default` when missing. |
 | `quiet_ok` | Optional `true` or `false`: **Quiet when nothing to report**. |
@@ -59,6 +60,24 @@ Every key is optional, and an unknown key is refused like an unknown top-level f
 
 See [conditions.md](conditions.md) for how each condition behaves.
 
+### `on`
+
+The job runs each time the event happens on this computer, instead of on a schedule. Events that happen while Tern isn't running are lost; nothing catches up. An unknown key is refused.
+
+| Key | |
+| --- | --- |
+| `event` | Required. `"job"`: another job's run ended. `"command"`: a command finished in a terminal (needs Tern's shell integration). `"agent_done"`: an agent in a Tern pane finished. `"agent_needs_you"`: an agent in a Tern pane has been waiting for you for a minute. |
+| `job` | For `"job"`, required: the job it follows, by its ID or its name. Not the job itself, and not one that would close a loop of jobs following each other. |
+| `outcome` | For `"job"`: `"failed"`, `"finished"`, `"reported"` (finished and not quiet) or `"any"`. For `"command"`: `"failed"` (a non-zero exit), `"finished"` (exit 0) or `"any"`. For `"agent_done"`: `"failed"` (ended in an error), `"finished"` or `"any"`. |
+| `pattern` | For `"command"`, required: the command line to match, up to 200 bytes, with `*` as a wildcard, e.g. `npm test` or `pytest*`. |
+| `min_ms` | For `"command"`: only commands that took at least this many milliseconds. |
+| `scope` | Not for `"job"`. `"folder"` (the default): only events in the job's folder and the folders below it. `"anywhere"`: on the whole computer. |
+| `cooldown_s` | After a run starts, events for the job are skipped for this many seconds, 60 or more; 300 when missing. |
+
+```json
+"on": { "event": "command", "pattern": "npm test", "outcome": "failed" }
+```
+
 ## The reply
 
 On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `when`, `next` (text), `next_at` (unix seconds; missing for manual-only jobs), `folder`, `role`, `approval`, `only_when`, `quiet_ok` and `source`, and, from 0.16, `link`.
@@ -68,6 +87,7 @@ On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `wh
 | `link` | Optional. A link to the new job, `tern-tern-agent-scheduler:job/<job_id>`. Following it in Tern (for example as an OSC 8 hyperlink your tool prints in a pane) opens the job in the manager; it never runs or changes the job. Missing from older versions' replies. |
 | `max_cost`, `untrusted_project` | Only when the request set them, from 0.16: the spend cap as saved (rounded to cents), and `true`. |
 | `notify_results` | Only when it is on, from 0.17: `true`. |
+| `on` | Only for a job with an event trigger, from 0.18: the trigger as saved, with `job` as the followed job's ID. Its `when` is then the trigger in words, like ``When `npm test` fails in ~/app``, `next` is `on its event`, and `next_at` is missing. |
 
 To have a person review a job before it's created, write the same fields to a [job file](../README.md#job-files) instead.
 

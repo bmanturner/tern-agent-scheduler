@@ -1,0 +1,16 @@
+PASS validate: the shape of `on`, unknown keys refused, the followed job checked, no `when` needed
+PASS validate: a job can't follow itself, and a loop is refused with its names
+PASS requires lists `on`, the 0.12.3 marker is stored, older versions refuse it, and it switches to a schedule and back
+PASS a failing command in or below the folder starts one run after 30 s, with the first event and the count
+PASS trigger.md describes the event, cleaned and fenced, and the preamble points at it
+PASS events during the cooldown are skipped and noted, not run
+PASS min_ms, anywhere and /private/tmp match as they should
+PASS events from the plugin's own run panes are dropped
+PASS agent done/error match by outcome; needs-you counts only after a minute still waiting
+PASS after a job: reported means finished and not quiet, the depth passes on and stops at 3
+PASS a job's own events and test runs trigger nothing
+PASS paused jobs and Pause all skip events
+PASS Only when applies to event runs, and a skip starts no cooldown
+PASS an event run waits for the running-jobs limit like a scheduled one
+PASS the pending queue is saved in state.json and read back
+PASS no errors logged

@@ -1,0 +1,37 @@
+{
+  "bin_dirs": {},
+  "cap_wait_s": 600,
+  "catchup_spacing_s": 30,
+  "catchup_window_s": 10800,
+  "defaults": {
+    "after": "keep",
+    "approval": "yolo",
+    "catch_up": "within",
+    "focus": "keep",
+    "max_runtime_s": 1800,
+    "notify": "issues",
+    "overlap": "skip",
+    "pause_after_failures": 3,
+    "placement": {
+      "where": "session"
+    },
+    "role": "default",
+    "system_notification": true
+  },
+  "first_scheduled_toast_done": true,
+  "format": 1,
+  "keep_awake": false,
+  "last_looked": 1791961800,
+  "manager_layout": "timeline",
+  "manager_results": "fade",
+  "max_concurrent": 3,
+  "max_finished_panes": 5,
+  "max_jobs": 50,
+  "paused_all": false,
+  "retain_days": 90,
+  "retain_runs": 50,
+  "session_name": "Scheduled runs",
+  "show_next_in_status": true,
+  "time_format": "automatic",
+  "welcomed": true
+}

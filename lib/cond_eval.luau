@@ -10,6 +10,7 @@ local bins = require("./bins")
 local conditions = require("./conditions")
 local session_tail = require("./session_tail")
 local untrusted = require("./untrusted")
+local trigger_text = require("./trigger_text")
 
 local GIT_TIMEOUT_MS = 5000
 local CHECK_TIMEOUT_MS = 30000
@@ -746,6 +747,8 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 		started_by = "a check that doesn't start anything"
 	elseif opts.trigger == "manual" then
 		started_by = "Run now"
+	elseif opts.trigger == "event" then
+		started_by = "an event: " .. one_line(trigger_text.event(opts.event))
 	end
 	local last_line = "never ran"
 	local summary: string? = nil

@@ -317,18 +317,22 @@ local function only_when_problem(only_when: any): string?
 	return nil
 end
 
+-- `on`, Carly's event trigger: the host checks its fields (validate.luau).
+local ON_TYPE_TEXT = "on must be a table of fields, like {event=\"command\", pattern=\"npm test\", outcome=\"failed\"}."
+local BOTH_TEXT = "A job runs on a schedule (when) or on an event (on), not both. Pass one."
+
 local ADD_DOC =
-	"Creates a scheduled omp agent job, live at once: confirm with the user first, or pass draft=true to open the New job form filled in, for the user to review and save. Positional args or one table of named fields. The agent gets only `prompt`, runs unattended in `folder` and is told to work alone and end with a summary. `when`: `daily 09:00`, `weekdays 9am`, `every 2h` (min 5m), `in 30m`, `2026-10-14 15:00`, `manual`, or cron `0 9 * * 1-5`. `folder`: an existing folder (default: the focused pane's). `host`: an attached host's name. `role`: e.g. `@default` or `@smol`. Approval is the user's default, usually Hands-off (runs commands as the user). `quiet_ok=true`: a run with nothing to report ends silently. `notify_results=true`: notifies the user when a run reports something. `max_cost`: stops a run after about $X. `untrusted_project=true`: omp ignores the folder's own config and code. `only_when` e.g. {new_commits=true, branch=\"main\"}, {days=\"weekdays\", from=\"09:00\", to=\"18:00\"}, {ask=\"Only if PRs are open\"}."
+	"Creates an omp agent job, live at once: confirm with the user first, or pass draft=true to open the New job form filled in for the user to save. Positional or named args. The agent gets only `prompt`, runs unattended in `folder`, works alone and ends with a summary. `when`: `weekdays 9am`, `every 2h` (min 5m), `in 30m`, `2026-10-14 15:00`, `manual`, or cron `0 9 * * 1-5`. Or `on` instead, to run on an event: {event=\"command\", pattern=\"npm test\", outcome=\"failed\"}, {event=\"job\", job=\"nightly\"}, {event=\"agent_done\"}, {event=\"agent_needs_you\"}; scope=\"anywhere\": any folder. `folder`: default the focused pane's. `host`: an attached host's name. `role`: e.g. `@smol`. Approval is the user's default, usually Hands-off. `quiet_ok=true`: nothing to report ends silently. `notify_results=true`: notifies the user of results. `max_cost`: stops a run after about $X. `untrusted_project=true`: omp ignores the folder's config and code. `only_when` e.g. {new_commits=true, branch=\"main\"}, {ask=\"Only if PRs are open\"}."
 carly.ADD_DOC = ADD_DOC
 
 local EDIT_DOC =
-	"Changes one job. `name` is matched like job_run. `changes` fields: name, when (as in job_add), role, quiet_ok, notify_results, paused (true or false) apply at once, as do a lower or new max_cost and untrusted_project=true. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s, catch_up (\"within\", \"always\", \"skip\"), a higher max_cost, max_cost=false (no cap) and untrusted_project=false need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened and the job's link. `host`: an attached host's name, needed only when two hosts have a job of that name."
+	"Changes one job. `name` is matched like job_run. `changes` fields: name, when and on (as in job_add; one replaces the other, on=false goes back to `when`), role, quiet_ok, notify_results, paused (true or false) apply at once, as do a lower or new max_cost and untrusted_project=true. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s, catch_up (\"within\", \"always\", \"skip\"), a higher max_cost, max_cost=false (no cap) and untrusted_project=false need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened and the job's link. `host`: an attached host's name, needed only when two hosts have a job of that name."
 carly.EDIT_DOC = EDIT_DOC
 
 -- Carly gets the request context with every request, but reads export docs only through help(), whose
 -- output she can lose. So the routing rule and the call shape live here, after the status line.
 local GUIDE =
-	"For omp agent work in a folder (recurring, or over 3 min), use await(plugins[\"tern-agent-scheduler\"].job_add{prompt=\"...\", when=\"weekdays 9am\", folder=\"~/app\"}), not tern.carly.schedule. Jobs go live at once: confirm first, or pass draft=true. To run one when an agent finishes, watch on=\"agent_finished\" and call job_run."
+	"For omp agent work in a folder (recurring, or over 3 min), use await(plugins[\"tern-agent-scheduler\"].job_add{prompt=\"...\", when=\"weekdays 9am\", folder=\"~/app\"}), not tern.carly.schedule. Jobs go live at once: confirm first, or pass draft=true. To act when a command fails or an agent or job ends, pass on={...}, not a watch."
 carly.GUIDE = GUIDE
 
 -- The request context: the status line (or nothing) followed by GUIDE, at most CONTEXT_MAX bytes.
@@ -352,7 +356,7 @@ carly.DRAFT_TEXT = "Opened the New job form, filled in. Nothing is saved until t
 
 function carly.job_add(...: any): any
 	local a, cx, call = split_args(...)
-	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host", "max_cost", "untrusted_project", "draft", "notify_results" })
+	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host", "max_cost", "untrusted_project", "draft", "notify_results", "on" })
 	local name = str(a[1]) or ""
 	local prompt = a[2]
 	local when = str(a[3])
@@ -368,8 +372,12 @@ function carly.job_add(...: any): any
 	local untrusted: any = a[10]
 	local draft: any = a[11]
 	local notify_results: any = a[12]
+	local on: any = a[13]
 	if only_when ~= nil and type(only_when) ~= "table" then
 		return fail(call, "only_when must be a table of fields.")
+	end
+	if on ~= nil and type(on) ~= "table" then
+		return fail(call, ON_TYPE_TEXT)
 	end
 	if quiet_ok ~= nil and type(quiet_ok) ~= "boolean" then
 		return fail(call, "quiet_ok must be true or false.")
@@ -397,14 +405,24 @@ function carly.job_add(...: any): any
 	if #name > 200 then
 		return fail(call, "Names can be up to 40 characters.")
 	end
-	if not draft and (when == nil or when == "") then
-		return fail(call, "When should it run? Try “weekdays 9am”, “every 2h”, or a cron like 0 9 * * 1-5.")
-	end
 	if when ~= nil and when ~= "" then
-		local spec, hint = schedule.parse(when, os.time())
-		if spec == nil then
-			return fail(call, tostring(hint or ("Couldn't read “" .. when .. "”.")))
+		-- "after nightly-tests fails", "when npm test fails": an event trigger, as `on` would give it
+		local event, event_hint = schedule.parse_event(when)
+		if event ~= nil and on == nil then
+			on, when = commands.event_on(event), nil
+		elseif on ~= nil then
+			return fail(call, BOTH_TEXT)
+		elseif event_hint ~= nil then
+			return fail(call, tostring(event_hint))
+		else
+			local spec, hint = schedule.parse(when, os.time())
+			if spec == nil then
+				return fail(call, tostring(hint or ("Couldn't read “" .. when .. "”.")))
+			end
 		end
+	end
+	if not draft and (when == nil or when == "") and on == nil then
+		return fail(call, "When should it run? Try “weekdays 9am”, “every 2h”, or a cron like 0 9 * * 1-5, or pass `on` to run on an event.")
 	end
 	if only_when ~= nil then
 		local problem = only_when_problem(only_when)
@@ -437,6 +455,9 @@ function carly.job_add(...: any): any
 	if notify_results ~= nil then
 		payload.notify_results = notify_results
 	end
+	if on ~= nil then
+		payload.on = on
+	end
 
 	local pane_filter = if pane_host == "local" then "local" else pane_host_name
 	with_hosts(cx, call, host_name or (if folder == "" then pane_filter else nil), function(tcx, hosts)
@@ -465,6 +486,14 @@ function carly.job_add(...: any): any
 				return
 			end
 		end
+		-- An older one would refuse a job without a schedule, or open a form with no trigger.
+		if payload.on ~= nil then
+			local ok, version = commands.host_runs(t.target, commands.ON_EVENT_SINCE)
+			if not ok then
+				late_fail(call, commands.no_event_text(t.name, version))
+				return
+			end
+		end
 		-- An older Agent Scheduler would drop these: run the job without its limit, or open a bare form.
 		if (draft or payload.max_cost ~= nil or payload.untrusted_project ~= nil) and not knows_restrictions(t) then
 			local what = if draft then "open a draft" else "use max_cost or untrusted_project"
@@ -478,6 +507,9 @@ function carly.job_add(...: any): any
 			fields.prompt, fields.folder = nil, nil
 			if fields.when == "" then
 				fields.when = nil
+			end
+			if fields.on ~= nil then
+				fields.on = commands.resolve_on(t.snap, fields.on) -- the form takes the followed job's id
 			end
 			local folder_arg = if folder ~= "" then folder elseif same then pane_dir else ""
 			local ok, json = pcall((tern :: any).json.encode, fields)
@@ -668,6 +700,7 @@ local EDIT_KEYS: { [string]: string } = {
 	catch_up = "catch_up",
 	max_cost = "max_cost",
 	untrusted_project = "untrusted_project",
+	on = "on",
 }
 local EDIT_TYPES: { [string]: string } = {
 	name = "string",
@@ -684,6 +717,7 @@ local EDIT_TYPES: { [string]: string } = {
 	catch_up = "string",
 	max_cost = "number", -- or false to clear it
 	untrusted_project = "boolean",
+	on = "table", -- or false to go back to a schedule (with `when`)
 }
 
 -- Carly's `changes` as job_edit fields, or nil and what's wrong.
@@ -700,13 +734,17 @@ function carly.edit_changes(t: any): ({ [string]: any }?, string?)
 	for _, k in keys do
 		local field = EDIT_KEYS[k]
 		if field == nil then
-			return nil, string.format("Unknown field “%s” in changes. Use name, when, role, quiet_ok, notify_results, paused, prompt, folder, approval, only_when, max_runtime_s, catch_up, max_cost or untrusted_project.", k)
+			return nil, string.format("Unknown field “%s” in changes. Use name, when, on, role, quiet_ok, notify_results, paused, prompt, folder, approval, only_when, max_runtime_s, catch_up, max_cost or untrusted_project.", k)
 		end
 		local v = t[k]
 		local want = EDIT_TYPES[field]
 		if field == "max_cost" then
 			if v ~= false and (type(v) ~= "number" or not (v > 0) or v == math.huge) then
 				return nil, "max_cost must be a number of dollars above 0, or false to remove the cap."
+			end
+		elseif field == "on" then
+			if v ~= false and type(v) ~= "table" then
+				return nil, ON_TYPE_TEXT
 			end
 		elseif type(v) ~= want then
 			return nil, if want == "boolean" then k .. " must be true or false." else string.format("%s must be a %s.", k, want)
@@ -725,9 +763,21 @@ function carly.edit_changes(t: any): ({ [string]: any }?, string?)
 		out.role = (string.gsub(out.role, "^@", ""))
 	end
 	if type(out.when) == "string" then
-		local spec, hint = schedule.parse(out.when, os.time())
-		if spec == nil then
-			return nil, tostring(hint or ("Couldn't read “" .. out.when .. "”."))
+		local event, event_hint = schedule.parse_event(out.when)
+		if event ~= nil then
+			if out.on ~= nil then
+				return nil, BOTH_TEXT
+			end
+			out.on, out.when = commands.event_on(event), nil
+		elseif type(out.on) == "table" then
+			return nil, BOTH_TEXT
+		elseif event_hint ~= nil then
+			return nil, tostring(event_hint)
+		else
+			local spec, hint = schedule.parse(out.when, os.time())
+			if spec == nil then
+				return nil, tostring(hint or ("Couldn't read “" .. out.when .. "”."))
+			end
 		end
 	end
 	if out.only_when ~= nil then
@@ -775,6 +825,13 @@ function carly.job_edit(...: any): any
 			local ok, version = commands.host_runs(host.target, commands.NOTIFY_RESULTS_SINCE)
 			if not ok then
 				late_fail(call, commands.no_notify_text(host.name, version))
+				return
+			end
+		end
+		if changes.on ~= nil then
+			local ok, version = commands.host_runs(host.target, commands.ON_EVENT_SINCE)
+			if not ok then
+				late_fail(call, commands.no_event_text(host.name, version))
 				return
 			end
 		end
@@ -855,18 +912,18 @@ function carly.register()
 	}, carly.jobs_list)
 
 	tern.carly.export("job_add", {
-		sig = "(name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}",
+		sig = "(name: string?, prompt: string, when: string?, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?, on: {event: string, job: string?, outcome: string?, pattern: string?, min_ms: number?, scope: string?, cooldown_s: number?}?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}",
 		doc = fit(ADD_DOC),
 	}, carly.job_add)
 
 	tern.carly.export("job_edit", {
-		sig = "(name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}",
+		sig = "(name: string, changes: {name: string?, when: string?, on: ({[string]: any} | false)?, role: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}",
 		doc = fit(EDIT_DOC),
 	}, carly.job_edit)
 
 	tern.carly.export("job_run", {
 		sig = "(name: string, host: string?) -> {text: string, link: string?}",
-		doc = fit("Runs a scheduled job now, with its saved settings. " .. NAME_DOC .. " Fails with the reason if the job is already running, needs fixing or all jobs are paused. Returns text \"Starting\" once Agent Scheduler has taken it (the run starts within a few seconds) and the job's link; job_runs shows how it went. To run a job when something happens, schedule your own watch with tern.carly.schedule (on = \"agent_finished\" or \"command_finished\") whose prompt calls job_run. Your watches stay yours; Agent Scheduler's jobs are separate from your Scheduled tasks."),
+		doc = fit("Runs a scheduled job now, with its saved settings. " .. NAME_DOC .. " Fails with the reason if the job is already running, needs fixing or all jobs are paused. Returns text \"Starting\" once Agent Scheduler has taken it (the run starts within a few seconds) and the job's link; job_runs shows how it went. For work each time a command fails, an agent finishes or another job ends, prefer a job with `on` (job_add) to a watch of your own that calls job_run. Your watches stay yours; Agent Scheduler's jobs are separate from your Scheduled tasks."),
 	}, carly.job_run)
 
 	tern.carly.export("job_runs", {

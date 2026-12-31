@@ -26,6 +26,7 @@ local cond_eval = require("./cond_eval")
 local reopen = require("./reopen")
 local host_widget = require("./host_widget")
 local keepawake = require("./keepawake")
+local triggers = require("./triggers")
 
 type Run = { [string]: any }
 type RT = {
@@ -68,6 +69,7 @@ local CONFIG_BLOCKS: { [string]: boolean } = {
 	omp_too_old = true,
 }
 local CLOSE_DELAY_S = 5
+local OWN_PANE_GRACE_S = 3600 -- a finished run's pane stays open; its late agent events are still the run's
 local ROLE_FIRE_CACHE_S = 60 -- LA §6: at fire time a role list older than this is re-read
 local WELCOME_HOLD_MS = 60000
 local HOUSEKEEPING_S = 3600
@@ -78,6 +80,7 @@ local S = {
 	runs = {} :: { [string]: Run },
 	rt = {} :: { [string]: RT },
 	by_block = {} :: { [string]: string },
+	ended_blocks = {} :: { [string]: number }, -- panes of runs that ended, and until when their events are still ours
 	subs = {} :: { [number]: () -> () },
 	next_token = 1,
 	managers = {} :: { string },
@@ -365,6 +368,30 @@ local function record_outcome(run: Run)
 		-- not counted (interrupted, data_unwritable, tern_missing): still host-visible
 		alert(run, state, clip(tostring(run.reason ~= "" and run.reason or state), 120))
 	end
+	if run.trigger == "event" and run.started == nil then
+		local why = triggers.why(state, code)
+		if why ~= nil then
+			triggers.run_skipped(run, why, wall())
+			S.pub_dirty = true
+		end
+	end
+	-- "After a job" triggers: a failed or timed-out run failed, a finished one finished (quiet) or reported something;
+	-- a run started by a job event passes its chain depth on (lib/triggers.luau stops chains at MAX_DEPTH)
+	local outcome = if state == "failed" or state == "timed_out"
+		then "failed"
+		elseif state == "finished" then (if run.outcome_flag == "quiet" then "finished" else "reported")
+		else nil
+	if outcome ~= nil then
+		triggers.event({
+			kind = "job",
+			job_id = job.id,
+			run_id = run.run_id,
+			outcome = outcome,
+			summary = run.summary,
+			depth = tonumber(run.chain_depth) or 0,
+			at = wall(),
+		})
+	end
 	jobs.save_state()
 end
 
@@ -415,6 +442,13 @@ local function on_terminal(run: Run)
 	S.rt[id] = nil
 	if run.block ~= nil then
 		S.by_block[tostring(run.block)] = nil
+		local now = wall()
+		for b, untl in pairs(S.ended_blocks) do
+			if untl <= now then
+				S.ended_blocks[b] = nil
+			end
+		end
+		S.ended_blocks[tostring(run.block)] = now + OWN_PANE_GRACE_S
 	end
 	local list = jobs.inflight()
 	for i = #list, 1, -1 do
@@ -1201,7 +1235,7 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 			table.insert(others, r)
 		end
 	end
-	cond_eval.evaluate(job, { dry = false, trigger = run.trigger, slot = run.slot, now = wall(), others = others }, function(v: any)
+	cond_eval.evaluate(job, { dry = false, trigger = run.trigger, event = run.trigger_event, slot = run.slot, now = wall(), others = others }, function(v: any)
 		local id = tostring(run.run_id)
 		if S.runs[id] == nil or run.state ~= "scheduled" then
 			return
@@ -1349,9 +1383,13 @@ local function remove_inflight(id: string)
 	end
 end
 
--- Persist a new run before anything acts on it (claim-then-act). nil when the claim could not be written.
-local function claim(job: { [string]: any }, run_id: string, trigger: string, slot: number, now: number, focus_override: string?): Run?
+-- Persist a new run before anything acts on it (claim-then-act). nil when the claim could not be written. `extra`:
+-- more fields of the record (an event run's trigger_event and chain_depth).
+local function claim(job: { [string]: any }, run_id: string, trigger: string, slot: number, now: number, focus_override: string?, extra: { [string]: any }?): Run?
 	local run = ledger.new(job, { run_id = run_id, trigger = trigger, slot = slot, now = now, focus_override = focus_override })
+	for k, v in pairs(extra or {}) do
+		run[k] = v
+	end
 	table.insert(jobs.inflight(), run_id)
 	S.runs[run_id] = run
 	S.rt[run_id] = {}
@@ -1401,8 +1439,8 @@ local function due_scan(now: number)
 		table.insert(list, j)
 	end
 	for _, job in ipairs(list) do
-		if job.enabled == false or job.schedule.kind == "manual" then
-			continue
+		if job.enabled == false or not jobs.timed(job) then
+			continue -- Manual only and event jobs have no due times, catch-up or missed runs
 		end
 		local st = jobs.state(job.id)
 		local view = jobs.policy_view(job)
@@ -1476,7 +1514,7 @@ local function next_due(): number
 		S.min_dirty = false
 		local m = math.huge
 		for _, job in ipairs(jobs.list()) do
-			if job.enabled ~= false and job.schedule.kind ~= "manual" then
+			if job.enabled ~= false and jobs.timed(job) then
 				local n = tonumber(jobs.state(job.id).next_run)
 				if n ~= nil and n < m then
 					m = n
@@ -2164,6 +2202,11 @@ function pump()
 		end
 		drop_deleted()
 		if S.ready then
+			-- event triggers: matched, debounced and claimed here, then started below like a due slot
+			if triggers.pump(now) then
+				S.pub_dirty = true
+				S.sub_dirty = true
+			end
 			advance_scheduled(now)
 			relaunch_orphans()
 		end
@@ -2251,7 +2294,7 @@ function runner.changed()
 	S.cap_check_due = true -- settings (max_finished_panes) may have changed
 	for _, job in ipairs(jobs.list()) do
 		local st = jobs.state(job.id)
-		if job.enabled ~= false and st.next_run == nil and job.schedule.kind ~= "manual" and st.done ~= true then
+		if job.enabled ~= false and st.next_run == nil and jobs.timed(job) and st.done ~= true then
 			st.next_run = jobs.next_run(job, now)
 		end
 	end
@@ -2904,6 +2947,26 @@ function runner.load()
 			pcall(store.drain, 1000, nil)
 		end)
 	end)
+	-- Event triggers (lib/triggers.luau): events from the plugin's own run panes are dropped, and a matched event
+	-- claims a run with trigger "event" that then goes the way of a scheduled one.
+	triggers.configure({
+		own_pane = function(pane: number): boolean
+			local key = string.format("%.0f", pane)
+			if S.by_block[key] ~= nil then
+				return true
+			end
+			local untl = S.ended_blocks[key]
+			return untl ~= nil and untl > wall()
+		end,
+		start = function(job: { [string]: any }, event: { [string]: any }, depth: number): string?
+			local t = wall()
+			local run = claim(job, ids.manual_run_id(job.id, t), "event", t, t, nil, {
+				trigger_event = event,
+				chain_depth = if depth > 0 then depth else nil,
+			})
+			return if run ~= nil then tostring(run.run_id) else nil
+		end,
+	})
 	S.last_house = now
 	housekeeping(now)
 	bins.resolve(settings, function()

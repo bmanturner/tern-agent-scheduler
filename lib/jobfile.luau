@@ -7,6 +7,7 @@
 local const = require("./const")
 local conditions = require("./conditions")
 local intents = require("./intents")
+local ops = require("./ops")
 
 local jobfile = {}
 
@@ -87,6 +88,8 @@ function jobfile.read(path: string): ({ [string]: any }?, string?)
 	if out.folder == nil or (type(out.folder) == "string" and string.match(out.folder, "^%s*$") ~= nil) then
 		out.folder = dir_of(path)
 	end
+	-- an event trigger may name the job it follows; the form takes its id
+	out.on = ops.resolve_on(out.on)
 	return out, nil
 end
 
