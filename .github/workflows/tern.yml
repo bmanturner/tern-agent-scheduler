@@ -1,7 +1,7 @@
 # The checks that need a real Tern: test/scenarios in headless Tern (light and dark), and the `types` and
 # `css-vars` checks of `bun run check`, which skip without the `tern` command. Runs on the Tern version the
 # plugin is built and tested on (`min_tern_version` in plugin.toml, which `bun run check` keeps equal to
-# TESTED_TERN). Separate from test.yml so the fast job never waits on it.
+# TESTED_TERN), on macOS and on Linux. Separate from test.yml so the fast job never waits on it.
 name: tern
 
 on:
@@ -13,6 +13,10 @@ on:
 concurrency:
   group: tern-${{ github.ref }}
   cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash # -eo pipefail: `bun run … | tee` fails when bun does
 
 jobs:
   scenarios:
@@ -61,4 +65,63 @@ jobs:
             /private/tmp/tas-tern-*/logs/
             /private/tmp/tas-tern-*/out/
             /private/tmp/tas-tern-*/scen/
+          if-no-files-found: ignore
+
+  # The same on Linux, so its code paths (notify-send, systemd-inhibit, the XDG autostart entry, XDG data paths) run in
+  # a real Tern too, then test/e2e.ts in an isolated daemon under bubblewrap. zsh: the scenarios' and e2e's SHELL;
+  # mesa-vulkan-drivers: lavapipe, the software renderer headless Tern draws with (without it: "no GPU adapter");
+  # libnotify-bin: notify-send, which e2e replaces with a stub that logs the banners.
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # e2e upgrades from a release tag
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q zsh mesa-vulkan-drivers libnotify-bin bubblewrap
+          # Ubuntu's AppArmor profile for /usr/bin/notify-send would confine e2e's stub put in its place.
+          if [ -e /etc/apparmor.d/notify-send ]; then sudo apparmor_parser -R /etc/apparmor.d/notify-send; fi
+      - name: Install Tern
+        run: |
+          version=$(sed -n 's/^min_tern_version = "\(.*\)"$/\1/p' plugin.toml)
+          test -n "$version"
+          curl -fsSL https://stencil.so/tern.sh | TERN_INSTALL_DIR="$RUNNER_TEMP/tern-app" TERN_BIN_DIR="$RUNNER_TEMP/tern-bin" sh -s -- --version "$version"
+          echo "$RUNNER_TEMP/tern-bin" >> "$GITHUB_PATH"
+          installed=$("$RUNNER_TEMP/tern-bin/tern" --version)
+          echo "$installed"
+          case "$installed" in "tern $version "*) ;; *) echo "expected tern $version"; exit 1 ;; esac
+      - name: Checks that need Tern
+        run: |
+          bun run check | tee "$RUNNER_TEMP/check.log"
+          if grep -E '^skip (types|css-vars):' "$RUNNER_TEMP/check.log"; then exit 1; fi
+      - name: Scenarios
+        run: bun run test:tern
+      - name: End-to-end, upgrading from the previous release
+        run: |
+          current=v$(sed -n 's/^version = "\(.*\)"$/\1/p' plugin.toml)
+          export TAS_OLD_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -vx "$current" | head -n 1)
+          test -n "$TAS_OLD_TAG"
+          bun run test:e2e | tee "$RUNNER_TEMP/e2e.log"
+          if grep "^SKIP the notice's banner" "$RUNNER_TEMP/e2e.log"; then exit 1; fi
+      - name: Upload kept output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tern-linux
+          path: |
+            /tmp/tas-tern-*/stdout.txt
+            /tmp/tas-tern-*/stderr.txt
+            /tmp/tas-tern-*/logs/
+            /tmp/tas-tern-*/out/
+            /tmp/tas-tern-*/scen/
+            /tmp/tas-e2e-*/logs/
+            /tmp/tas-e2e-*/daemon.*.out
+            /tmp/tas-e2e-*/omp-calls.log
+            /tmp/tas-e2e-*/notify-calls.log
+            /tmp/tas-e2e-*/cfg/plugin-data/
           if-no-files-found: ignore

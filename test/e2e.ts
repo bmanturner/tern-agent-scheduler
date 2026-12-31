@@ -5,13 +5,17 @@
 // Isolation: everything lives under a temp root in /tmp: the daemon's socket and state (TERN_DAEMON_SOCKET,
 // TERN_CONFIG_DIR), its logs (STENCIL_LOG_DIR), HOME, TMPDIR, the XDG_* dirs, omp's agent dir (PI_CODING_AGENT_DIR) and
 // a ZDOTDIR holding only an empty .zshrc (a zsh with no startup files at all gets no Tern shell integration, so no
-// command events), so neither the daemon nor its panes read your ~/.omp, your logins or your shell profile. No
+// command events) and a .zshenv that skips Ubuntu's global compinit, so neither the daemon nor its panes read your
+// ~/.omp, your logins or your shell profile. No
 // variable of the caller's reaches them (API keys only with TAS_E2E_REAL_OMP=1). On macOS the daemon, its panes and the
 // `tern` commands this runs go through sandbox-exec: no writes under your home folder, no reads of ~/.omp, no
 // connection to the live daemon's socket, no osascript or open (no desktop banners), and, unless TAS_E2E_REAL_OMP=1,
-// no network and no omp but the stub. It refuses to start when its socket isn't inside the temp root or is the live
-// daemon's. On exit, Ctrl-C or a kill it stops that daemon and every process whose command line holds the temp root,
-// and nothing else. The temp root is deleted when no step fails, else kept and printed.
+// no network and no omp but the stub. On Linux they go through bubblewrap (bwrap, required there): the whole system
+// read-only but the temp root, ~/.omp and the live daemon's socket hidden, notify-send replaced by a stub that logs its
+// arguments (so the notice step can read the banner), xdg-open hidden, and, unless TAS_E2E_REAL_OMP=1, no network
+// (a network namespace of its own) and no omp but the stub. It refuses to start when its socket isn't inside the temp
+// root or is the live daemon's. On exit, Ctrl-C or a kill it stops that daemon and every process whose command line
+// holds the temp root, and nothing else. The temp root is deleted when no step fails, else kept and printed.
 //
 // omp: by default the stub test/e2e/omp (free, offline, deterministic), through the plugin's omp_path setting.
 // TAS_E2E_REAL_OMP=1 runs the real omp (TAS_E2E_OMP, else `omp` on PATH) for the runs that finish, with the pinned
@@ -27,7 +31,7 @@
 // Each step prints PASS, FAIL, SKIP (can't be checked here, and why) or PEND (waits on work that hasn't landed, and
 // what); any FAIL exits 1. TERN_BIN picks the tern binary (default: `tern` on PATH); TAS_OLD_TAG the release to upgrade
 // from (default: the newest v* tag).
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
 import { $ } from "bun";
@@ -91,10 +95,16 @@ const agentDir = mk("agent");
 const sock = at("d.sock");
 const callsLog = at("omp-calls.log");
 const stub = join(stubDir, "omp");
+const notifyLog = at("notify-calls.log");
+const notifyStub = at("notify-send");
 
 // ---------- isolation, checked before anything starts ----------
 
-const liveSockets = [process.env.TERN_DAEMON_SOCKET, join(userHome, "Library/Application Support/Tern/daemon.sock")];
+const liveSockets = [
+	process.env.TERN_DAEMON_SOCKET,
+	join(userHome, "Library/Application Support/Tern/daemon.sock"),
+	join(process.env.XDG_CONFIG_HOME || join(userHome, ".config"), "tern", "daemon.sock"),
+];
 if (process.env.XDG_RUNTIME_DIR) liveSockets.push(join(process.env.XDG_RUNTIME_DIR, "tern", "daemon.sock"));
 const live = liveSockets.filter((s): s is string => !!s);
 // realpath fails on a socket itself, so only its folder is resolved.
@@ -106,6 +116,9 @@ const refuse = (why: string) => {
 if (!/^\/(private\/)?tmp\/tas-e2e-[^/]+$/.test(box) || dirname(sock) !== box) refuse(`the daemon socket ${sock} isn't inside a temp root under /tmp.`);
 if (live.some((s) => s === sock || canon(s) === sock)) refuse(`${sock} is the live daemon's socket.`);
 if (existsSync(sock)) refuse(`${sock} already exists.`);
+const linux = process.platform === "linux";
+const bwrap = linux ? Bun.which("bwrap") : null;
+if (linux && !bwrap) refuse("bwrap (bubblewrap) isn't installed: on Linux it keeps the daemon off your home folder, your live daemon and the network.");
 
 const env: Record<string, string> = {
 	HOME: home,
@@ -146,8 +159,32 @@ const SANDBOX = [
 				`(deny process-exec (literal "/usr/local/bin/omp") (literal "/opt/homebrew/bin/omp") (literal ${q(join(userHome, ".local/bin/omp"))}) (subpath ${q(join(userHome, "Library/Application Support/Tern/omp"))}))`,
 			]),
 ].join("\n");
+// Linux: everything read-only but the temp root (and /dev), then what must stay out of reach hidden: a folder under an
+// empty tmpfs, a file under /dev/null (a socket there refuses connections, a program won't run).
+const hide = (p: string) => (!existsSync(p) ? [] : statSync(p).isDirectory() ? ["--tmpfs", p] : ["--ro-bind", "/dev/null", p]);
+const NOTIFY_SEND = ["/usr/bin/notify-send", "/usr/local/bin/notify-send"].filter((p) => existsSync(p));
+const BWRAP = [
+	"--ro-bind", "/", "/",
+	"--dev-bind", "/dev", "/dev",
+	"--bind", box, box,
+	...hide(join(userHome, ".omp")),
+	...live.flatMap(hide),
+	...NOTIFY_SEND.flatMap((p) => ["--ro-bind", notifyStub, p]),
+	...["/usr/bin/xdg-open", "/usr/local/bin/xdg-open"].flatMap(hide),
+	...(real
+		? []
+		: [
+				"--unshare-net",
+				...["/usr/local/bin/omp", "/usr/bin/omp", join(userHome, ".local/bin/omp"), join(userHome, ".local/share/tern/omp")].flatMap(hide),
+			]),
+	"--",
+];
 const sandboxed = (argv: string[]) =>
-	process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") ? ["/usr/bin/sandbox-exec", "-p", SANDBOX, ...argv] : argv;
+	bwrap
+		? [bwrap, ...BWRAP, ...argv]
+		: process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")
+			? ["/usr/bin/sandbox-exec", "-p", SANDBOX, ...argv]
+			: argv;
 
 // ---------- processes ----------
 
@@ -173,7 +210,7 @@ async function waitFor(test: () => boolean | Promise<boolean>, ms: number, every
 
 function pidsUnderBox(): { pid: number; cmd: string }[] {
 	const out: { pid: number; cmd: string }[] = [];
-	for (const line of Bun.spawnSync(["/bin/ps", "-axww", "-o", "pid=,command="]).stdout.toString().split("\n")) {
+	for (const line of Bun.spawnSync(["/bin/ps", "-A", "-ww", "-o", "pid=,command="]).stdout.toString().split("\n")) {
 		const m = line.trim().match(/^(\d+)\s+(.*)$/);
 		if (m && m[2].includes(box) && Number(m[1]) !== process.pid) out.push({ pid: Number(m[1]), cmd: m[2] });
 	}
@@ -385,7 +422,10 @@ async function newTab(dir: string, argv: string[] = []): Promise<string> {
 async function shellTab(dir: string): Promise<string> {
 	const block = await newTab(dir);
 	const w = await tern(["wait", block, "--until", "prompt", "--timeout", "20"], 30_000);
-	if (w.code !== 0) throw new Error(`pane ${block} showed no integrated shell prompt (tern wait exited ${w.code}: ${said(w)})`);
+	if (w.code !== 0) {
+		const screen = (await tern(["capture", block])).stdout.trim().slice(-300);
+		throw new Error(`pane ${block} showed no integrated shell prompt (tern wait exited ${w.code}: ${said(w)}); its screen: ${JSON.stringify(screen)}`);
+	}
 	return block;
 }
 
@@ -412,10 +452,28 @@ try {
 	}
 	copyFileSync(join(repo, "test", "e2e", "omp"), stub);
 	await $`chmod +x ${stub}`.quiet();
+	// The tern binary under test where the plugin looks for it on Linux, as Tern's installer links it there
+	// (lib/platform.luau's tern_paths; macOS finds /Applications/Tern.app first).
+	mkdirSync(join(home, ".local", "bin"), { recursive: true });
+	symlinkSync(realpathSync(ternBin), join(home, ".local", "bin", "tern"));
+	// Linux's banners: notify-send's arguments, one call per line (bwrap puts this over notify-send).
+	writeFileSync(notifyStub, `#!/bin/sh\nprintf '%s\\037' "$@" >> ${q(notifyLog)}\nprintf '\\n' >> ${q(notifyLog)}\n`);
+	await $`chmod +x ${notifyStub}`.quiet();
+	let bannerWhyNot = "";
+	if (linux && NOTIFY_SEND.length === 0) bannerWhyNot = "notify-send isn't installed (libnotify-bin), so the plugin posts no banner here";
+	else if (linux) {
+		Bun.spawnSync(sandboxed([NOTIFY_SEND[0], "e2e-probe"]), { env, cwd: project, timeout: 10_000 });
+		if (!(existsSync(notifyLog) && readFileSync(notifyLog, "utf8").includes("e2e-probe")))
+			bannerWhyNot = `the notify-send stub doesn't run in place of ${NOTIFY_SEND[0]}: an AppArmor profile for that path (Ubuntu's notify-send) confines it; \`sudo apparmor_parser -R /etc/apparmor.d/notify-send\` lifts it until the next boot`;
+		rmSync(notifyLog, { force: true });
+	}
 	// For the event jobs: zsh panes get Tern's shell integration (an empty .zshrc of their own), a command that fails
 	// with output the run must never see, and a pane where an agent reports working and then done (OSC 7501), in its
 	// folder (OSC 7).
 	writeFileSync(join(env.ZDOTDIR, ".zshrc"), "# test/e2e.ts: no startup files of yours\n");
+	// Ubuntu's /etc/zsh/zshrc runs compinit, which under bwrap (where root's files belong to nobody) stops at an
+	// "insecure directories" question instead of showing the prompt.
+	writeFileSync(join(env.ZDOTDIR, ".zshenv"), "skip_global_compinit=1\n");
 	writeFileSync(join(stubDir, "e2e-fail"), '#!/bin/bash\necho "E2E-PANE-OUTPUT $*"\nexit 3\n');
 	writeFileSync(
 		join(stubDir, "e2e-agent"),
@@ -568,13 +626,29 @@ try {
 		await waitFor(() => ended(runOf(notifyJob.job_id)), waitMs, 1000);
 		const r = runOf(notifyJob.job_id);
 		check(r?.state === "finished", `run ${r?.state}: ${r?.reason ?? ""}`);
-		// With no window attached the host posts the banner itself (osascript, which the sandbox stops), so its title
-		// and text can't be read here; the run's record says it was sent, once per (run, transition).
+		// With no window attached the host posts the banner itself (osascript on macOS, which the sandbox stops, so its
+		// title and text can't be read there; Linux's banner is the next step). The run's record says it was sent, once
+		// per (run, transition).
 		check(real ? r.summary : r.summary === "Stub run notify finished.", `summary ${JSON.stringify(r.summary)}`);
 		check(r.notified?.result, `no result notice sent for ${r.run_id} (notified: ${JSON.stringify(r.notified)})`);
 		const plain = runOf(basic.job_id);
 		check(!plain?.notified?.result, "the run without notify_results sent a result notice too");
 	});
+
+	if (linux && bannerWhyNot) report("the notice's banner goes through notify-send", "SKIP", bannerWhyNot);
+	else if (linux)
+		await step("the notice's banner goes through notify-send", async () => {
+			if (notifyMissing) throw new Pending("this checkout refuses notify_results");
+			// the host posts it once no window has answered for notify.FALLBACK_S (10 s)
+			const title = "Agent Scheduler · e2e-notify has something to report";
+			const calls = () => (existsSync(notifyLog) ? readFileSync(notifyLog, "utf8").split("\n").filter((l) => l) : []).map((l) => l.split("\x1f"));
+			await waitFor(() => calls().some((c) => c[2] === title), 30_000);
+			const banner = calls().find((c) => c[2] === title);
+			check(banner, `notify-send never posted ${JSON.stringify(title)} (calls: ${JSON.stringify(calls())})`);
+			check(banner[0] === "--app-name=Agent Scheduler" && banner[1] === "--", `notify-send got ${JSON.stringify(banner)}`);
+			check(real ? banner[3] : banner[3] === "Stub run notify finished.", `the banner's text is ${JSON.stringify(banner[3])}`);
+			check(!calls().some((c) => c[2]?.includes("e2e-basic has something")), "e2e-basic, without notify_results, posted a result banner");
+		});
 
 	// An event run: started by the event, finished, and the only one of its job.
 	const eventRun = async (j: Reply, what: string) => {

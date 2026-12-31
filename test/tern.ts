@@ -3,7 +3,10 @@
 // TERN_CONFIG_DIR, a daemon socket that doesn't exist, system paths only, and an empty ZDOTDIR so Tern's
 // login-shell PATH probe never reads your ~/.zshrc (and never finds your omp). No TERN_* variable from
 // the caller reaches Tern, so running this from a Tern pane can't touch the live session.
-// On macOS the run is wrapped in sandbox-exec so the plugin can't post desktop banners or open Finder.
+// On macOS the run is wrapped in sandbox-exec so the plugin can't post desktop banners or open Finder. On Linux the
+// environment alone keeps it off the desktop: with no DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS or
+// XDG_RUNTIME_DIR, notify-send and xdg-open find no session. Headless Tern there needs a GPU or Mesa's software
+// renderer (lavapipe, Debian/Ubuntu: mesa-vulkan-drivers); STENCIL_GPU and STENCIL_GPU_API pass through to pick one.
 // Fails on a non-zero exit, a plugin load/handler/budget/style sheet error in stderr or tern-shot.log,
 // or a `compare` that differs. Temp dirs are kept (and printed) on failure, deleted on success.
 // Usage: bun test/tern.ts [name…]   (names filter test/scenarios by substring)
@@ -94,6 +97,7 @@ const env: Record<string, string> = {
 	SHELL: "/bin/zsh",
 	ZDOTDIR: zdot,
 };
+for (const k of ["STENCIL_GPU", "STENCIL_GPU_API"]) if (process.env[k]) env[k] = process.env[k];
 let argv = [bin, "plugin", "test", root, ...files, "--out", out];
 if (process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec")) argv = ["/usr/bin/sandbox-exec", "-p", SANDBOX, ...argv];
 
