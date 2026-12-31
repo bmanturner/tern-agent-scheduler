@@ -9,11 +9,14 @@ The plugin states one Tern version: the one it was most recently built and teste
 - `README.md`, the "Built and tested on Tern X" line under Install.
 - `tern.d.luau`: regenerate with `tern plugin types .`.
 
-Then run `bun run test` and `bun run check`, and name the version in the next `CHANGELOG.md` entry. `bun run check` fails when the README line, `min_tern_version` or a version in `tern.d.luau` differs from `TESTED_TERN`, when `tern.d.luau` differs from what the installed Tern writes, or when the code spells a Tern version instead of reading the constant.
+Then run `bun run test` and `bun run check`, and name the version in the next `CHANGELOG.md` entry. CI's Tern job installs the version in `min_tern_version`, so it follows the bump. `bun run check` fails when the README line, `min_tern_version` or a version in `tern.d.luau` differs from `TESTED_TERN`, when `tern.d.luau` differs from what the installed Tern writes, or when the code spells a Tern version instead of reading the constant.
 
 ## Releasing
 
-`tern plugin install` clones the tip of `main`, so whatever lands on `main` reaches users on their next update. Keep `main` releasable and CI (`.github/workflows/test.yml`) green.
+`tern plugin install` clones the tip of `main`, so whatever lands on `main` reaches users on their next update. Keep `main` releasable and CI green. CI has two workflows, on pushes to `main` and on pull requests:
+
+- `test.yml` (Ubuntu, fast): `bun run test` and `bun run check`; its `types` and `css-vars` checks skip there, having no Tern.
+- `tern.yml` (macOS, about two minutes of job time): installs Tern at `min_tern_version` with `https://stencil.so/tern.sh --version`, runs `bun run check` and fails if `types` or `css-vars` skips, then `bun run test:tern` (every scenario, `{{OLD}}` the wrapper's default v0.12.3) and the scenarios that load `{{OLD}}` again with `TAS_OLD_TAG` set to the newest `v*` tag other than `plugin.toml`'s version. On failure it uploads the kept output (stdout, stderr, `tern-shot.log`, the shots, the templated scenarios) as the `tern-scenarios` artifact.
 
 1. Bump `version` in `plugin.toml` (semver; Tern only displays it).
 2. Add a `CHANGELOG.md` section for it: user-facing changes under Added, Changed and Fixed, and the Tern version it was built and tested on. Call out anything users must act on.

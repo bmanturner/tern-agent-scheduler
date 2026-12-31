@@ -1,0 +1,62 @@
+# The checks that need a real Tern: test/scenarios in headless Tern (light and dark), and the `types` and
+# `css-vars` checks of `bun run check`, which skip without the `tern` command. Runs on the Tern version the
+# plugin is built and tested on (`min_tern_version` in plugin.toml, which `bun run check` keeps equal to
+# TESTED_TERN). Separate from test.yml so the fast job never waits on it.
+name: tern
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tern-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scenarios:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # {{OLD}} extracts release tags
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Install Tern
+        run: |
+          version=$(sed -n 's/^min_tern_version = "\(.*\)"$/\1/p' plugin.toml)
+          test -n "$version"
+          curl -fsSL https://stencil.so/tern.sh | TERN_INSTALL_DIR="$RUNNER_TEMP/tern-app" sh -s -- --version "$version"
+          mkdir -p "$RUNNER_TEMP/tern-bin"
+          ln -s "$RUNNER_TEMP/tern-app/Tern.app/Contents/MacOS/tern" "$RUNNER_TEMP/tern-bin/tern"
+          echo "$RUNNER_TEMP/tern-bin" >> "$GITHUB_PATH"
+          installed=$("$RUNNER_TEMP/tern-bin/tern" --version)
+          echo "$installed"
+          case "$installed" in "tern $version "*) ;; *) echo "expected tern $version"; exit 1 ;; esac
+      - name: Checks that need Tern
+        run: |
+          bun run check | tee "$RUNNER_TEMP/check.log"
+          if grep -E '^skip (types|css-vars):' "$RUNNER_TEMP/check.log"; then exit 1; fi
+      - name: Scenarios
+        run: bun run test:tern
+      - name: Scenarios loading {{OLD}} on the previous release
+        run: |
+          current=v$(sed -n 's/^version = "\(.*\)"$/\1/p' plugin.toml)
+          export TAS_OLD_TAG=$(git tag -l 'v*' --sort=-v:refname | grep -vx "$current" | head -n 1)
+          test -n "$TAS_OLD_TAG"
+          echo "TAS_OLD_TAG=$TAS_OLD_TAG"
+          bun run test:tern $(grep -l '{{OLD}}' test/scenarios/*.txt | xargs -n 1 basename | sed 's/\.txt$//')
+      - name: Upload scenario output
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tern-scenarios
+          path: |
+            /private/tmp/tas-tern-*/stdout.txt
+            /private/tmp/tas-tern-*/stderr.txt
+            /private/tmp/tas-tern-*/logs/
+            /private/tmp/tas-tern-*/out/
+            /private/tmp/tas-tern-*/scen/
+          if-no-files-found: ignore
