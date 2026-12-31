@@ -14,11 +14,13 @@ local cron = require("./cron")
 local const = require("./const")
 local jobs = require("./jobs")
 local bins = require("./bins")
+local roles = require("./roles")
 local runner = require("./runner")
 local platform = require("./platform")
 local keepawake = require("./keepawake")
 local cond_eval = require("./cond_eval")
 local R = require("./mgr_run")
+local K = require("./mgr_keys")
 
 local S = {}
 
@@ -43,37 +45,38 @@ local PRESETS: { Preset } = {
 	{ id = "manual", label = "Manual only", phrase = "manual" },
 }
 
-type HelpRow = { keys: { string }, text: string }
+-- `cmd`: a manager key command (lib/mgr_keys.luau), shown with the key in effect; else fixed `keys`.
+type HelpRow = { keys: { string }?, cmd: string?, text: string }
 
 -- Keys as the dock writes them: lowercase as typed, a capital means shift (P is shift+p, p is the prompt file).
 local HELP_JOB: { HelpRow } = {
-	{ keys = { "r" }, text = "Run now" },
-	{ keys = { "e" }, text = "Edit" },
-	{ keys = { "space" }, text = "Pause or resume" },
-	{ keys = { "c" }, text = "Duplicate" },
-	{ keys = { "i" }, text = "Check its conditions now" },
-	{ keys = { "p" }, text = "Edit its prompt file" },
-	{ keys = { "h" }, text = "History" },
-	{ keys = { "o" }, text = "Open its run terminal" },
-	{ keys = { "x" }, text = "Stop its running run" },
-	{ keys = { "dd" }, text = "Delete (any other key cancels)" },
-	{ keys = { "u" }, text = "Undo a delete, for 10 s" },
+	{ cmd = "manager-run-now", text = "Run now" },
+	{ cmd = "manager-edit", text = "Edit" },
+	{ cmd = "manager-pause", text = "Pause or resume" },
+	{ cmd = "manager-duplicate", text = "Duplicate" },
+	{ cmd = "manager-check", text = "Check its conditions now" },
+	{ cmd = "manager-prompt", text = "Edit its prompt file" },
+	{ cmd = "manager-history", text = "History" },
+	{ cmd = "manager-open-run", text = "Open its run terminal" },
+	{ cmd = "manager-stop", text = "Stop its running run" },
+	{ cmd = "manager-delete", text = "Delete (any other key cancels)" },
+	{ cmd = "manager-undo", text = "Undo a delete, for 10 s" },
 }
 
 local HELP_MOVE: { HelpRow } = {
 	{ keys = { "j", "k" }, text = "Move the selection (or ↑ ↓)" },
 	{ keys = { "g", "G" }, text = "First or last job" },
-	{ keys = { "enter" }, text = "Open the job, or the terminal of a run that needs you" },
-	{ keys = { "a" }, text = "Jump to a run that needs you" },
+	{ cmd = "manager-open", text = "Open the job, or the terminal of a run that needs you" },
+	{ cmd = "manager-needs-you", text = "Jump to a run that needs you" },
 	{ keys = { "esc" }, text = "Back" },
 }
 
 local HELP_ALL: { HelpRow } = {
-	{ keys = { "n" }, text = "New job" },
-	{ keys = { "s" }, text = "Mark all results seen" },
-	{ keys = { "P" }, text = "Pause or resume all jobs" },
-	{ keys = { "," }, text = "Settings" },
-	{ keys = { "?" }, text = "This help" },
+	{ cmd = "manager-new-job", text = "New job" },
+	{ cmd = "manager-mark-seen", text = "Mark all results seen" },
+	{ cmd = "manager-pause-all", text = "Pause or resume all jobs" },
+	{ cmd = "manager-settings", text = "Settings" },
+	{ cmd = "manager-help", text = "This help" },
 }
 
 -- Picker helpers ----------------------------------------------------------------------------------------
@@ -95,7 +98,8 @@ end
 local function role_list(state: State): ({ string }, string?)
 	local form = state.form
 	if form ~= nil and form.roles ~= nil and #form.roles > 0 then
-		return form.roles, nil
+		-- omp's internal roles only when the form opened with one (an existing job keeps its role)
+		return roles.picker(form.roles, { tostring(form.orig.role), tostring(form.orig.c_ask_role) }), nil
 	end
 	if form ~= nil and form.roles_err ~= nil then
 		return FALLBACK_ROLES, "Couldn't read your omp roles. Showing the usual ones."
@@ -115,7 +119,7 @@ local function preset_detail(phrase: string?): string
 	if rec == nil then
 		return ""
 	elseif rec.kind == "manual" then
-		return "runs when you press r"
+		return "runs when you press " .. K.word("manager-run-now", "Run now")
 	elseif rec.kind == "once" then
 		return "next " .. C.abs(rec.run_at or now)
 	elseif rec.kind == "interval" then
@@ -443,8 +447,12 @@ local function help_group(key: string, title: string, rows: { HelpRow }): Node
 	local items: { Node } = {}
 	for _, r in rows do
 		local caps: { Node } = {}
-		for _, k in r.keys do
+		local keys = if r.cmd ~= nil then K.help_keys(r.cmd) else r.keys or {}
+		for _, k in keys do
 			table.insert(caps, ui.el("kbd", { text = k }))
+		end
+		if #keys == 0 then
+			table.insert(caps, ui.el("span", { text = "No key" }))
 		end
 		table.insert(items, ui.el("dt", {}, caps))
 		table.insert(items, ui.el("dd", { text = r.text }))
@@ -470,7 +478,7 @@ local function help_node(_state: State, _sheet: Sheet): Node
 			ui.el("p", { text = C.NO_WINDOW }),
 		}),
 	}, C.with(ui.row({
-		C.text({ ui.span("Most of these are also buttons under the list.", "muted") }, "note"),
+		C.text({ ui.span("Most of these are also buttons under the list. Change the keys in Settings › Keyboard.", "muted") }, "note"),
 		C.action_button("Close", { "esc" }, "quiet", "help_close", "close"),
 	}), { role = "tas.help-foot" }), nil, "help_close")
 end
@@ -810,8 +818,8 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 				}, panes, tostring(const.MAX_FINISHED_PANES)),
 				with_default({
 					id = "catchup_window_s",
-					label = "If your " .. platform.machine() .. " was asleep",
-					hint = "How late a missed run can be and still start when you're back. Later ones are recorded as missed.",
+					label = "Catch up missed runs within", -- Tern's prefs rows lowercase "Mac" in a label
+					hint = "How late a run missed while your " .. platform.machine() .. " was asleep can be and still start when you're back. Later ones are recorded as missed.",
 					warning = warn.catchup_window_s,
 					control = number_control(sheet, "catchup_window_s", window_h, { unit = "h", labels = CATCHUP_LABELS }),
 				}, window_h, "3 h"),

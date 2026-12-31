@@ -107,7 +107,7 @@ do
   { "runs", "focus", "Bring to front when it starts" },
   { "limits", "max_concurrent", "Jobs running at once" },
   { "limits", "max_finished_panes", "Finished run tabs to keep" },
-  { "limits", "catchup_window_s", "If your Mac was asleep" },
+  { "limits", "catchup_window_s", "Catch up missed runs within" },
   { "limits", "keep_awake", "Keep awake during runs" },
   { "setup", "omp_path", "omp" },
   { "setup", "data", "Data folder" },

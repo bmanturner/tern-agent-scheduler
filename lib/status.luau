@@ -10,6 +10,7 @@ local timefmt = require("./timefmt")
 -- host's snapshot (wsnap.sync_all), then the view. Nothing here runs at load time.
 
 local const = require("./const")
+local deeplink = require("./deeplink")
 local wsnap = require("./wsnap")
 local fmt = require("./fmt")
 local link = require("./link")
@@ -114,31 +115,10 @@ function status.card_key(card: { WidgetCardRow }?): string
 	return table.concat(parts, "\2")
 end
 
--- Card rows link their text to a run or a job (`href`): `tern-tern-agent-scheduler:run/<run_id>` opens the run like
--- its Open button, `…:job/<job_id>` opens the job in a manager. Tern hands a click on one to the window's
--- `tern.route.link` (lib/commands.luau), which asks this for the kind and id; nil for any other URL, so other
--- plugins' links and malformed ones are left alone.
-local LINK_PREFIX = "tern-" .. const.PLUGIN_ID .. ":"
-function status.card_link(url: any): (string?, string?)
-	if type(url) ~= "string" or string.sub(url, 1, #LINK_PREFIX) ~= LINK_PREFIX then
-		return nil, nil
-	end
-	local rest = string.sub(url, #LINK_PREFIX + 1)
-	local run = string.match(rest, "^run/(r_[%w_]+)$")
-	if run ~= nil then
-		return "run", run
-	end
-	local job = string.match(rest, "^job/(j_[a-z0-9]+)$")
-	if job ~= nil then
-		return "job", job
-	end
-	return nil, nil
-end
-
--- A row's link to run or job `id`; nil when the id isn't one status.card_link takes back.
+-- Card rows link their text to a run or a job (`href`, lib/deeplink.luau, with no host: the card's own host): the run
+-- opens like its Open button, the job in a manager, through the window's `tern.route.link` (lib/routes.luau).
 local function card_href(kind: string, id: any): string?
-	local url = LINK_PREFIX .. kind .. "/" .. tostring(id)
-	return if status.card_link(url) == kind then url else nil
+	return deeplink.build(kind, id)
 end
 
 -- True while this window draws the widget itself (from this machine's snapshot); otherwise the card shown is the
@@ -370,7 +350,7 @@ end
 -- meter of its time limit), the next runs, and recent outcomes (unseen failures, then a spark strip per job). The
 -- card is narrow, so rows have no label: the tone says which kind a row is and the text stays short. A row's text
 -- links to its run or job. Rows only carry ids the snapshot gave; status.card_intent maps a button click back to an
--- intent, status.card_link a link.
+-- intent, deeplink.parse a link.
 local function build_card(
 	snap: { [string]: any },
 	out: View,
@@ -631,6 +611,11 @@ function status.chord(cx: WindowCx, cmd: string, now: number): string?
 	end
 	local c = (hit :: ChordRead).chord
 	return if c ~= "" then c else nil
+end
+
+-- Forgets the chords read, so the next status.chord reads the keys in effect again (after settings change).
+function status.forget_chords()
+	chords = {}
 end
 
 -- "Press <chord> to <does>.", or with no key in effect the palette command `title` and where to bind one.

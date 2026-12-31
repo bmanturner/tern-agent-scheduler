@@ -1068,7 +1068,7 @@ tern = {
 		spawn = function(argv, opts)
 			local result = respond(argv, opts)
 			next_pid += 1
-			local child = { pid = next_pid, killed = nil, ended = false }
+			local child = { pid = next_pid, killed = nil, ended = false, argv = argv }
 			local hanging = result.timed_out == true
 			local function finish(status, stderr)
 				if child.ended then
@@ -1094,6 +1094,7 @@ tern = {
 				if self.ended then
 					error("child ended")
 				end
+				self.stdin_closed = true
 			end
 			function child.kill(self, signal)
 				if self.ended then

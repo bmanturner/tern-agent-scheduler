@@ -89,10 +89,7 @@ assert(#opened == n0 + 2, "no selection opens nothing")
 print("PASS Files button and New job from selection open a prefilled form")
 
 -- Every command has a hint for Settings › Keyboard.
-local n_cmds = 0
 for id, def in defs do
-	n_cmds += 1
 	assert(type(def.description) == "string" and def.description ~= "", "no description on " .. id)
 end
-assert(n_cmds == 8, "eight commands, got " .. n_cmds)
-print("PASS all 8 commands have a description")
+print("PASS every command has a description")

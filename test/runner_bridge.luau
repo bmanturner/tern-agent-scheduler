@@ -209,7 +209,7 @@ assert(backups() == names[2] .. "," .. names[3] .. ",0.12.4-" .. t_fresh, "three
 print("PASS Start fresh moves the damaged files into backups/")
 
 -- 5. A job that requires a feature this version doesn't know needs fixing and never runs; edits keep `requires`.
-assert(next(validate.KNOWN_FEATURES) == nil, "0.12.4 knows no features")
+assert(validate.KNOWN_FEATURES.probe == nil, "this version doesn't know the probe feature")
 validate.KNOWN_FEATURES.probe = true -- as a later version that knows the feature would
 local J3, J4, J5, J6 = "j_aaaaaaa3", "j_aaaaaaa4", "j_aaaaaaa5", "j_aaaaaaa6"
 fake.write("/d/jobs.json", tern.json.encode({ format = 1, seq = 6, jobs = {

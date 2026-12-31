@@ -6,9 +6,13 @@
 
 local const = require("./const")
 local link = require("./link")
+local routes = require("./routes")
 local status = require("./status")
 local wsnap = require("./wsnap")
 local platform = require("./platform")
+local schedule = require("./schedule")
+local timefmt = require("./timefmt")
+local K = require("./mgr_keys")
 
 local commands = {}
 
@@ -416,6 +420,347 @@ local function change_job(cx: WindowCx)
 	)
 end
 
+-- Open a job…, Pause or resume a job… --------------------------------------------------------------------
+
+local function no_jobs(cx: WindowCx)
+	cx:toast("info", "No jobs yet", "Open the manager to add one.")
+end
+
+local function open_job(cx: WindowCx)
+	local items = all_job_items()
+	if #items == 0 then
+		return no_jobs(cx)
+	end
+	cx:pick({ items = items, placeholder = "Open which job?", icon = "open", action = "open" }):next(function(job, _err, cx2)
+		if job == nil or cx2 == nil then
+			return
+		end
+		-- A job that can't be read has no details; the list shows it under Needs fixing.
+		commands.open_manager_on(cx2, job.host, if job.invalid == true then { "list", "" } else { "job", "", tostring(job.job_id) })
+	end)
+end
+
+-- Items for "Pause or resume a job…": the job pickers' items, each saying what picking it does.
+function commands.pause_items(): { PickItem }
+	local items = all_job_items()
+	for _, it in items do
+		if it.invalid == true then
+			it.detail = "Needs fixing in the manager"
+		else
+			it.detail = (if it.enabled then "Pause · " else "Resume · ") .. tostring(it.when)
+			it.icon = if it.enabled then "pause" else "play"
+		end
+	end
+	return items
+end
+
+local function pause_or_resume_job(cx: WindowCx)
+	local items = commands.pause_items()
+	if #items == 0 then
+		return no_jobs(cx)
+	end
+	cx:pick({ items = items, placeholder = "Pause or resume which job?", icon = "pause", action = "choose" }):next(
+		function(job, _err, cx2)
+			if job == nil or cx2 == nil then
+				return
+			end
+			if job.invalid == true then
+				cx2:toast("info", tostring(job.label) .. " needs fixing", "Open the manager to fix it.")
+				return
+			end
+			commands.send_edit(cx2, job, { enabled = not job.enabled })
+		end
+	)
+end
+
+-- Recent runs…, Stop a run… ------------------------------------------------------------------------------
+
+-- A run's state as the widget card words it.
+local RUN_WORD: { [string]: string } = {
+	scheduled = "starting",
+	launching = "starting",
+	running = "running",
+	needs_input = "needs you",
+	finished = "ok",
+	failed = "failed",
+	timed_out = "timed out",
+	blocked = "blocked",
+	skipped = "skipped",
+	missed = "missed",
+	cancelled = "stopped",
+}
+
+local RUN_ICON: { [string]: string } = {
+	needs_input = "bell",
+	running = "play",
+	finished = "check",
+	failed = "x-circle",
+	timed_out = "x-circle",
+	blocked = "x-circle",
+}
+
+-- "16:00", or with the weekday when it isn't within a day.
+local function clock_text(at: any, now: number): string?
+	local t = tonumber(at)
+	if t == nil then
+		return nil
+	end
+	local ok, text = pcall(timefmt.date, if math.abs(now - t) < 86400 then "%H:%M" else "%a %H:%M", t)
+	return if ok and type(text) == "string" then text else nil
+end
+
+-- Items for the run pickers: each host's runs in flight, then (with `ended`) its recent ended runs, newest first as
+-- the snapshot lists them. Grouped by host when there are several, else as in progress and recent.
+function commands.run_items_for(hosts: { HostSnap }, ended: boolean, now: number): { PickItem }
+	local grouped = #hosts > 1
+	local items: { PickItem } = {}
+	local function add(h: HostSnap, r: any, live: boolean)
+		if type(r) ~= "table" or type(r.run_id) ~= "string" then
+			return
+		end
+		local state = tostring(r.state)
+		local word = RUN_WORD[state] or state
+		local at = clock_text(if live then (r.since or r.started) else r.ended, now)
+		table.insert(items, {
+			label = tostring(r.job_name or "Deleted job"),
+			detail = if at == nil then word elseif live then word .. " since " .. at else word .. " · " .. at,
+			group = if grouped then h.name elseif live then "In progress" else "Recent",
+			icon = RUN_ICON[state] or "clock",
+			run_id = r.run_id,
+			host = h.target,
+		})
+	end
+	for _, h in hosts do
+		for _, r in list_of(h.snap, "inflight") do
+			add(h, r, true)
+		end
+		if ended then
+			for _, r in list_of(h.snap, "recent") do
+				add(h, r, false)
+			end
+		end
+	end
+	return items
+end
+
+-- Opens the picked run the way the widget card's Open does.
+local function recent_runs(cx: WindowCx)
+	local items = commands.run_items_for(commands.ok_hosts(), true, os.time())
+	if #items == 0 then
+		cx:toast("info", "No runs yet", "A job's runs show here once it has run.")
+		return
+	end
+	cx:pick({ items = items, placeholder = "Open which run?", icon = "history", action = "open" }):next(function(run, _err, cx2)
+		if run == nil or cx2 == nil then
+			return
+		end
+		local label = tostring(run.label)
+		link.send(cx2, run.host, "open_run", { run_id = run.run_id }, function(reply, rcx)
+			refused(rcx or cx2, reply, label)
+		end)
+	end)
+end
+
+-- The confirmation "Stop a run…" asks, worded as the manager's.
+function commands.stop_confirm_items(): { PickItem }
+	return {
+		{ label = "Stop run", detail = "Closes the run's terminal. Its record stays, and Open run can resume the session.", icon = "stop", stop = true },
+		{ label = "Keep it running", icon = "play", stop = false },
+	}
+end
+
+local function stop_a_run(cx: WindowCx)
+	local items = commands.run_items_for(commands.ok_hosts(), false, os.time())
+	if #items == 0 then
+		cx:toast("info", "Nothing is running")
+		return
+	end
+	cx:pick({ items = items, placeholder = "Stop which run?", icon = "stop", action = "choose" }):next(function(run, _err, cx2)
+		if run == nil or cx2 == nil then
+			return
+		end
+		local name = tostring(run.label)
+		cx2:pick({ items = commands.stop_confirm_items(), placeholder = "Stop " .. name .. "?", icon = "stop", action = "choose" }):next(
+			function(choice, _err2, cx3)
+				if choice == nil or cx3 == nil or choice.stop ~= true then
+					return
+				end
+				link.send(cx3, run.host, "stop_run", { run_id = run.run_id }, function(reply, rcx)
+					local c = rcx or cx3
+					if reply.ok == true then
+						c:toast("success", "Stopped " .. name)
+					else
+						c:toast("error", "Couldn't stop " .. name, tostring(reply.error or "It may have just finished."))
+					end
+				end)
+			end
+		)
+	end)
+end
+
+-- Quick add… ---------------------------------------------------------------------------------------------
+
+local QUICK_EXAMPLE = "weekdays 9am: review open PRs"
+local QUICK_SEND_MS = 15000
+
+local function trim(s: string): string
+	return string.match(s, "^%s*(.-)%s*$") or ""
+end
+
+-- Splits a Quick add line, "<when>: <what to do>", at the first colon followed by a space (so "9:30: …" keeps its
+-- time), else at the first colon not followed by a digit. Returns when and prompt, or nil and why; nil and nil for
+-- a blank line.
+function commands.parse_quick(text: string, now: number): (string?, string?)
+	local line = trim(text)
+	if line == "" then
+		return nil, nil
+	end
+	local when, prompt = string.match(line, "^(.-):%s+(.+)$")
+	if when == nil then
+		when, prompt = string.match(line, "^(.-):(%D.*)$")
+	end
+	if when == nil and string.sub(line, -1) == ":" then
+		when, prompt = string.sub(line, 1, -2), ""
+	end
+	if when == nil or prompt == nil then
+		return nil, "Write when it runs, a colon, then what the agent should do: " .. QUICK_EXAMPLE .. "."
+	end
+	when, prompt = trim(when), trim(prompt)
+	if when == "" then
+		return nil, "When should it run? Put it before the colon: " .. QUICK_EXAMPLE .. "."
+	elseif prompt == "" then
+		return nil, "Write what the agent should do after the colon: " .. QUICK_EXAMPLE .. "."
+	end
+	local spec, hint = schedule.parse(when, now)
+	if spec == nil then
+		return nil, tostring(hint or ("Couldn't read “" .. when .. "”."))
+	end
+	return when, prompt
+end
+
+-- What the toast says under "Added <name>": when it runs, where, and how to open it.
+function commands.added_text(reply: any, host_name: string?): string
+	local where = tostring(reply.folder or "")
+	if host_name ~= nil then
+		where ..= " on " .. host_name
+	end
+	local next_text = if type(reply.next_at) == "number" then ", next " .. tostring(reply.next) else ""
+	return string.format("%s%s, in %s. Open it with “Agent Scheduler: Open a job…”.", tostring(reply.when or ""), next_text, where)
+end
+
+-- One line, `weekdays 9am: review open PRs`, saved at once as a job in the focused pane's folder on its host, with
+-- Carly's job_add defaults (its name from the prompt, @default, the default approval and limits).
+local function quick_add(cx: WindowCx)
+	local host, host_name, cwd = commands.focused_target(cx)
+	if cwd == "" then
+		cx:toast("error", "Couldn't add a job", "Focus a terminal in the job's folder, then try again.")
+		return
+	end
+	local folder_name = string.match(cwd, "([^/]+)/*$") or cwd
+	cx:prompt({ placeholder = QUICK_EXAMPLE .. " · runs in " .. folder_name, icon = "plus", action = "add" }):next(
+		function(text, _err, cx2)
+			if type(text) ~= "string" or cx2 == nil then
+				return
+			end
+			local when, prompt_or_why = commands.parse_quick(text, os.time())
+			if when == nil then
+				if prompt_or_why ~= nil then
+					cx2:toast("error", "Couldn't add the job", prompt_or_why)
+				end
+				return
+			end
+			local payload = { when = when, prompt = prompt_or_why, folder = cwd }
+			link.send(cx2, host, "quick_create", payload, function(reply, rcx)
+				local c = rcx or cx2
+				if reply.code == "timeout" then
+					c:toast("error", "Couldn't add the job", "Agent Scheduler didn't answer in time. The job may still have been added; check the manager.")
+				elseif reply.ok ~= true then
+					c:toast("error", "Couldn't add the job", tostring(reply.error or "Agent Scheduler couldn't create the job."))
+				else
+					c:toast("success", "Added " .. tostring(reply.name), commands.added_text(reply, if host ~= "local" then host_name else nil))
+				end
+			end, { timeout_ms = QUICK_SEND_MS })
+		end
+	)
+end
+
+-- Manager keys -------------------------------------------------------------------------------------------
+
+-- The keys in effect for the manager's key commands, as lib/mgr_keys.luau's K.set_bound reads them (JSON).
+function commands.bound_keys(cx: WindowCx): string
+	local now = os.time()
+	local out: { [string]: string } = {}
+	for _, c in K.COMMANDS do
+		out[c.id] = status.chord(cx, "plugin." .. const.PLUGIN_ID .. "." .. c.id, now) or ""
+	end
+	return tern.json.encode(out)
+end
+
+-- Tells manager pane `pane` (default: the focused pane) which keys are in effect, so its keycaps and help name them.
+-- Anything else is left alone.
+function commands.send_keys(cx: WindowCx, pane: number?)
+	local ok, err = pcall(function()
+		local target = pane or cx.session:focused()
+		if target == nil then
+			return
+		end
+		local info = cx.session:pane(target)
+		if info == nil or info.block ~= const.MANAGER_KIND then
+			return
+		end
+		cx.session:event(target, { ev = "action", id = K.EVENT_ID, act = K.ACT_BOUND, value = commands.bound_keys(cx) })
+	end)
+	if not ok then
+		tern.log.debug("tern-agent-scheduler: manager keys not sent", err)
+	end
+end
+
+-- Sends command `id`'s key to the focused manager (the command only runs while one has focus).
+local function manager_key(id: string): (WindowCx) -> ()
+	return function(cx: WindowCx)
+		local ok, err = pcall(function()
+			local pane = cx.session:focused()
+			if pane ~= nil then
+				cx.session:event(pane, { ev = "action", id = K.EVENT_ID, act = K.ACT_KEY, value = id })
+			end
+		end)
+		if not ok then
+			tern.log.warn("tern-agent-scheduler: manager key " .. id, err)
+		end
+	end
+end
+
+local function register_manager_keys()
+	for _, c in K.COMMANDS do
+		tern.command({
+			id = c.id,
+			title = c.title,
+			description = c.description,
+			icon = c.icon,
+			group = K.GROUP,
+			block = const.MANAGER_KIND,
+			keys = { c.chord },
+			run = manager_key(c.id),
+		})
+	end
+	local okf, ferr = pcall(tern.on, "focus", function(ev: any, cx: WindowCx)
+		commands.send_keys(cx, ev.pane)
+	end)
+	local oks, serr = pcall(tern.on, "settings_changed", function(_ev: any, cx: WindowCx)
+		status.forget_chords()
+		commands.send_keys(cx, nil)
+	end)
+	if not okf or not oks then
+		tern.log.debug("tern-agent-scheduler: manager keys not followed", ferr, serr)
+	end
+	-- A manager focused before this window half (re)loaded.
+	tern.timer(0, function(cx: WindowCx?)
+		if cx ~= nil then
+			commands.send_keys(cx, nil)
+		end
+	end)
+end
+
 -- Reloads only this plugin (`tern plugin reload <id>`); without a tern binary, every plugin.
 local function reload_plugin(cx: WindowCx)
 	local bin: string? = nil
@@ -501,6 +846,46 @@ function commands.register()
 		run = change_job,
 	})
 	tern.command({
+		id = "recent-runs",
+		title = "Recent runs…",
+		description = "Pick a recent or running run and open it",
+		icon = "history",
+		group = GROUP,
+		run = recent_runs,
+	})
+	tern.command({
+		id = "open-job",
+		title = "Open a job…",
+		description = "Pick a job and open it in the manager",
+		icon = "open",
+		group = GROUP,
+		run = open_job,
+	})
+	tern.command({
+		id = "pause-job",
+		title = "Pause or resume a job…",
+		description = "Pick a job to pause, or a paused one to resume",
+		icon = "pause",
+		group = GROUP,
+		run = pause_or_resume_job,
+	})
+	tern.command({
+		id = "stop-run",
+		title = "Stop a run…",
+		description = "Pick a run in progress and stop it",
+		icon = "stop",
+		group = GROUP,
+		run = stop_a_run,
+	})
+	tern.command({
+		id = "quick-add",
+		title = "Quick add…",
+		description = "Add a job from one line, like “weekdays 9am: review open PRs”, in the focused pane's folder",
+		icon = "plus",
+		group = GROUP,
+		run = quick_add,
+	})
+	tern.command({
 		id = "go-to-needs-you",
 		title = "Go to run that needs you",
 		description = "Open the oldest run that needs you",
@@ -532,6 +917,7 @@ function commands.register()
 	if not okf then
 		tern.log.warn("tern-agent-scheduler: Files button not registered", ferr)
 	end
+	register_manager_keys()
 	-- A button on the widget's hover card, while this window draws the widget itself (this machine's).
 	local okw, werr = pcall(tern.on, "widget_action", function(ev: WidgetActionEvent, cx: WindowCx): boolean
 		local kind, payload = status.card_intent(ev)
@@ -547,46 +933,8 @@ function commands.register()
 		tern.log.debug("tern-agent-scheduler: no widget_action event", werr)
 	end
 
-	-- 0.15 (WidgetCard): a link on the widget's hover card (a row's text): the run, as its Open button, or the job in a
-	-- new manager. The card shown is this window's own (this machine's) or the focused pane's host's, so the link goes
-	-- to that host. Any other URL is left to Tern and other plugins.
-	local function card_host(cx: WindowCx, pane: number): any
-		if status.draws_widget() then
-			return "local"
-		end
-		local okh, list = pcall(function()
-			return cx.hosts:list()
-		end)
-		if okh and type(list) == "table" then
-			for _, h in list do
-				if type(h.panes) == "table" and table.find(h.panes, pane) ~= nil then
-					return if h.kind == "remote" then h.id else "local"
-				end
-			end
-		end
-		local cur = current_host(cx)
-		return if cur ~= nil and cur.kind == "remote" then cur.id else "local"
-	end
-	local okl, lerr = pcall(function()
-		tern.route.link(function(req: LinkRequest, cx: WindowCx): RouteDecision?
-			local kind, id = status.card_link(req.url)
-			if kind == nil or id == nil then
-				return nil
-			end
-			local host = card_host(cx, req.pane)
-			if kind == "run" then
-				link.send(cx, host, "open_run", { run_id = id }, function(reply, rcx)
-					refused(rcx or cx, reply, "Agent Scheduler")
-				end)
-			else
-				commands.open_manager_on(cx, host, { "job", "", id })
-			end
-			return { handled = true }
-		end)
-	end)
-	if not okl then
-		tern.log.debug("tern-agent-scheduler: no link route", lerr)
-	end
+	-- This plugin's links (widget card rows, Carly's and script replies) and job files (lib/routes.luau).
+	routes.register({ open_manager_on = commands.open_manager_on, current_host = current_host })
 end
 
 return commands

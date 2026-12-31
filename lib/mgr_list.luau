@@ -20,6 +20,7 @@ local cond_eval = require("./cond_eval")
 local T = require("./mgr_timeline")
 local D = require("./mgr_detail")
 local H = require("./mgr_history")
+local K = require("./mgr_keys")
 local L = {}
 
 type State = C.State
@@ -531,24 +532,24 @@ local function row_badges(state: State, row: Row?, model: Model): { Node }
 	end
 	if row ~= nil and row.kind ~= "invalid" then
 		local job: any = row.job
-		add("Open", { "enter" }, "details", job.id, "primary")
-		add("Run now", { "r" }, "run", job.id)
-		add("Edit", { "e" }, "edit", job.id)
-		add(if job.enabled == false then "Resume" else "Pause", { "space" }, "pause", job.id)
-		if state.cx.cols >= 110 then add("Duplicate", { "c" }, "duplicate", job.id) end
+		add("Open", K.caps("manager-open"), "details", job.id, "primary")
+		add("Run now", K.caps("manager-run-now"), "run", job.id)
+		add("Edit", K.caps("manager-edit"), "edit", job.id)
+		add(if job.enabled == false then "Resume" else "Pause", K.caps("manager-pause"), "pause", job.id)
+		if state.cx.cols >= 110 then add("Duplicate", K.caps("manager-duplicate"), "duplicate", job.id) end
 	end
 	if row ~= nil then
-		add(if state.armed == row.key then "Confirm delete" else "Delete", { "d", "d" }, "delete", (row.job :: any).id, "danger")
+		add(if state.armed == row.key then "Confirm delete" else "Delete", K.caps("manager-delete"), "delete", (row.job :: any).id, "danger")
 	end
 	local job_actions = out
 	out = {}
-	add("New job", { "n" }, "new", nil)
-	add("Settings", { "," }, "settings", nil)
-	if model.unseen then add("Mark all seen", { "s" }, "seen", nil) end
-	add("Help", { "?" }, "help", nil)
-	if state.undo_until ~= nil and tern.now() < state.undo_until then add("Undo", { "u" }, "undo", nil) end
+	add("New job", K.caps("manager-new-job"), "new", nil)
+	add("Settings", K.caps("manager-settings"), "settings", nil)
+	if model.unseen then add("Mark all seen", K.caps("manager-mark-seen"), "seen", nil) end
+	add("Help", K.caps("manager-help"), "help", nil)
+	if state.undo_until ~= nil and tern.now() < state.undo_until then add("Undo", K.caps("manager-undo"), "undo", nil) end
 	-- Set apart and last, like Delete in the job group.
-	add(if jobs.paused_all() then "Resume all" else "Pause all", { "shift", "p" }, "pause_all", nil, "quiet")
+	add(if jobs.paused_all() then "Resume all" else "Pause all", K.caps("manager-pause-all"), "pause_all", nil, "quiet")
 	return { ui.node("row", { key = "job-actions", role = "tas.dock-job", gap = "sm" }, job_actions), ui.node("row", { key = "global-actions", role = "tas.dock-global", gap = "sm" }, out) }
 end
 
@@ -584,11 +585,11 @@ local function context_line(state: State, model: Model, row: Row?): Node
 		if job ~= nil then
 			local running = #A.runs_of(armed) > 0
 			local text = if running
-				then string.format("%s is running. d again stops it and deletes the job, or esc to keep it.", job.name)
-				else string.format("Press d again to delete %s, or esc to keep it.", job.name)
+				then string.format("%s is running. %s again stops it and deletes the job, or esc to keep it.", job.name, K.word("manager-delete", "Delete"))
+				else string.format("Press %s again to delete %s, or esc to keep it.", K.word("manager-delete", "Delete"), job.name)
 			return C.text({ ui.span(text, "warning") }, "ctx")
 		elseif row ~= nil and row.kind == "invalid" and row.key == armed then
-			return C.text({ ui.span(string.format("Press d again to remove %s, or esc to keep it.", (row.job :: any).name), "warning") }, "ctx")
+			return C.text({ ui.span(string.format("Press %s again to remove %s, or esc to keep it.", K.word("manager-delete", "Delete"), (row.job :: any).name), "warning") }, "ctx")
 		end
 	end
 	if state.notice ~= nil and tern.now() - state.notice_at < 6000 then
@@ -601,12 +602,13 @@ local function context_line(state: State, model: Model, row: Row?): Node
 	if row ~= nil and row.kind == "invalid" then
 		if row.error == validate.NEWER_JOB then
 			-- valid data from a newer version: nothing in jobs.json to fix
-			return C.text({ ui.span("This job was made with a newer Agent Scheduler. Update Agent Scheduler to run it; dd removes it.", "warning") }, "ctx")
+			return C.text({ ui.span("This job was made with a newer Agent Scheduler. Update Agent Scheduler to run it; " .. K.twice("manager-delete", "Delete twice") .. " removes it.", "warning") }, "ctx")
 		end
-		return C.text({ ui.span(string.format("This job can't be read: %s. dd removes it, or open the data folder to fix jobs.json.", string.gsub(row.error or "unknown error", "%.$", "")), "warning") }, "ctx")
+		return C.text({ ui.span(string.format("This job can't be read: %s. %s removes it, or open the data folder to fix jobs.json.", string.gsub(row.error or "unknown error", "%.$", ""), K.twice("manager-delete", "Delete twice")), "warning") }, "ctx")
 	end
 	if jobs.paused_all() then
-		return C.text({ ui.span("All jobs are paused. Press shift+p to resume.", "warning") }, "ctx")
+		local chord = K.chord("manager-pause-all")
+		return C.text({ ui.span(if chord ~= "" then "All jobs are paused. Press " .. chord .. " to resume." else "All jobs are paused. Resume all to run them.", "warning") }, "ctx")
 	end
 	if setup_failing() then
 		return setup_line()
@@ -694,11 +696,11 @@ local function example_view(state: State): (Node, Node)
 	if problem ~= nil then
 		table.insert(job_actions, C.action_button("Open data folder", {}, "default", "open_data", "open_data"))
 	end
-	table.insert(job_actions, C.action_button("Use example", { "enter" }, "primary", "example", "example"))
+	table.insert(job_actions, C.action_button("Use example", K.caps("manager-open"), "primary", "example", "example"))
 	local global_actions: { Node } = {
-		C.action_button("New job", { "n" }, "default", "new", "new"),
-		C.action_button("Settings", { "," }, "default", "settings", "settings"),
-		C.action_button("Help", { "?" }, "default", "help", "help"),
+		C.action_button("New job", K.caps("manager-new-job"), "default", "new", "new"),
+		C.action_button("Settings", K.caps("manager-settings"), "default", "settings", "settings"),
+		C.action_button("Help", K.caps("manager-help"), "default", "help", "help"),
 	}
 	local ctx: Node
 	if problem ~= nil then
@@ -981,7 +983,7 @@ local function key_inner(state: State, k: Key): boolean?
 		if job ~= nil and type(job.conditions) == "table" and #job.conditions > 0 then
 			S.check_conditions(state, jid)
 		else
-			C.notice(state, "This job has no conditions. Press e and open Only when.")
+			C.notice(state, "This job has no conditions. Press " .. K.word("manager-edit", "Edit") .. " and open Only when.")
 		end
 		return true
 	elseif name == "space" then

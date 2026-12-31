@@ -10,6 +10,7 @@
 local conditions = require("./conditions")
 local const = require("./const")
 local jobs = require("./jobs")
+local ledger = require("./ledger")
 local manifest = require("./manifest")
 local notify = require("./notify")
 local roles = require("./roles")
@@ -51,7 +52,7 @@ local FIELD_ORDER = {
 	"name", "prompt", "when",
 	"only_when.branch", "only_when.folders", "only_when.days", "only_when.hours", "only_when.limits", "only_when.script",
 	"only_when.ask", "only_when.ask_role",
-	"role", "cwd", "approval", "max_runtime_s", "catch_up",
+	"role", "cwd", "approval", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
 }
 
 local APPROVAL_LABEL: { [string]: string } = {
@@ -83,6 +84,27 @@ local EDIT_TYPE_COPY: { [string]: string } = {
 	role = "role must be text.",
 	quiet_ok = "quiet_ok must be true or false.",
 }
+-- job_edit: the fields that restrict a run apply at once only when the change restricts it further
+-- (validate.restricts_only); clearing or raising the spend cap, or trusting the folder again, needs the manager.
+local COST_TYPE_COPY = "max_cost must be a number of US dollars, or false to remove the spend cap."
+local TRUST_TYPE_COPY = "untrusted_project must be true or false."
+
+-- A request's max_cost / untrusted_project, checked for type: (value, nil) or (nil, error sentence). max_cost may be
+-- false to clear it; nil stays nil.
+local function restriction_value(k: string, v: any): (any, string?)
+	if v == nil then
+		return nil, nil
+	elseif k == "max_cost" then
+		if v == false or type(v) == "number" then
+			return v, nil
+		end
+		return nil, COST_TYPE_COPY
+	end
+	if type(v) == "boolean" then
+		return v, nil
+	end
+	return nil, TRUST_TYPE_COPY
+end
 
 local function log_warn(...: any)
 	local args = table.pack(...)
@@ -256,8 +278,8 @@ end
 -- Who asked for a job: the stored creator, a script's own name, and how the notification names it.
 type Creator = { created_by: string, source: string?, who: string }
 
--- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), only_when, quiet_ok (raw
--- request values). Always answers, now or once the folder check returns.
+-- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), only_when, quiet_ok,
+-- max_cost, untrusted_project (raw request values). Always answers, now or once the folder check returns.
 local function create_job(f: { [string]: any }, creator: Creator, respond: Respond, h: Handlers)
 	local function failed(err: any)
 		log_warn("ops: " .. creator.created_by .. "_create failed", tostring(err))
@@ -289,6 +311,13 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 				return respond(fail("invalid", "quiet_ok must be true or false."))
 			end
 			input.quiet_ok = f.quiet_ok
+		end
+		for _, k in { "max_cost", "untrusted_project" } do
+			local v, verr = restriction_value(k, f[k])
+			if verr ~= nil then
+				return respond(fail("invalid", verr))
+			end
+			input[k] = v
 		end
 		local vok, errs, norm = validate.job(input, {
 			jobs = jobs.list(),
@@ -331,7 +360,7 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 					local approval = APPROVAL_LABEL[tostring(job.approval)] or tostring(job.approval)
 					-- a banner works without any window open; the job is live and may run commands. It
 					-- follows the new job's system_notification (defaults already applied), as run banners do.
-					if job.system_notification ~= false then
+					if job.system_notification ~= false and creator.who ~= "" then
 						pcall(notify.plain, "Agent Scheduler", string.format("%s scheduled %s · %s · %s", creator.who, tostring(job.name), approval, folder_label))
 					end
 					respond({
@@ -347,6 +376,8 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 						only_when = if #conditions.describe(job.conditions) > 0 then conditions.describe(job.conditions) else "always",
 						quiet_ok = job.quiet_ok == true,
 						source = creator.source,
+						max_cost = job.max_cost, -- only when set
+						untrusted_project = if job.untrusted_project == true then true else nil,
 					})
 				end)
 				if not cok then
@@ -401,13 +432,23 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 	end
 	local st = jobs.state(job.id)
 	local fixing = job.enabled == false and FIX_REASONS[tostring(st.paused_reason)] == true
+	for _, k in { "max_cost", "untrusted_project" } do
+		local _, verr = restriction_value(k, changes[k])
+		if verr ~= nil then
+			return respond(fail("invalid", verr))
+		end
+	end
 	for k in pairs(changes) do
-		if EDIT_TYPES[k] == nil or (fixing and k ~= "enabled") then
+		if k == "max_cost" or k == "untrusted_project" then
+			if fixing or not validate.restricts_only(job, k, changes[k]) then
+				return respond(needs_form(job, changes))
+			end
+		elseif EDIT_TYPES[k] == nil or (fixing and k ~= "enabled") then
 			return respond(needs_form(job, changes))
 		end
 	end
 	for _, k in ipairs(sorted_keys(changes)) do
-		if type(changes[k]) ~= EDIT_TYPES[k] then
+		if EDIT_TYPES[k] ~= nil and type(changes[k]) ~= EDIT_TYPES[k] then
 			return respond(fail("invalid", EDIT_TYPE_COPY[k]))
 		end
 	end
@@ -433,6 +474,15 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 	end
 	if changes.quiet_ok ~= nil and changes.quiet_ok ~= (job.quiet_ok == true) then
 		input.quiet_ok = changes.quiet_ok
+	end
+	if changes.max_cost ~= nil then
+		local v = if changes.max_cost == 0 then false else changes.max_cost
+		if v ~= (if type(job.max_cost) == "number" then job.max_cost else false) then
+			input.max_cost = v
+		end
+	end
+	if changes.untrusted_project ~= nil and changes.untrusted_project ~= (job.untrusted_project == true) then
+		input.untrusted_project = changes.untrusted_project
 	end
 	if next(input) ~= nil then
 		local now = os.time()
@@ -639,7 +689,27 @@ local OPS: { [string]: Op } = {
 			role = str(p.role, 100) or "",
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
+			max_cost = p.max_cost,
+			untrusted_project = p.untrusted_project,
 		}, { created_by = "carly", who = "Carly" }, respond, h)
+	end,
+
+	-- The palette's Quick add: one line split into when and prompt, in the focused pane's folder, with job_add's
+	-- defaults. The user made it, so no banner: the palette shows the answer.
+	quick_create = function(p, _origin, respond, h)
+		local prompt = if type(p.prompt) == "string" then p.prompt else ""
+		if trim(prompt) == "" then
+			return respond(fail("invalid", "Write what the agent should do."))
+		elseif #prompt > const.CARLY_PROMPT_MAX then
+			return respond(fail("invalid", "That's too long for Quick add. Use New job in the manager."))
+		end
+		create_job({
+			name = "",
+			prompt = prompt,
+			when = str(p.when, 200) or "",
+			folder = str(p.folder, 1100) or "",
+			role = "",
+		}, { created_by = "user", who = "" }, respond, h)
 	end,
 
 	-- The public request; intents.luau has already refused unknown and mistyped fields (docs/script-api.md).
@@ -653,7 +723,31 @@ local OPS: { [string]: Op } = {
 			role = p.role or "",
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
+			max_cost = p.max_cost,
+			untrusted_project = p.untrusted_project,
 		}, { created_by = "script", source = source, who = source or "A script" }, respond, h)
+	end,
+
+	-- Carly's job_runs: the job's newest runs (1–20, default 5), from its ledger, newest first.
+	job_runs = function(p, _origin, respond, _h)
+		local job, id = job_of(p)
+		if job == nil then
+			return respond(missing_job(id, "That job no longer exists."))
+		end
+		local n = math.clamp(math.floor(tonumber(p.limit) or 5), 1, 20)
+		local list: { any } = {}
+		for _, r in ipairs(ledger.recent(job.id, n)) do
+			table.insert(list, {
+				run_id = r.run_id,
+				state = r.state,
+				at = r.ended or r.started or r.slot or r.created,
+				trigger = r.trigger,
+				summary = r.summary,
+				reason = r.reason,
+				cost = r.cost,
+			})
+		end
+		respond({ ok = true, runs = array(list) })
 	end,
 
 	check_conditions = function(p, _origin, respond, h)

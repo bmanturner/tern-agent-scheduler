@@ -40,6 +40,8 @@ export type Form = {
 	approval: string,
 	stop_s: number,
 	quiet_ok: boolean,
+	max_cost: number?, -- the spend cap (USD), nil for none
+	untrusted: boolean, -- ignore the folder's omp settings (job.untrusted_project)
 	-- Only when page: one switch per condition and its values. c_branch "" = this folder's current branch;
 	-- c_runs / c_usd nil = no limit on that.
 	c_commits: boolean,

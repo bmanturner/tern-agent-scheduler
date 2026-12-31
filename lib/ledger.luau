@@ -318,6 +318,21 @@ function ledger.reason_text(code: string?, run: Run): string
 		return "Blocked: this job's settings are invalid. Open it in Agent Scheduler to fix it."
 	elseif c == "omp_missing" then
 		return "Blocked: omp wasn't found. Install omp or set its path in Setup."
+	elseif c == "omp_too_old" then
+		-- detail: "<version>|<what needs it>" (bins.lacks)
+		local need, what = tostring(detail or ""):match("^([^|]*)|(.*)$")
+		if need == nil or need == "" then
+			return "Blocked: this job needs a newer omp. Update omp."
+		end
+		return string.format("Blocked: needs omp %s or later %s. Update omp.", need, what)
+	elseif c == "cost_cap" then
+		local cap = tonumber(run.max_cost)
+		local s = if cap ~= nil then string.format("Stopped at its %s spend cap.", validate.usd(cap)) else "Stopped at its spend cap."
+		local last = first_line(run.summary or run.last_message, 80)
+		if last ~= "" then
+			s ..= string.format(" Last message: “%s”.", last)
+		end
+		return s
 	elseif c == "data_unwritable" then
 		return "Blocked: couldn't write run data."
 	elseif c == "tern_missing" then
@@ -381,6 +396,8 @@ function ledger.new(job: any, fields: { [string]: any }): Run
 		allow_home = job.allow_home == true,
 		approval = job.approval,
 		max_runtime_s = job.max_runtime_s,
+		max_cost = if type(job.max_cost) == "number" then job.max_cost else nil,
+		untrusted_project = if job.untrusted_project == true then true else nil,
 		overlay = true,
 		busy_seen = false,
 		observed = false,

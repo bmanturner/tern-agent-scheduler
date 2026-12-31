@@ -6,6 +6,7 @@
 -- never rename or remove one. Windows reach the host by plugin messages (lib/ops.luau); files of any other
 -- kind come from a window on an older version (0.13 and before) or are stale, and are dropped.
 local const = require("./const")
+local deeplink = require("./deeplink")
 local ops = require("./ops")
 local store = require("./store")
 local validate = require("./validate")
@@ -76,6 +77,7 @@ end
 local SCRIPT_FIELDS: { [string]: boolean } = {
 	format = true, kind = true, reply = true, expires = true, source = true,
 	name = true, prompt = true, when = true, folder = true, role = true, quiet_ok = true, only_when = true,
+	max_cost = true, untrusted_project = true,
 }
 local SCRIPT_TEXT = { "name", "prompt", "when", "folder", "role", "source" }
 
@@ -98,11 +100,20 @@ local function script_problem(p: { [string]: any }): string?
 	if p.expires ~= nil and type(p.expires) ~= "number" then
 		return "expires must be a number (unix seconds)."
 	end
+	if p.max_cost ~= nil and type(p.max_cost) ~= "number" then
+		return "max_cost must be a number of US dollars."
+	end
+	if p.untrusted_project ~= nil and type(p.untrusted_project) ~= "boolean" then
+		return "untrusted_project must be true or false."
+	end
 	if p.source ~= nil and validate.source(p.source) == nil then
 		return "source: use 1 to 24 letters, digits, - or _."
 	end
 	return nil
 end
+
+-- Job files (lib/jobfile.luau) are held to the same checks.
+intents.script_problem = script_problem
 
 -- ---------- applying ----------
 
@@ -128,6 +139,9 @@ local function apply(p: { [string]: any }, h: Handlers)
 		local out = table.clone(r)
 		out.code = nil
 		out.rev = nil
+		if out.ok == true then
+			out.link = deeplink.build("job", out.job_id) -- opens the job in the manager; it never runs it
+		end
 		write_reply(reply, out)
 	end, h)
 end

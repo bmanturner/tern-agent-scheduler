@@ -2,6 +2,33 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.16.0 (2026-12-31)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Jobs that use the new spend cap or ignore their folder's omp settings can't run on older versions of Agent Scheduler: 0.12.4 and later show them as needing fixing, and so does 0.12.3. Update Agent Scheduler on your other computers before giving their jobs these settings.
+
+### Added
+
+- **Spend cap per job:** "Stop after spending $X" in the job's Safety settings. When a run reaches it, omp stops sending requests and the run is recorded as "Stopped at its $X spend cap". The request in flight can go past the cap. A capped stop doesn't count toward pausing a job after repeated failures, and **Open run** reopens it without the cap. Needs omp 18.13.0 or later.
+- **Ignore this folder's omp settings** per job: the run ignores the folder's omp configuration, prompts, `.env` and code, and its AI check does too. Use it for folders you don't control. Needs omp 19.8.15 or later.
+- **Palette commands:** Recent runs…, Open a job…, Pause or resume a job…, Stop a run… and Quick add…. Quick add takes one line such as `weekdays 9am: review open PRs` and adds the job in the focused pane's folder.
+- **The manager's keys are Tern commands:** they're listed in Settings › Keyboard, where you can bind them to other keys, and the manager's buttons, menus and help show the keys you've bound.
+- **Job files:** a `*.agent-job.json` file (the fields a script can send) opens as a filled-in New job form with **Open With › Agent Scheduler** in the Files pane, `tern open` or the system's Open With. Nothing is saved until you save it.
+- **Links to jobs and runs:** Carly's answers and script replies include a link that opens the job or run, on the right computer. Links only open things; they never run anything.
+- **Carly** can list a job's recent runs, open a new job as a draft for you to review instead of saving it, and set a spend cap or ignore a folder's omp settings. She's told to use her own watches to run a job when an agent finishes.
+- Scripts can send `max_cost` and `untrusted_project` with `script_create`, and the reply has a `link`.
+
+### Changed
+
+- **AI checks** use omp's structured answers with omp 19.5.1 or later: the check gets only omp's read, grep and glob tools, with no web pages, MCP servers or extensions.
+- New jobs no longer offer the `widget`, `tiny` and `memory` roles. Jobs that already use one keep it.
+- Settings › Setup flags an omp too old for a job's settings and names the job; that job is blocked with "Needs omp X or later" instead of starting.
+
+### Fixed
+
+- Your `APPEND_SYSTEM.md` (the folder's, else your own) applies to scheduled runs again. The run instructions used to replace it.
+- **Ask an AI** checks no longer time out after 60 s without an answer. omp was waiting for input that never came, so these checks blocked their runs and, three in a row, paused the job.
+- The job form's "If your Mac was asleep" row is now **Missed runs**, and the Settings row is **Catch up missed runs within**. Tern showed "Mac" in lowercase in those labels.
+
 ## 0.15.0 (2026-12-31)
 
 Built and tested on Tern 1.0.8. **Requires Tern 1.0.8 or later: update Tern first.** Tern 1.0.8 and later refuse to load this version on an older Tern and keep the copy you have. Tern 1.0.7 and older can't read that requirement and fail to load Agent Scheduler, so no jobs run until you update Tern.

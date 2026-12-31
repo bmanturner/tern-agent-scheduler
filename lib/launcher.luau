@@ -6,7 +6,8 @@ local timefmt = require("./timefmt")
 -- `@<run dir>/prompt.md` plus one `@<run dir>/images/<n>.<ext>` per staged image.
 -- No user text ever enters argv: the prompt and preamble travel as files, images under plugin-made names; the job
 -- name only reaches `tern rename`, which is exec'd without a shell. Text the plugin writes for omp to read carries
--- no `@` file mention (untrusted.no_mentions); only the job's own prompt.md keeps its mentions.
+-- no `@` file mention (untrusted.no_mentions); only the job's own prompt.md keeps its mentions, and preamble.md
+-- imports the user's own APPEND_SYSTEM.md by its path (launcher.append_system_file).
 local const = require("./const")
 local store = require("./store")
 local validate = require("./validate")
@@ -32,6 +33,7 @@ export type LaunchRequest = {
 	images_skipped: { { name: string, why: string } }?,
 	context: { { title: string, name: string, source: string, text: string } }?,
 	window: string?, -- the window key to open the run in; nil for the first window. Cleared when that window is gone.
+	append_system: string?, -- the APPEND_SYSTEM.md omp would have read, imported by preamble.md; set by write_files
 }
 export type LaunchResult = { block: string, tab: string?, session: string?, placement_used: string, window: string? }
 export type LaunchError = { code: string, text: string }
@@ -80,6 +82,21 @@ function launcher.approval_cli(approval: string): string
 	return APPROVAL_CLI[approval] or "always-ask"
 end
 
+-- `--max-cost`'s value: USD in cents, the precision a job stores.
+function launcher.cost_arg(usd: number): string
+	return string.format("%.2f", usd)
+end
+
+-- Where the run's pane starts. A job that ignores its folder's omp settings (`--untrusted-project`) starts omp
+-- outside that folder, in the run dir, and points omp at the folder with `--cwd`: omp reads some of a folder's
+-- files (.env) as it starts, before it knows not to trust them.
+function launcher.start_dir(req: LaunchRequest): string
+	if field(req, "untrusted_project") == true then
+		return launcher.run_dir(req)
+	end
+	return tostring(field(req, "cwd"))
+end
+
 -- The omp part of the argv (LA §2.2), starting with the binary.
 function launcher.omp_argv(req: LaunchRequest): { string }
 	local dir = launcher.run_dir(req)
@@ -98,6 +115,16 @@ function launcher.omp_argv(req: LaunchRequest): { string }
 		"--config",
 		dir .. "/omp.yml",
 	}
+	local cap = tonumber(field(req, "max_cost"))
+	if cap ~= nil and cap > 0 then
+		table.insert(a, "--max-cost")
+		table.insert(a, launcher.cost_arg(cap))
+	end
+	if field(req, "untrusted_project") == true then
+		table.insert(a, "--untrusted-project")
+		table.insert(a, "--cwd")
+		table.insert(a, tostring(field(req, "cwd")))
+	end
 	if req.run.session_pinned == true and type(req.run.session_id) == "string" then
 		table.insert(a, "--session-id")
 		table.insert(a, req.run.session_id)
@@ -130,7 +157,7 @@ function launcher.argv(req: LaunchRequest, verb: string?): { string }
 	else
 		table.insert(a, "tab")
 	end
-	for _, s in ipairs({ "--json", "--cwd", tostring(field(req, "cwd")), "--keep-open", "--" }) do
+	for _, s in ipairs({ "--json", "--cwd", launcher.start_dir(req), "--keep-open", "--" }) do
 		table.insert(a, s)
 	end
 	for _, s in ipairs(launcher.omp_argv(req)) do
@@ -266,7 +293,14 @@ function launcher.preamble(req: LaunchRequest): string
 	local fire = local_time(tonumber(run.created) or slot)
 	local cwd = tostring(field(req, "cwd"))
 	local max_h = human_duration(tonumber(field(req, "max_runtime_s")) or const.MAXRUN_DEFAULT_S)
-	local lines = {
+	local lines: { string } = {}
+	if req.append_system ~= nil then
+		-- the user's own APPEND_SYSTEM.md, which `--append-system-prompt` would otherwise replace: omp expands the
+		-- import (and the file's own imports, relative to it) as it does for that file
+		table.insert(lines, "@" .. (req.append_system:gsub(" ", "\\ ")))
+		table.insert(lines, "")
+	end
+	for _, l in {
 		string.format(
 			'This is an unattended run of the scheduled job "%s" (job %s, run %s).',
 			omp_name(tostring(run.job_name or job.name or "")),
@@ -280,7 +314,9 @@ function launcher.preamble(req: LaunchRequest): string
 		folder_bullet(cwd),
 		"- Do not leave background processes or servers running when you finish.",
 		string.format("- You have about %s before this run is stopped. Finish before then.", max_h),
-	}
+	} do
+		table.insert(lines, l)
+	end
 	if req.images ~= nil and #req.images > 0 then
 		table.insert(lines, string.format("- The images attached to the user's message come from the job's prompt, in the order it shows them (%s).", table.concat(req.images, ", ")))
 	end
@@ -356,6 +392,43 @@ function launcher.overlay(approval: string, allows: { roles.ProjectAllow }?): st
 	return table.concat(lines, "\n") .. "\n"
 end
 
+-- The APPEND_SYSTEM.md omp reads when it has no `--append-system-prompt`, which a run's preamble replaces: the
+-- folder's `.omp/APPEND_SYSTEM.md`, else the user's in omp's agent dir. Not the folder's when the job ignores its
+-- folder's omp settings. nil when there is none, or its path can't be written as an import (blank, control
+-- character or backquote).
+function launcher.append_system_file(req: LaunchRequest): string?
+	local exists = function(p: string): boolean
+		local ok, res = pcall(function()
+			return (tern :: any).fs.exists(p)
+		end)
+		return ok and res == true
+	end
+	local candidates: { string } = {}
+	if field(req, "untrusted_project") ~= true then
+		table.insert(candidates, tostring(field(req, "cwd")) .. "/.omp/APPEND_SYSTEM.md")
+	end
+	local agent_dir: string? = nil
+	pcall(function()
+		agent_dir = (tern :: any).getenv("PI_CODING_AGENT_DIR")
+	end)
+	if agent_dir == nil or agent_dir == "" then
+		local home: string? = nil
+		pcall(function()
+			home = (tern :: any).getenv("HOME")
+		end)
+		agent_dir = if home ~= nil and home ~= "" then home .. "/.omp/agent" else nil
+	end
+	if agent_dir ~= nil then
+		table.insert(candidates, agent_dir .. "/APPEND_SYSTEM.md")
+	end
+	for _, p in candidates do
+		if p:sub(1, 1) == "/" and p:find("[%c\t`]") == nil and exists(p) then
+			return p
+		end
+	end
+	return nil
+end
+
 -- Writes prompt.md, preamble.md, omp.yml into the run dir; `allows` as for launcher.overlay. done(ok, err) once they
 -- are all on disk (omp reads them as it starts), or at the first failure.
 function launcher.write_files(req: LaunchRequest, allows: { roles.ProjectAllow }?, done: (boolean, string?) -> ())
@@ -370,6 +443,7 @@ function launcher.write_files(req: LaunchRequest, allows: { roles.ProjectAllow }
 	end
 	local rel = launcher.run_dir_rel(req)
 	store.mkdirs(rel)
+	req.append_system = launcher.append_system_file(req)
 	local files = {
 		{ "prompt.md", req.prompt },
 		{ "preamble.md", launcher.preamble(req) },
@@ -758,7 +832,21 @@ function launcher.resume_args(run: { [string]: any }, bins: Bins): { string }
 	if run.allow_home == true then
 		table.insert(argv, "--allow-home")
 	end
+	-- no `--max-cost`: the run already spent its cap, and a capped run is reopened to carry on by hand
+	if run.untrusted_project == true then
+		table.insert(argv, "--untrusted-project")
+		table.insert(argv, "--cwd")
+		table.insert(argv, tostring(run.cwd))
+	end
 	return argv
+end
+
+-- Where a reopened run's pane starts: as launcher.start_dir, for a run record.
+function launcher.resume_dir(run: { [string]: any }): string
+	if run.untrusted_project == true then
+		return store.path(tostring(run.run_dir))
+	end
+	return tostring(run.cwd)
 end
 
 -- LA §10 "Open run" when the pane is gone: a new tab resuming omp's session file, in the shown session of
@@ -770,7 +858,7 @@ function launcher.resume(run: { [string]: any }, bins: Bins, window: string?, cb
 	if type(file) ~= "string" or file == "" then
 		return cb(false, "That run's session was removed, so it can't be reopened.")
 	end
-	local argv: { string } = { bins.tern, "new", "tab", "--json", "--cwd", tostring(run.cwd), "--keep-open", "--" }
+	local argv: { string } = { bins.tern, "new", "tab", "--json", "--cwd", launcher.resume_dir(run), "--keep-open", "--" }
 	for _, a in launcher.resume_args(run, bins) do
 		table.insert(argv, a)
 	end

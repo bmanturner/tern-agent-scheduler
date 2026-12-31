@@ -180,7 +180,7 @@ print("PASS card groups under headings, with a time-limit meter, spark strips an
 -- Every link reads back as its run or job; nothing else does.
 for _, r in card do
 	if not r.heading then
-		local kind, id = status.card_link(r.href)
+		local kind, id = __mods.deeplink.parse(r.href)
 		assert(kind ~= nil and (r.href:sub(-#id) == id), "row link reads back: " .. tostring(r.href))
 	end
 end
@@ -193,9 +193,9 @@ for _, url in {
 	"tern-tern-agent-scheduler:job/j_aaa1/extra",
 	"tern-tern-agent-scheduler:",
 } do
-	assert(status.card_link(url) == nil, "not a card link: " .. url)
+	assert(__mods.deeplink.parse(url) == nil, "not a card link: " .. url)
 end
-assert(status.card_link(nil) == nil and status.card_link(42) == nil, "not a URL")
+assert(__mods.deeplink.parse(nil) == nil and __mods.deeplink.parse(42) == nil, "not a URL")
 print("PASS card links read back; other and malformed URLs are not claimed")
 
 -- The shape key ignores ticking clocks and meters, and changes with a new outcome.
@@ -250,8 +250,10 @@ local JOB = "tern-tern-agent-scheduler:job/j_aaa1"
 local function click(url, pane)
 	return route({ url = url, pane = pane or 5, mods = { cmd = false, alt = false, shift = false, ctrl = false } }, cx)
 end
-assert(click("https://example.com") == nil and click("tern-tern-agent-scheduler:run/r_../x") == nil, "other links are left alone")
+assert(click("https://example.com") == nil, "other links are left alone")
 local s0 = #fake.sent_of("open_run", "local")
+local bad = click("tern-tern-agent-scheduler:run/r_../x")
+assert(bad and bad.handled == true and #fake.sent_of("open_run", "local") == s0 and #opened == 0, "a malformed link of ours opens nothing")
 local d = click(RUN)
 assert(d and d.handled == true and #fake.sent_of("open_run", "local") == s0 + 1, "a run link opens the run here")
 assert(fake.sent_of("open_run", "local")[s0 + 1].data.run_id == "r_aaa1_1", "the clicked run")

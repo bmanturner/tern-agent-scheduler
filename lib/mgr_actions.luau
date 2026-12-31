@@ -10,6 +10,7 @@ local jobs = require("./jobs")
 local runner = require("./runner")
 local store = require("./store")
 local conditions = require("./conditions")
+local K = require("./mgr_keys")
 
 local A = {}
 
@@ -139,7 +140,8 @@ function A.delete(state: State, job_id: string): boolean
 	end
 	runner.changed()
 	state.undo_until = tern.now() + const.UNDO_DELETE_S * 1000
-	C.toast(state, "success", "Deleted " .. job.name, "Press u to restore it.")
+	local undo = K.word("manager-undo", "")
+	C.toast(state, "success", "Deleted " .. job.name, if undo ~= "" then "Press " .. undo .. " to restore it." else "Undo restores it.")
 	if state.mode == "detail" then
 		state.mode = "list"
 		state.detail = nil
@@ -268,7 +270,7 @@ end
 -- `action` event; the views route the act to A.row_act (or their own row acts). Tern adds Copy after the entries.
 
 local function entry(act: string, value: string, label: string, keys: { string }?, danger: boolean?): { [string]: any }
-	return { id = act .. "=" .. value, label = label, keys = keys, danger = if danger then true else nil }
+	return { id = act .. "=" .. value, label = label, keys = if keys ~= nil and #keys > 0 then keys else nil, danger = if danger then true else nil }
 end
 
 local function in_flight(run: any): boolean
@@ -286,16 +288,16 @@ local function job_entries(state: State, out: { any }, job_id: string)
 	if #out > 0 then
 		table.insert(out, "-")
 	end
-	table.insert(out, entry("run", job_id, "Run now", { "r" }))
-	table.insert(out, entry("edit", job_id, "Edit", { "e" }))
-	table.insert(out, entry("pause", job_id, if job.enabled == false then "Resume" else "Pause", { "space" }))
-	table.insert(out, entry("duplicate", job_id, "Duplicate", { "c" }))
+	table.insert(out, entry("run", job_id, "Run now", K.caps("manager-run-now")))
+	table.insert(out, entry("edit", job_id, "Edit", K.caps("manager-edit")))
+	table.insert(out, entry("pause", job_id, if job.enabled == false then "Resume" else "Pause", K.caps("manager-pause")))
+	table.insert(out, entry("duplicate", job_id, "Duplicate", K.caps("manager-duplicate")))
 	if type(job.conditions) == "table" and #job.conditions > 0 then
-		table.insert(out, entry("check_conditions", job_id, "Check conditions", { "i" }))
+		table.insert(out, entry("check_conditions", job_id, "Check conditions", K.caps("manager-check")))
 	end
-	table.insert(out, entry("prompt", job_id, "Open prompt file", { "p" }))
+	table.insert(out, entry("prompt", job_id, "Open prompt file", K.caps("manager-prompt")))
 	table.insert(out, "-")
-	table.insert(out, entry("delete", job_id, if state.armed == job_id then "Confirm delete" else "Delete", { "d", "d" }, true))
+	table.insert(out, entry("delete", job_id, if state.armed == job_id then "Confirm delete" else "Delete", K.caps("manager-delete"), true))
 end
 
 -- The menu of a list or timeline row: a job, a result, a run in flight (needs you, running) or a job that can't be
@@ -303,7 +305,7 @@ end
 function A.row_menu(state: State, row: C.Row): { any }
 	local out: { any } = {}
 	if row.kind == "invalid" then
-		table.insert(out, entry("delete", row.key, if state.armed == row.key then "Confirm delete" else "Delete", { "d", "d" }, true))
+		table.insert(out, entry("delete", row.key, if state.armed == row.key then "Confirm delete" else "Delete", K.caps("manager-delete"), true))
 		return out
 	end
 	local run: any = row.run
@@ -311,21 +313,21 @@ function A.row_menu(state: State, row: C.Row): { any }
 	local job_id: string = if row.kind == "run" and run_id ~= nil then run.job_id else (row.job :: any).id
 	if row.kind == "run" and run_id ~= nil then
 		if row.sec == "needs" then
-			table.insert(out, entry("open_run", run_id, "Open run", { "enter" }))
+			table.insert(out, entry("open_run", run_id, "Open run", K.caps("manager-open")))
 		else
-			table.insert(out, entry("row_open", row.id, "Open", { "enter" }))
-			table.insert(out, entry("open_run", run_id, "Open run", { "o" }))
+			table.insert(out, entry("row_open", row.id, "Open", K.caps("manager-open")))
+			table.insert(out, entry("open_run", run_id, "Open run", K.caps("manager-open-run")))
 		end
-		table.insert(out, entry("stop_run", run_id, "Stop run", { "x" }, true))
+		table.insert(out, entry("stop_run", run_id, "Stop run", K.caps("manager-stop"), true))
 	else
-		table.insert(out, entry("row_open", row.id, "Open", { "enter" }))
+		table.insert(out, entry("row_open", row.id, "Open", K.caps("manager-open")))
 		if row.kind == "result" and run_id ~= nil then
-			table.insert(out, entry("open_run", run_id, "Open run", { "o" }))
+			table.insert(out, entry("open_run", run_id, "Open run", K.caps("manager-open-run")))
 		else
 			local js: any = row.js
 			local last: any = if type(js) == "table" then js.last_run else nil
 			if type(last) == "table" and type(last.run_id) == "string" then
-				table.insert(out, entry("open_job", job_id, "Open run", { "o" }))
+				table.insert(out, entry("open_job", job_id, "Open run", K.caps("manager-open-run")))
 			end
 		end
 	end
@@ -341,12 +343,12 @@ function A.run_menu(state: State, run: any): { any }
 	local d = state.detail
 	if run.block ~= nil or run.session_file ~= nil then
 		local closed = run.session_file ~= nil and not (run.block ~= nil and run.pane_closed_at == nil)
-		table.insert(out, entry("run_open", id, if closed then "Resume run" else "Open run", { "enter" }))
+		table.insert(out, entry("run_open", id, if closed then "Resume run" else "Open run", K.caps("manager-open")))
 	end
 	local shown = d ~= nil and d.expanded == id
-	table.insert(out, entry("run_message", id, if shown then "Hide last message" else "Show last message", { "m" }))
+	table.insert(out, entry("run_message", id, if shown then "Hide last message" else "Show last message", K.caps("manager-message")))
 	if in_flight(run) then
-		table.insert(out, entry("stop_run", id, "Stop run", { "x" }, true))
+		table.insert(out, entry("stop_run", id, "Stop run", K.caps("manager-stop"), true))
 	end
 	return out
 end

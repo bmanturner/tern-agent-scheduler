@@ -14,6 +14,31 @@ export type ProjectAllow = { tool: string, global: string? }
 -- Not chat models; hidden from the picker (LA §6).
 local HIDDEN: { [string]: boolean } = { image = true, web = true, speech = true, dictation = true, judge = true }
 local ORDER = { "default", "smol", "task", "plan", "slow", "commit", "advisor", "tiny", "memory", "vision" }
+-- omp's internal roles (its widget, quick side requests, memory): left out of the role picker, so new jobs don't
+-- pick them. A job that already has one keeps it, shows it and runs with it.
+local NEW_JOB_HIDDEN: { [string]: boolean } = { widget = true, tiny = true, memory = true }
+
+-- The roles the picker offers: `list` without the internal ones, except any in `keep` (the roles the form opened
+-- with). Returns `list` itself when nothing is left out.
+function roles.picker(list: { string }, keep: { string }?): { string }
+	local drop = false
+	for _, r in list do
+		if NEW_JOB_HIDDEN[r] and (keep == nil or table.find(keep, r) == nil) then
+			drop = true
+			break
+		end
+	end
+	if not drop then
+		return list
+	end
+	local out: { string } = {}
+	for _, r in list do
+		if not NEW_JOB_HIDDEN[r] or (keep ~= nil and table.find(keep, r) ~= nil) then
+			table.insert(out, r)
+		end
+	end
+	return out
+end
 
 local function sorted(map: { [string]: any }): { string }
 	local rank: { [string]: number } = {}

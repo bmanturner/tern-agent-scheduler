@@ -66,6 +66,7 @@ local CONFIG_BLOCKS: { [string]: boolean } = {
 	role_missing = true,
 	invalid_job = true,
 	omp_missing = true,
+	omp_too_old = true,
 }
 local CLOSE_DELAY_S = 5
 local ROLE_FIRE_CACHE_S = 60 -- LA §6: at fire time a role list older than this is re-read
@@ -298,7 +299,8 @@ local function alert(run: Run, key: string, text: string)
 			text = w
 		end
 	end
-	local title = string.format(NOTICE_TITLE[key] or "%s", tostring(run.job_name))
+	local fmt = if key == "failed" and run.reason_code == "cost_cap" then "%s hit its spend cap" else NOTICE_TITLE[key]
+	local title = string.format(fmt or "%s", tostring(run.job_name))
 	if notify.send(run, key, title, text, run_window(run) or S.last_window) then
 		arm_notices()
 	end
@@ -336,7 +338,8 @@ local function record_outcome(run: Run)
 	if test then
 		return
 	end
-	local counted = (state == "failed" and code ~= "interrupted" and code ~= "data_unwritable")
+	-- a spend cap reached is the cap doing its job, not a failure to fix: notified, never counted toward the pause
+	local counted = (state == "failed" and code ~= "interrupted" and code ~= "data_unwritable" and code ~= "cost_cap")
 		or state == "timed_out"
 		or (state == "blocked" and CONFIG_BLOCKS[code] == true)
 	if state == "finished" then
@@ -571,12 +574,41 @@ end
 
 -- ---------- finishing a run ----------
 
+-- The run's spend cap (its own copy, else the job's), nil when it has none.
+local function cap_of(run: Run): number?
+	local cap = tonumber(run.max_cost)
+	if cap == nil then
+		local job = jobs.get(tostring(run.job_id))
+		cap = if job ~= nil then tonumber(job.max_cost) else nil
+	end
+	return cap
+end
+
+-- True when the run's spend cap stopped it: it spent the cap and its turn never ended. An interactive omp at its
+-- cap (`--max-cost`) shows "Cost cap reached" and sits idle without sending the next request, and writes nothing
+-- of it to the session; a reply that ends the turn past the cap (the request in flight) is a normal finish.
+local function capped(run: Run, facts: session_tail.Facts?): boolean
+	local cap = cap_of(run)
+	if cap == nil then
+		return false
+	end
+	local cost = tonumber(if facts ~= nil and facts.cost ~= nil then facts.cost else run.cost)
+	if cost == nil or cost < cap then
+		return false
+	end
+	return not (facts ~= nil and facts.completed_turn and facts.failed_reason == nil)
+end
+
 local function finish_with(run: Run, facts: session_tail.Facts?, unobserved: boolean)
 	if const.TERMINAL[tostring(run.state)] == true then
 		return
 	end
 	local rt = rt_of(run)
 	apply_facts(run, facts)
+	if capped(run, facts) then
+		transition(run, "failed", "cost_cap", {})
+		return
+	end
 	if run.detail ~= nil or rt.reported_failed == true then
 		transition(run, "failed", "agent_failed", {})
 		return
@@ -622,6 +654,8 @@ local function force_deadline(run: Run)
 		if facts ~= nil and facts.completed_turn and facts.failed_reason == nil then
 			run.observed = false
 			transition(run, "finished", "ok_unobserved", {})
+		elseif capped(run, facts) then
+			transition(run, "failed", "cost_cap", {})
 		else
 			transition(run, "timed_out", timed_out_code(run), {})
 		end
@@ -643,7 +677,9 @@ local function handle_exit(run: Run, status: number)
 			return
 		end
 		apply_facts(run, facts)
-		if elapsed >= limit - const.EXIT_NEAR_LIMIT_S then
+		if capped(run, facts) then
+			transition(run, "failed", "cost_cap", {})
+		elseif elapsed >= limit - const.EXIT_NEAR_LIMIT_S then
 			if facts ~= nil and facts.completed_turn and facts.failed_reason == nil then
 				run.observed = run.observed == true
 				transition(run, "finished", run.observed == true and "ok" or "ok_unobserved", {})
@@ -898,6 +934,16 @@ local function preflight(run: Run, job: { [string]: any }, done: (string?, PreRe
 		return done("invalid_job", nil)
 	end
 	local function with_bins(b: any)
+		-- a flag the job's settings add that this omp doesn't know would make omp exit 2: don't start
+		local eff: { [string]: any } = {
+			max_cost = if run.max_cost ~= nil then run.max_cost else job.max_cost,
+			untrusted_project = if run.untrusted_project ~= nil then run.untrusted_project else job.untrusted_project,
+		}
+		local need, what = bins.lacks(b, eff)
+		if need ~= nil then
+			run.detail = need .. "|" .. tostring(what)
+			return done("omp_too_old", nil)
+		end
 		local cwd = tostring(job.cwd)
 		if cwd:find("%c") ~= nil then
 			return done("cwd_unsafe", nil) -- cwd is only an argv element; only control characters are refused
@@ -1760,7 +1806,7 @@ local function poll_unobserved(now: number)
 						apply_live_facts(run, facts)
 						check_live(run)
 					end
-					if facts ~= nil and facts.completed_turn then
+					if facts ~= nil and (facts.completed_turn or capped(run, facts)) then
 						-- growth is a new reply: side requests after the turn (a title, a prediction) add cost, not turns
 						local sig = string.format("%d|%s|%d", facts.requests, tostring(facts.session_id), #(facts.last_message or ""))
 						if rt.tail_sig ~= sig then
@@ -2497,11 +2543,38 @@ setup_rows = function(): { SetupRow }
 		ok = tern_ok,
 		text = tern_ok and (f.tern_version or "") or "Agent Scheduler is built and tested on Tern 1.0.8. Update Tern.",
 	})
+	-- jobs whose own settings need a newer omp than the one found (bins.lacks): they are blocked at every run
+	local omp_text: string? = nil
+	if f.omp ~= nil then
+		local need: string?, what: string? = nil, nil
+		local names: { string } = {}
+		local found_bins: any = { omp_version = f.omp_version }
+		for _, j in jobs.list() do
+			local v, w = bins.lacks(found_bins, j)
+			if v ~= nil then
+				table.insert(names, tostring(j.name))
+				if need == nil or v == bins.UNTRUSTED_OMP then -- the newest flag
+					need, what = v, w
+				end
+			end
+		end
+		if need ~= nil then
+			local have = (f.omp_version or ""):match("(%d+%.%d+%.%d+)") or "of an unknown version"
+			omp_text = if #names == 1
+				then string.format("omp %s can't run “%s”: it needs omp %s or later %s. Update omp.", have, names[1], need, tostring(what))
+				else string.format(
+					"omp %s can't run %d jobs: their spend cap or ignoring their folder's omp settings needs omp %s or later. Update omp.",
+					have,
+					#names,
+					need
+				)
+		end
+	end
 	table.insert(rows, {
 		id = "omp",
 		label = "omp",
-		ok = f.omp ~= nil,
-		text = f.omp ~= nil and string.format("%s (%s)", f.omp_version or "", f.omp) or "omp wasn't found. Scheduled runs can't start. Install omp, then check setup again.",
+		ok = f.omp ~= nil and omp_text == nil,
+		text = omp_text or (f.omp ~= nil and string.format("%s (%s)", f.omp_version or "", f.omp)) or "omp wasn't found. Scheduled runs can't start. Install omp, then check setup again.",
 	})
 	local roles_ok: boolean? = S.roles_probe
 	table.insert(rows, {

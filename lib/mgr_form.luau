@@ -19,6 +19,8 @@ local platform = require("./platform")
 local conditions = require("./conditions")
 local cond_eval = require("./cond_eval")
 local R = require("./mgr_run")
+local bins = require("./bins")
+local K = require("./mgr_keys")
 
 local F = {}
 
@@ -38,6 +40,8 @@ export type Seed = {
 	window_s: number?,
 	only_when: conditions.Input?,
 	quiet_ok: boolean?,
+	max_cost: number?,
+	untrusted_project: boolean?,
 }
 
 local ROW_ORDER = {
@@ -50,6 +54,8 @@ local ROW_ORDER = {
 	"role",
 	"approval",
 	"stop",
+	"max_cost",
+	"untrusted",
 	"active",
 	"quiet",
 	"c_now",
@@ -76,11 +82,14 @@ local ROW_LABEL: { [string]: string } = {
 	prompt = "Prompt",
 	when = "When",
 	only_when = "Only when",
-	catch_up = "If your " .. platform.machine() .. " was asleep",
+	-- Tern's prefs rows lowercase a label after its first letter, so "Mac" goes in the hint, not here
+	catch_up = "Missed runs",
 	folder = "Folder",
 	role = "Role",
 	approval = "Approval",
 	stop = "Stop after",
+	max_cost = "Stop after spending",
+	untrusted = "Ignore this folder's omp settings",
 	active = "Active",
 	quiet = "Quiet when nothing to report",
 	c_now = "Right now",
@@ -132,11 +141,11 @@ local C_ROWS: { [string]: boolean } = {
 local NOW_ROWS: { [string]: boolean } = { c_commits_now = true, c_window_now = true, c_limits_now = true, c_check_now = true, c_ask_now = true }
 -- Segmented choices (click or ←→ flips them, no menu), number steppers, and rows that open the time picker.
 local SEG_ROWS: { [string]: boolean } = { c_outside = true, c_per = true }
-local NUM_ROWS: { [string]: boolean } = { c_runs = true, c_usd = true }
+local NUM_ROWS: { [string]: boolean } = { c_runs = true, c_usd = true, max_cost = true }
 local TIME_ROWS: { [string]: boolean } = { c_from = true, c_to = true }
 local DAY_ORDER = { 1, 2, 3, 4, 5, 6, 0 }
 local DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
-local SWITCH_ROWS: { [string]: boolean } = { active = true, quiet = true, c_commits = true, c_window = true, c_limits = true, c_check = true, c_ask = true }
+local SWITCH_ROWS: { [string]: boolean } = { active = true, quiet = true, untrusted = true, c_commits = true, c_window = true, c_limits = true, c_check = true, c_ask = true }
 local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = true, folder = true, c_paths = true, c_script = true, c_ask_prompt = true }
 -- Text rows edited in the multi-line overlay editor (Enter adds a line, ctrl+Enter finishes). The overlay sits at the
 -- top of the page, so only rows near the top may use it.
@@ -154,6 +163,7 @@ local ERROR_ROW: { [string]: string } = {
 	["only_when.script"] = "c_script",
 	["only_when.ask"] = "c_ask_prompt",
 	["only_when.ask_role"] = "c_ask_role",
+	untrusted_project = "untrusted",
 }
 
 local function error_row(field: string): string
@@ -211,6 +221,8 @@ local function snapshot_of(form: Form): { [string]: any }
 		stop_s = form.stop_s,
 		enabled = form.enabled,
 		quiet_ok = form.quiet_ok,
+		max_cost = form.max_cost or 0,
+		untrusted = form.untrusted,
 		c_commits = form.c_commits,
 		c_branch = form.c_branch,
 		c_paths = form.c_paths.text,
@@ -274,6 +286,8 @@ function F.new(seed: Seed, id: string?, title: string): Form
 		stop_s = seed.stop_s or (type(d.max_runtime_s) == "number" and d.max_runtime_s) or const.MAXRUN_DEFAULT_S,
 		enabled = seed.enabled ~= false,
 		quiet_ok = seed.quiet_ok == true,
+		max_cost = if type(seed.max_cost) == "number" and seed.max_cost > 0 then seed.max_cost else nil,
+		untrusted = seed.untrusted_project == true,
 		page = "job",
 		c_commits = cm ~= nil,
 		c_branch = if cm ~= nil and type(cm.branch) == "string" then cm.branch else "",
@@ -481,6 +495,8 @@ function F.input(form: Form): validate.JobInput
 		catch_up = form.catch_up,
 		catch_up_window_s = form.catch_up_window_s,
 		allow_home = home ~= "" and cwd == validate.strip_slashes(home),
+		max_cost = form.max_cost or false,
+		untrusted_project = form.untrusted,
 	}
 end
 
@@ -572,7 +588,7 @@ function F.preview(form: Form): string
 	end
 	local tz = timefmt.date("%Z", now)
 	if rec.kind == "manual" then
-		return "Manual only · runs when you press r. Never on a schedule."
+		return "Manual only · runs when you press " .. K.word("manager-run-now", "Run now") .. ". Never on a schedule."
 	elseif rec.kind == "once" then
 		local at: number = rec.run_at or now
 		return string.format("Once · %s (%s) · runs one time, then stays here as finished · %s", C.abs(at), C.in_text(at, now), tz)
@@ -653,7 +669,21 @@ local function number_control(base: { number }, current: number?, label: (number
 end
 
 local function money_label(n: number): string
-	return if n == math.floor(n) then string.format("$%d", n) else string.format("$%.2f", n)
+	return validate.usd(n)
+end
+
+-- The warning on the spend cap or untrusted row while it's on and the omp found is too old for its flag.
+local function omp_too_old(form: Form, row: string): string?
+	local on: { [string]: any } = if row == "max_cost" then { max_cost = form.max_cost } else { untrusted_project = form.untrusted }
+	local f = bins.found()
+	if f.omp == nil then
+		return nil
+	end
+	local need = bins.lacks({ omp_version = f.omp_version } :: any, on)
+	if need == nil then
+		return nil
+	end
+	return string.format("Needs omp %s or later; runs won't start until you update omp.", need)
 end
 
 function F.time_label(row: string, m: number): string
@@ -1099,6 +1129,24 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 			defaultLabel = C.stop_label(default_for(form, "stop") :: number),
 			control = { k = "choice", value = tostring(form.stop_s), options = stop_options, style = "menu", mono = true },
 		},
+		{
+			id = "max_cost",
+			label = ROW_LABEL.max_cost,
+			hint = "omp stops sending requests once a run has spent this. The request in flight can still go past it, and a single request can cost more than a small cap.",
+			warning = warn("max_cost") or omp_too_old(form, "max_cost"),
+			changed = form.max_cost ~= nil,
+			defaultLabel = "No limit",
+			control = number_control({ 0.5, 1, 2, 5, 10, 20 }, form.max_cost, money_label),
+		},
+		{
+			id = "untrusted",
+			label = ROW_LABEL.untrusted,
+			hint = "For code you don't trust: runs skip the settings, prompts, extensions and language servers this folder gives omp. Your own omp settings still apply.",
+			warning = warn("untrusted") or omp_too_old(form, "untrusted"),
+			changed = form.untrusted,
+			defaultLabel = "Off",
+			control = { k = "switch", on = form.untrusted },
+		},
 	}
 	local state_rows: { P.Row } = {
 		{
@@ -1183,6 +1231,8 @@ local function switch_get(form: Form, row: string): boolean
 		return form.enabled
 	elseif row == "quiet" then
 		return form.quiet_ok
+	elseif row == "untrusted" then
+		return form.untrusted
 	elseif row == "c_commits" then
 		return form.c_commits
 	elseif row == "c_window" then
@@ -1202,6 +1252,10 @@ local function switch_set(state: State, row: string, on: boolean)
 		form.enabled = on
 	elseif row == "quiet" then
 		form.quiet_ok = on
+	elseif row == "untrusted" then
+		form.untrusted = on
+		form.touched.untrusted = true
+		form.extra.untrusted = nil
 	else
 		if row == "c_commits" then
 			form.c_commits = on
@@ -1316,6 +1370,9 @@ local function apply_choice(state: State, row: string, value: string)
 	elseif row == "c_usd" then
 		local n = tonumber(value)
 		form.c_usd = if n ~= nil and n > 0 then n else nil
+	elseif row == "max_cost" then
+		local n = tonumber(value)
+		form.max_cost = if n ~= nil and n > 0 then n else nil
 	elseif row == "c_per" then
 		form.c_per = if value == "week" then "week" else "day"
 	end
@@ -1346,6 +1403,8 @@ local function reset_row(state: State, row: string)
 		apply_choice(state, row, default_for(form, row) :: string)
 	elseif row == "stop" then
 		apply_choice(state, row, tostring(default_for(form, row)))
+	elseif row == "max_cost" then
+		apply_choice(state, row, "0")
 	elseif row == "c_ask_role" then
 		F.set_ask_role(state, "smol")
 	elseif row == "active" then
@@ -1587,6 +1646,8 @@ local function saved_seed(job_id: string): Seed?
 		approval = job.approval,
 		stop_s = job.max_runtime_s,
 		window_s = job.catch_up_window_s,
+		max_cost = if type(job.max_cost) == "number" then job.max_cost else nil,
+		untrusted_project = job.untrusted_project == true,
 	}
 end
 
@@ -1612,6 +1673,8 @@ local SAVE_FIELDS: { [string]: { string } } = {
 	stop_s = { "max_runtime_s" },
 	enabled = { "enabled" },
 	quiet_ok = { "quiet_ok" },
+	max_cost = { "max_cost" },
+	untrusted = { "untrusted_project" },
 }
 
 -- The fields of `full` the user changed in the form (`mine`), so a Save leaves fields changed elsewhere while the
@@ -1832,12 +1895,29 @@ local function apply_changes(seed: Seed, changes: { [string]: any })
 	if type(changes.quiet_ok) == "boolean" then
 		seed.quiet_ok = changes.quiet_ok
 	end
+	-- a number sets the spend cap, false (or 0) clears it
+	if type(changes.max_cost) == "number" and changes.max_cost > 0 then
+		seed.max_cost = changes.max_cost
+	elseif changes.max_cost == false or changes.max_cost == 0 then
+		seed.max_cost = nil
+	end
+	if type(changes.untrusted_project) == "boolean" then
+		seed.untrusted_project = changes.untrusted_project
+	end
 	if changes.only_when ~= nil then
 		local input = conditions.from_fields(changes.only_when)
 		if input ~= nil then
 			seed.only_when = input
 		end
 	end
+end
+
+-- A new job filled in from `fields` (job_edit's change names: name, prompt, when, folder, role, …), unsaved: a job
+-- file's (lib/jobfile.luau) or Carly's draft. `title` names where it came from.
+function F.open_draft(state: State, fields: { [string]: any }, title: string?)
+	local seed: Seed = {}
+	apply_changes(seed, fields)
+	start(state, F.new(seed, nil, title or "New job"), true)
 end
 
 -- The form row each snapshot_of field is edited on, in form order: the first one that differs from the saved job
@@ -1852,6 +1932,8 @@ local CHANGE_ROWS: { { string } } = {
 	{ "role", "role" },
 	{ "approval", "approval" },
 	{ "stop_s", "stop" },
+	{ "max_cost", "max_cost" },
+	{ "untrusted", "untrusted" },
 	{ "enabled", "active" },
 	{ "quiet_ok", "quiet" },
 }
@@ -1941,6 +2023,8 @@ function F.snapshot(form: Form): { [string]: any }
 		c_ask_prompt = form.c_ask_prompt.text,
 		c_ask_role = form.c_ask_role,
 		quiet_ok = form.quiet_ok,
+		max_cost = form.max_cost or 0,
+		untrusted = form.untrusted,
 		window_s = form.catch_up_window_s,
 		draft_path = form.draft_path,
 		draft_seed = form.draft_seed,
@@ -2006,6 +2090,8 @@ function F.restore(state: State, saved: any): boolean
 		approval = str(s.approval),
 		stop_s = if type(s.stop_s) == "number" then s.stop_s else nil,
 		window_s = if type(s.window_s) == "number" then s.window_s else nil,
+		max_cost = if type(s.max_cost) == "number" and s.max_cost > 0 then s.max_cost else nil,
+		untrusted_project = if type(s.untrusted) == "boolean" then s.untrusted else nil,
 	}
 	local form = F.new(seed, id, str(s.title) or (if id ~= nil then "Edit job" else "New job"))
 	-- The condition values of a saved form override the defaults F.new made (0 stands for "no limit").

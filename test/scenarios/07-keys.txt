@@ -1,0 +1,50 @@
+# Manager keys are block-scoped commands (0.16): a key pressed in the manager runs its command, which acts on the
+# focused manager as the key always did (Delete still takes two presses), and a key bound in Settings › Keyboard
+# runs the command it was bound to.
+ready
+run "sleep 1" done
+# Narrower than the manager's split view, so Enter opens the job's details full width.
+size 900 800
+carly lua "return await(plugins['tern-agent-scheduler'].job_add('Key check', 'Check the repo for failing tests', 'manual', '/tmp'))"
+carly last "Key check"
+carly close
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Key check"
+# space: Pause or resume
+key space
+plugins expect "Resume"
+# Enter: Open, into the job's details; Escape stays a plain key
+key Enter
+plugins expect "No runs yet."
+key Escape
+# ?: the help sheet
+key ?
+expect-node ".tas-help-group"
+shot keys-help
+key Escape
+# d d: the first press asks, the second deletes; u brings it back
+key d
+plugins expect "Press d again to delete Key check"
+key d
+plugins expect "Run an omp agent on a schedule."
+key u
+plugins expect "Key check"
+# A key bound to a manager command in Settings › Keyboard runs it: k for New job opens the form.
+carly lua "cx.settings:bind('k', 'plugin.tern-agent-scheduler.manager-new-job') return 'bound'"
+carly last "bound"
+carly close
+# The help and the buttons name the key in effect (k for New job).
+key ?
+expect-node ".tas-help-group"
+shot keys-help-rebound
+key Escape
+key k
+plugins expect "Save"
+shot keys-rebound
+# The keys work the same in a manager on a remote host: the loopback host "devbox" runs this package too.
+remote loopback can@devbox
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Key check"
+key n
+plugins expect "Save"
+shot keys-remote

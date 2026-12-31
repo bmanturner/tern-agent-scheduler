@@ -22,6 +22,12 @@ local CONTEXT_COMMITS_MAX = 4096
 local CONTEXT_CHECK_MAX = 8192
 local CURSOR_MAX = 512
 local ASSUMED_COST = 0.5
+-- omp 19.5.1 added `--output-schema`: the AI check then ends with a schema-checked answer (exit 4 when it gives none)
+-- instead of two text lines. Its --config overlay turns off URL reads, the read tool's way onto the web.
+local ASK_SCHEMA_OMP = "19.5.1"
+local ASK_SCHEMA =
+	'{"type":"object","properties":{"answer":{"enum":["run","skip"]},"reason":{"type":"string"}},"required":["answer","reason"],"additionalProperties":false}'
+local ASK_OVERLAY = "fetch:\n  enabled: false\n"
 
 type Job = { [string]: any }
 type Run = { [string]: any }
@@ -139,6 +145,10 @@ local function spawn_collect(
 		return
 	end
 	children[child] = true
+	-- A spawned child's stdin stays open until closed, and `omp -p` waits for it to end before starting.
+	pcall(function()
+		child:close_stdin()
+	end)
 	local pid = tonumber(child.pid)
 	if pid ~= nil then
 		running[pid] = argv[#argv]
@@ -683,6 +693,17 @@ local function eval_check(job: Job, c: { [string]: any }, base: Mark?, opts: { [
 	end)
 end
 
+-- Dollars the assistant messages of one omp `agent_end` event cost.
+local function assistant_cost(messages: { any }): number
+	local cost = 0
+	for _, m in ipairs(messages) do
+		if type(m) == "table" and m.role == "assistant" and type(m.usage) == "table" and type(m.usage.cost) == "table" then
+			cost += tonumber(m.usage.cost.total) or 0
+		end
+	end
+	return cost
+end
+
 -- Asks Tern's omp, headless and read-only, whether the run should start. Holds a gate slot for the whole call.
 local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any }, v: Verdict, st: { [string]: any }?, done: (Out) -> ())
 	local function unstarted(text: string): Out
@@ -691,6 +712,14 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 	local omp = bins.found().omp
 	if omp == nil then
 		return done(unstarted("couldn't start the AI check: omp wasn't found"))
+	end
+	local have = bins.get()
+	local structured = have ~= nil and bins.omp_at_least(have, ASK_SCHEMA_OMP)
+	-- An untrusted project's own omp config, prompts and code stay out of the check too: omp starts in the data folder
+	-- and is pointed at the project with --cwd. An older omp would read them, so the check doesn't run.
+	local untrusted_project = job.untrusted_project == true
+	if untrusted_project and not (have ~= nil and bins.omp_at_least(have, bins.UNTRUSTED_OMP)) then
+		return done(unstarted("the AI check needs omp " .. bins.UNTRUSTED_OMP .. " or later for an untrusted project"))
 	end
 	local now = tonumber(opts.now) or os.time()
 	-- Everything but the user's own question goes through untrusted.clean, which also turns `@` file mentions into
@@ -762,14 +791,17 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 			table.insert(lines, b)
 		end
 	end
-	for _, l in ipairs({
-		"",
-		"## How to answer",
-		"",
-		"End your reply with exactly these two lines:",
-		"ANSWER: run   (or ANSWER: skip)",
-		"REASON: <one short sentence>",
-	}) do
+	local how = if structured
+		then { "", "## How to answer", "", "End by calling yield with `answer` run or skip and `reason`, one short sentence." }
+		else {
+			"",
+			"## How to answer",
+			"",
+			"End your reply with exactly these two lines:",
+			"ANSWER: run   (or ANSWER: skip)",
+			"REASON: <one short sentence>",
+		}
+	for _, l in ipairs(how) do
 		table.insert(lines, l)
 	end
 	local body = table.concat(lines, "\n") .. "\n"
@@ -783,25 +815,70 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 			end
 			done(out)
 		end
-		local rel = "tmp/ask-" .. ids.nonce() .. ".md"
-		-- omp reads the prompt file as it starts: start it once the file is on disk
-		store.write_text(rel, body, function(wrote)
+		local nonce = ids.nonce()
+		local rel = "tmp/ask-" .. nonce .. ".md"
+		local cfg = "tmp/ask-" .. nonce .. ".yml"
+		local function write_inputs(cb: (boolean) -> ())
+			local function write_prompt()
+				store.write_text(rel, body, function(wrote)
+					cb(wrote)
+				end)
+			end
+			if not structured then
+				return write_prompt()
+			end
+			store.write_text(cfg, ASK_OVERLAY, function(wrote)
+				if wrote then
+					write_prompt()
+				else
+					cb(false)
+				end
+			end)
+		end
+		-- omp reads the overlay and the prompt file as it starts: start it once both are on disk
+		write_inputs(function(wrote)
 			if not wrote then
+				if structured then
+					store.remove(cfg)
+				end
 				return finish(unstarted("couldn't start the AI check"))
 			end
 			local argv = {
 				omp, "-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
 				"--model", "@" .. tostring(c.role or "smol"), "--approval-mode", "always-ask",
-				"--tools", "read,grep,glob", "--thinking", "off", "--max-time", "55", "@" .. store.path(rel),
 			}
+			if untrusted_project then
+				for _, a in ipairs({ "--untrusted-project", "--cwd", tostring(job.cwd) }) do
+					table.insert(argv, a)
+				end
+			end
+			if structured then
+				table.insert(argv, "--no-tools")
+			end
+			for _, a in ipairs({ "--tools", "read,grep,glob", "--thinking", "off", "--max-time", "55" }) do
+				table.insert(argv, a)
+			end
+			if structured then
+				for _, a in ipairs({ "--config", store.path(cfg), "--output-schema", ASK_SCHEMA }) do
+					table.insert(argv, a)
+				end
+			end
+			table.insert(argv, "@" .. store.path(rel))
 			spawn_collect(argv, {
-				cwd = job.cwd,
+				cwd = if untrusted_project then store.root() else job.cwd,
 				timeout_ms = ASK_TIMEOUT_MS,
 				keep = function(line: string): boolean
-					return string.find(line, '"agent_end"', 1, true) ~= nil
+					if string.find(line, '"agent_end"', 1, true) ~= nil then
+						return true
+					end
+					-- the structured answer: `{"type":"tool_execution_end","toolCallId":…,"toolName":"yield","result":{…}}`
+					return structured and string.find(line, '"toolName":"yield"', 1, true) ~= nil and string.find(line, '"tool_execution_end"', 1, true) ~= nil
 				end,
 			}, function(r: any)
 				store.remove(rel)
+				if structured then
+					store.remove(cfg)
+				end
 				if r.timed_out == true then
 					return finish({ result = "error", text = "the AI check took longer than 60 s", error_code = "ask_timeout" })
 				end
@@ -811,7 +888,25 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 					local why = tostring(r.stderr or ""):match(": ([^:]+)$")
 					return finish(unstarted(if why ~= nil then "couldn't start the AI check: " .. clip(why, 80) else "couldn't start the AI check"))
 				end
-				if r.status ~= 0 then
+				-- the verdict from the answer (run|yes, skip|no) and its reason; anything else is unclear
+				local function decide(answer: any, reason: any)
+					local said = ""
+					if type(reason) == "string" then
+						local one_space = string.gsub(reason, "%s+", " ")
+						said = string.match(one_space, "^ ?(.-) ?$") or ""
+					end
+					-- The reason is quoted inside a sentence that ends with its own period.
+					local why = clip(if said ~= "" then (string.gsub(said, "%.+$", "")) else "no reason given", 160)
+					if answer == "run" or answer == "yes" then
+						table.insert(v.context, { title = "Why the AI said run", name = "ask", source = "model answer", text = why })
+						return finish({ result = "pass", text = string.format('the AI said run: "%s"', why) })
+					elseif answer == "skip" or answer == "no" then
+						return finish({ result = "fail", text = string.format('the AI said skip: "%s"', why) })
+					end
+					finish({ result = "error", text = "the AI didn't answer run or skip", error_code = "ask_unclear" })
+				end
+				-- exit 4: omp ended without an answer that fits the schema
+				if r.status ~= 0 and not (structured and r.status == 4) then
 					local text = string.format("the AI check failed (exit %s)", tostring(r.status))
 					local first = tostring(r.stderr or ""):match("[^\r\n]+")
 					if first ~= nil then
@@ -822,6 +917,33 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 				local lines_out: { string } = {}
 				for line in tostring(r.stdout or ""):gmatch("[^\r\n]+") do
 					table.insert(lines_out, line)
+				end
+				if structured then
+					-- one agent_end per agent loop (omp nudges a model that stops without answering), so costs add up
+					local cost, seen = 0, false
+					local data: any = nil
+					for _, line in ipairs(lines_out) do
+						local ok, d = pcall(function()
+							return T().json.decode(line)
+						end)
+						if ok and type(d) == "table" then
+							if d.type == "agent_end" and type(d.messages) == "table" then
+								seen = true
+								cost += assistant_cost(d.messages)
+							elseif d.type == "tool_execution_end" and d.toolName == "yield" and type(d.result) == "table" and type(d.result.details) == "table" then
+								data = d.result.details.data
+							end
+						end
+					end
+					if not seen and r.status == 0 then
+						return finish({ result = "error", text = "the AI check's output couldn't be read", error_code = "ask_unclear" })
+					end
+					v.cost = (v.cost or 0) + cost
+					-- on exit 4 the last yield still carries the rejected data
+					if r.status == 0 and type(data) == "table" then
+						return decide(data.answer, data.reason)
+					end
+					return decide(nil, nil)
 				end
 				local end_msg: any = nil
 				for i = #lines_out, 1, -1 do
@@ -836,13 +958,9 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 				if end_msg == nil or type(end_msg.messages) ~= "table" then
 					return finish({ result = "error", text = "the AI check's output couldn't be read", error_code = "ask_unclear" })
 				end
-				local cost, answer_text = 0, ""
+				local answer_text = ""
 				for _, m in ipairs(end_msg.messages) do
 					if type(m) == "table" and m.role == "assistant" then
-						local c_total = if type(m.usage) == "table" and type(m.usage.cost) == "table" then tonumber(m.usage.cost.total) else nil
-						if c_total ~= nil then
-							cost += c_total
-						end
 						local parts: { string } = {}
 						if type(m.content) == "string" then
 							table.insert(parts, m.content)
@@ -856,7 +974,7 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 						answer_text = table.concat(parts, "\n")
 					end
 				end
-				v.cost = (v.cost or 0) + cost
+				v.cost = (v.cost or 0) + assistant_cost(end_msg.messages)
 				local answer: string? = nil
 				local reason: string? = nil
 				for line in answer_text:gmatch("[^\r\n]+") do
@@ -869,14 +987,7 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 						reason = rs
 					end
 				end
-				local why = clip(if reason ~= nil and reason ~= "" then reason else "no reason given", 160)
-				if answer == "run" or answer == "yes" then
-					table.insert(v.context, { title = "Why the AI said run", name = "ask", source = "model answer", text = why })
-					return finish({ result = "pass", text = string.format('the AI said run: "%s"', why) })
-				elseif answer == "skip" or answer == "no" then
-					return finish({ result = "fail", text = string.format('the AI said skip: "%s"', why) })
-				end
-				finish({ result = "error", text = "the AI didn't answer run or skip", error_code = "ask_unclear" })
+				decide(answer, reason)
 			end)
 		end)
 	end)

@@ -3,6 +3,9 @@
 -- lib/mgr_*.luau; this file owns the lifecycle (init/save/title), mode routing and the runner subscription.
 -- Args: {"list"}, {"settings", <cwd>}, {"new", <cwd or "">, <prompt?>} or {"edit", <cwd>, <job id>, <changes JSON>}: the
 -- job's Edit form with a palette or Carly change filled in, unsaved; {"job", "", <job id>}: that job's details.
+-- 0.16: {"new", <cwd>, <prompt>, <fields JSON>} is Carly's draft (the New job form filled in from job_add's fields), and
+-- {<absolute path of a *.agent-job.json>} (Open With, `tern open`) the New job form filled in from that job file.
+-- Older releases read both as plain {"new", …} and the list. Nothing is saved until the user saves the form.
 
 local ui = tern.ui
 local C = require("../lib/mgr_common")
@@ -12,8 +15,10 @@ local D = require("../lib/mgr_detail")
 local F = require("../lib/mgr_form")
 local S = require("../lib/mgr_sheets")
 local jobs = require("../lib/jobs")
+local jobfile = require("../lib/jobfile")
 local runner = require("../lib/runner")
 local textfield = require("../lib/textfield")
+local K = require("../lib/mgr_keys")
 
 type State = C.State
 
@@ -38,6 +43,21 @@ local function edit_changes(v: any): { [string]: any }
 	end
 	local ok, t = pcall(tern.json.decode, v)
 	return if ok and type(t) == "table" then t :: any else {}
+end
+
+-- Carly's draft fields from {"new", cwd, prompt, fields JSON} args, or nil when there are none.
+local function draft_fields(args: { string }): { [string]: any }?
+	local t = edit_changes(args[4])
+	if next(t) == nil then
+		return nil
+	end
+	if type(args[2]) == "string" and args[2] ~= "" and t.folder == nil then
+		t.folder = args[2]
+	end
+	if type(args[3]) == "string" and args[3] ~= "" then
+		t.prompt = args[3]
+	end
+	return t
 end
 
 local function saved_folds(v: any): { [string]: boolean }
@@ -81,6 +101,29 @@ local function build_view(state: State): BlockView
 	return { main = main, dock = dock }
 end
 
+-- A key, wherever it goes now: an open sheet, the form, the details (or the split's details half), else the list.
+-- Manager key commands arrive here too, as their key (the event handler below).
+local function route_key(state: State, k: Key): boolean?
+	if state.sheet ~= nil then
+		return S.key(state, k)
+	end
+	if state.mode == "form" and state.form ~= nil then
+		return F.key(state, k)
+	end
+	if k.ctrl or k.meta or k.alt then
+		return false
+	end
+	if state.mode == "list" and state.split_focus and state.cx.cols >= C.SPLIT_COLS then
+		if k.name == "escape" then state.split_focus = false; return true end
+		if k.name == "n" or k.name == "u" or k.name == "s" or C.is_shift_letter(k, "p") or k.name == "a" then return L.key(state, k) end
+		return D.key(state, k)
+	end
+	if state.mode == "detail" and D.job(state) ~= nil then
+		return D.key(state, k)
+	end
+	return L.key(state, k)
+end
+
 local def: BlockDef<State> = {
 	font = "sans",
 	-- Tern's native editing in the text fields (a click places the caret, selection, copy and cut, word deletes,
@@ -120,7 +163,21 @@ local def: BlockDef<State> = {
 		elseif saved == nil and args[1] == "settings" then
 			S.open_settings(state)
 		elseif saved == nil and args[1] == "new" then
-			F.open_new(state, { cwd = cwd, prompt = if type(args[3]) == "string" and args[3] ~= "" then args[3] else nil })
+			local draft = draft_fields(args)
+			if draft ~= nil then
+				F.open_draft(state, draft)
+			else
+				F.open_new(state, { cwd = cwd, prompt = if type(args[3]) == "string" and args[3] ~= "" then args[3] else nil })
+			end
+		elseif saved == nil and jobfile.is_path(args[1]) then
+			local path = args[1]
+			local fields, err = jobfile.read(path)
+			if fields ~= nil then
+				F.open_draft(state, fields, "New job from " .. jobfile.name(path))
+			else
+				C.notice(state, err)
+				C.toast(state, "error", "Couldn't open the job file", err)
+			end
 		elseif saved == nil and args[1] == "edit" then
 			local job_id = args[3]
 			if type(job_id) == "string" and jobs.get(job_id) ~= nil then
@@ -179,30 +236,25 @@ local def: BlockDef<State> = {
 	end,
 
 	key = function(state, k, _cx)
-		if state.sheet ~= nil then
-			return S.key(state, k)
-		end
-		if state.mode == "form" and state.form ~= nil then
-			return F.key(state, k)
-		end
-		if k.ctrl or k.meta or k.alt then
-			return false
-		end
-		if state.mode == "list" and state.split_focus and state.cx.cols >= C.SPLIT_COLS then
-			if k.name == "escape" then state.split_focus = false; return true end
-			if k.name == "n" or k.name == "u" or k.name == "s" or C.is_shift_letter(k, "p") or k.name == "a" then return L.key(state, k) end
-			return D.key(state, k)
-		end
-		if state.mode == "detail" and D.job(state) ~= nil then
-			return D.key(state, k)
-		end
-		return L.key(state, k)
+		return route_key(state, k)
 	end,
 
 	event = function(state, ev, _cx)
 		-- Tern says which window sent the event; runs started and opened from here go to that window
 		if type(ev.window) == "string" then
 			state.window = ev.window
+		end
+		-- A manager key's command (lib/mgr_keys.luau): its key, routed as if pressed; or the keys in effect.
+		local cmd, value = K.command_event(ev)
+		if cmd == K.ACT_BOUND then
+			K.set_bound(value)
+			return
+		elseif cmd == K.ACT_KEY then
+			local k = K.key_of(value)
+			if k ~= nil then
+				route_key(state, k)
+			end
+			return
 		end
 		if ev.ev == "edit" or ev.ev == "undo" then
 			-- Native editing in the text field shown (C.field_card): a Settings row's or the form's.

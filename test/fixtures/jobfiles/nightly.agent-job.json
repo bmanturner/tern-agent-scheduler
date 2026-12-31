@@ -1,0 +1,9 @@
+{
+  "name": "nightly-tests",
+  "prompt": "Run the test suite and summarise any failures.",
+  "when": "weekdays 2am",
+  "role": "@smol",
+  "quiet_ok": true,
+  "source": "mytool",
+  "only_when": { "days": "weekdays", "from": "01:00", "to": "05:00" }
+}

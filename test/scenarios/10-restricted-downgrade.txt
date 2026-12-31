@@ -1,0 +1,20 @@
+# A job with a spend cap and an untrusted folder, made by this version, then the last release loaded on the same data:
+# it lists the job as needing fixing instead of running it without them. 0.12.3 (the default {{OLD}}) has no
+# `requires` and refuses the condition entry it doesn't know; TAS_OLD_TAG=v0.15.0 checks one that refuses `requires`.
+ready
+run "sleep 1" done
+run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; rm -rf $D && mkdir -p $D && cp -R {{FIXTURES}}/data-0.12.3/. $D/" done
+plugins load {{REPO}}
+carly lua "return await(plugins['tern-agent-scheduler'].job_add{name='Capped job', prompt='Summarise the repo', when='manual', folder='/tmp', max_cost=2, untrusted_project=true})"
+carly last "Capped job"
+carly close
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Capped job"
+plugins expect "Nightly tests"
+shot list-with-capped-job
+plugins load {{OLD}}
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Capped job"
+plugins expect "needs fixing"
+plugins expect "Nightly tests"
+shot list-capped-job-after-downgrade

@@ -233,7 +233,7 @@ carly.job_edit("nightly t", { when = "daily 9am", paused = true }, window(), c4)
 local e = last_sent()
 assert(e.op == "job_edit" and e.host == "local" and e.payload.job_id == "j_local001" and e.payload.who == "carly", "job_edit sent")
 assert(e.payload.changes.when == "daily 9am" and e.payload.changes.enabled == false and e.payload.changes.paused == nil, "paused becomes enabled")
-assert(c4.result == "Changed Nightly tests.", "direct: " .. tostring(c4.result))
+assert(c4.result.text == "Changed Nightly tests.", "direct: " .. tostring(c4.result.text))
 -- job_edit, through the manager, as a named table on a named host
 answers.job_edit = function(_h, p)
 	return { ok = false, code = "needs_form", error = "That change needs the manager.", args = { "edit", "/home/me/app", p.job_id, tern.json.encode(p.changes) } }
@@ -244,7 +244,7 @@ carly.job_edit({ name = "Remote nightly", approval = "Hands-off", host = "devbox
 e = last_sent()
 assert(e.host == 7 and e.payload.changes.approval == "Hands-off", "escalating change sent to its host")
 assert(#opened == n_open + 1 and opened[#opened].args[1] == "edit" and opened[#opened].args[3] == "j_remote01", "manager opened with the change")
-assert(c5.result == "Opened the manager with the change filled in. Save it there to apply it.", "form: " .. tostring(c5.result))
+assert(c5.result.text == "Opened the manager with the change filled in. Save it there to apply it.", "form: " .. tostring(c5.result.text))
 answers.job_edit = nil
 local c6 = call()
 carly.job_edit("Nightly tests", { colour = "blue" }, window(), c6)

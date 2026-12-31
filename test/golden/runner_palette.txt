@@ -1,0 +1,21 @@
+PASS Recent runs… lists runs on every host and opens the picked one there
+PASS Open a job… opens the manager on the job, on its host
+PASS Pause or resume a job… sends job_edit to the job's host and shows its answer
+PASS Stop a run… lists runs in flight, asks, then stops on the run's host
+quick "weekdays 9am: review open PRs" -> weekdays 9am | review open PRs
+quick "daily 9:30: check the build: and report" -> daily 9:30 | check the build: and report
+quick "every 2h:tidy" -> every 2h | tidy
+quick "review open PRs" -> nil | Write when it runs, a colon, then what the agent should do: weekdays 9am: review open PRs.
+quick ": review" -> nil | When should it run? Put it before the colon: weekdays 9am: review open PRs.
+quick "daily 9am:   " -> nil | Write what the agent should do after the colon: weekdays 9am: review open PRs.
+quick "daily 9:30" -> nil | Write when it runs, a colon, then what the agent should do: weekdays 9am: review open PRs.
+quick "someday soon: review" -> nil | Not understood. Try: 'weekdays at 9am', 'every monday 9am', 'mon,thu 18:30', 'every 2h', 'in 20m', 'tomorrow 9am', '2026-10-12 09:00', or cron '0 9 * * 1-5'
+quick "   " -> nil | nil
+quick toast: Added review-open-prs / Weekdays at 09:00, next Mon 12 Oct 09:00, in ~/app. Open it with “Agent Scheduler: Open a job…”.
+PASS Quick add… sends one parsed line to the focused pane's host and shows its answer
+PASS 19 manager keys are block-scoped commands that reach the focused manager
+PASS key commands act through the manager's key path: Delete twice, any other key cancels, sheets
+default keycaps: run r, delete d+d, pause all shift+p
+rebound keycaps: run k, delete x+x, edit none
+PASS keycaps, hints and the help follow the keys in effect
+PASS quick_create saves through job_add's checks with its defaults, without a banner

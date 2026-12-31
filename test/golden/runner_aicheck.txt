@@ -1,0 +1,6 @@
+PASS run => launches; --no-tools, fetch-off overlay, schema, yield prompt; cost of every loop
+PASS skip => skipped/cond_ask with the yielded reason
+PASS exit 4 => blocked: the AI didn't answer run or skip, cost kept
+PASS odd answer, garbage, empty exit 4, timeout and exit 1 block as before
+PASS omp 19.5.0 => the two-line text answer
+PASS untrusted project => --untrusted-project --cwd from the data folder; refused on omp 19.8.14

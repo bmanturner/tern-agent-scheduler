@@ -13,26 +13,51 @@ opens {"new", cwd, prompt} from new-job-from-selection
 opens {"new", cwd} from files button new-job
 command change-job
 command go-to-needs-you keys ctrl+alt+shift+a
+command manager-check keys i
+command manager-delete keys d
+command manager-duplicate keys c
+command manager-edit keys e
+command manager-help keys ?
+command manager-history keys h
+command manager-mark-seen keys s
+command manager-message keys m
+command manager-needs-you keys a
+command manager-new-job keys n
+command manager-open keys enter
+command manager-open-run keys o
+command manager-pause keys space
+command manager-pause-all keys shift+p
+command manager-prompt keys p
+command manager-run-now keys r
+command manager-settings keys ,
+command manager-stop keys x
+command manager-undo keys u
 command new-job keys ctrl+alt+shift+j
 command new-job-from-selection
+command open-job
 command open-manager keys ctrl+alt+shift+m ctrl+alt+shift+s
+command pause-job
+command quick-add
+command recent-runs
 command reload
 command run-job-now keys ctrl+alt+shift+r
 command settings
+command stop-run
 files button new-job
 action plugin.tern-agent-scheduler.go-to-needs-you
 action plugin.tern-agent-scheduler.open-manager
 action plugin.tern-agent-scheduler.reload
 widget tern-agent-scheduler/status
-carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, host: string}
+carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, host: string, link: string?} | {draft: boolean, host: string, text: string}
 carly job_check (name: string, host: string?) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}
-carly job_edit (name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?}, host: string?) -> string
+carly job_edit (name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}
 carly job_pause (name: string, paused: boolean, host: string?) -> string
-carly job_run (name: string, host: string?) -> string
-carly jobs_list (host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string}}
+carly job_run (name: string, host: string?) -> {text: string, link: string?}
+carly job_runs (job: string, host: string?, limit: number?) -> {{when: string, outcome: string, summary: string, cost: string?, link: string?}}
+carly jobs_list (host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string, link: string?}}
 carly jobs_pause_all (paused: boolean, host: string?) -> string
 intent script_create
-script_create fields expires folder format kind name only_when prompt quiet_ok reply role source when
+script_create fields expires folder format kind max_cost name only_when prompt quiet_ok reply role source untrusted_project when
 script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
 run-pane marker @.-/runs/(j_[%w]+)/(r_[%w_]+)/prompt%.md
 reopen session pattern /runs/(j_[%w]+)/(r_[%w_]+)/session/
@@ -77,7 +102,7 @@ check ran 1 time
 0.12.3 intent log intents: dropping roles_request request files; only script_create is accepted
 0.12.3 intent log intents: dropping run_now request files; only script_create is accepted
 0.12.3 intent log intents: dropping session_ended request files; only script_create is accepted
-script_create reply approval folder format job_id name next next_at ok only_when quiet_ok role source when
+script_create reply approval folder format job_id link name next next_at ok only_when quiet_ok role source when
 script_create error reply error format ok: Unknown field “approval”.
 run-pane marker finds the run: true
 reopen pattern finds the run's sessions: true

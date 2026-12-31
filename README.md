@@ -26,7 +26,7 @@ A job can also wait for something worth doing: new commits on a branch, working 
 Built and tested on Tern 1.0.8. Runs on macOS or Linux (not Windows yet) and needs [omp](https://github.com/can1357/oh-my-pi). On Linux, desktop notifications use `notify-send` (libnotify).
 
 > [!IMPORTANT]
-> Jobs run while Tern's session service is running. While Agent Scheduler is installed, that service doesn't stop on its own, even after you close every window. After a restart nothing runs until you open Tern, unless **Start at login** is on in Tern's **Settings › Sessions**. A sleeping computer runs nothing, unless **Keep awake during runs** holds it awake for runs already in progress. Missed runs then follow each job's **If your Mac was asleep** setting.
+> Jobs run while Tern's session service is running. While Agent Scheduler is installed, that service doesn't stop on its own, even after you close every window. After a restart nothing runs until you open Tern, unless **Start at login** is on in Tern's **Settings › Sessions**. A sleeping computer runs nothing, unless **Keep awake during runs** holds it awake for runs already in progress. Missed runs then follow each job's **Missed runs** setting.
 
 ```sh
 tern plugin install github.com/bmanturner/tern-agent-scheduler
@@ -74,14 +74,18 @@ The folder starts as the focused pane's directory.
 | Prompt | What the agent should do, in Markdown. `ctrl+o` opens it in an editor. Images it links to are attached to every run. |
 | When | The schedule, with a preview of the next three runs. `ctrl+p` picks a preset. |
 | Only when | Conditions a due run must meet, or it's skipped. **Change…** opens the Only when page (see below). |
-| If your Mac was asleep | Run once when you're back if under 3h late (default), run once however late, or skip missed runs. On Linux it reads *If your computer was asleep*. |
+| Missed runs | For runs missed while Tern wasn't running or your Mac was asleep: run once when you're back if under 3h late (default), run once however late, or skip them. |
 | Folder | Where every run starts. |
 | Role | An omp model role such as `@default` or `@smol`, including your project's roles. |
 | Approval | **Hands-off** (default), **Ask before commands** or **Ask for everything**. |
 | Stop after | The time limit for one run, 5 minutes to 8 hours (default 30 minutes). |
+| Stop after spending | A spend cap for one run, such as $2 (default: no limit). omp stops sending requests once the run has spent it, and the run is recorded as *Stopped at its $2 spend cap*. The request in flight can still go past the cap, and a single request can cost more than a small cap. Reopening the run carries on without the cap. Needs omp 18.13.0 or later. |
+| Ignore this folder's omp settings | Off by default. For code you don't trust: runs skip the omp settings, prompts, extensions and language servers the folder supplies, and your own omp settings still apply. Needs omp 19.8.15 or later. |
 | Quiet when nothing to report | Lets the agent end with `RESULT: [quiet]` when there's nothing worth reading; those runs are marked quiet in the history. |
 
-Each run is told it is unattended and to end with a `RESULT:` line, which becomes the run's summary in the manager.
+Each run is told it is unattended and to end with a `RESULT:` line, which becomes the run's summary in the manager. Your `APPEND_SYSTEM.md` (the folder's `.omp/APPEND_SYSTEM.md`, else your own in `~/.omp/agent`) still applies to scheduled runs.
+
+When omp is older than a job's spend cap or folder setting needs, that job's runs don't start: each is recorded as blocked with the omp version it needs, and **Settings › Setup** flags omp. Older Agent Scheduler versions refuse to run such a job instead of running it without the cap.
 
 `ctrl+enter` saves. `ctrl+shift+enter` saves and runs it once in front of you, so you can watch the first run.
 
@@ -112,7 +116,7 @@ The form's second page, **Only when**, has one section per kind of condition. Ea
 | Time | It's on the days and between the times you pick, or, as quiet hours, outside them. |
 | Limits | The job is under that many runs or that much spend today, or this week. |
 | Your own check | Your script says yes. |
-| Ask an AI | A model you pick reads your question, looks at the job's folder (read-only) and answers run. It's checked last, so it's only asked when everything else says yes. |
+| Ask an AI | A model you pick reads your question, looks at the job's folder (read-only) and answers run. It's checked last, so it's only asked when everything else says yes. With omp 19.5.1 or newer it gets only omp's read, grep and glob tools, with no web pages, MCP servers or extensions. |
 
 Once a condition is on, **Check now** at the top of the page runs every condition that's on without starting anything, and shows each answer in a **Right now** row under that condition. **Run now** checks them too and asks **Run anyway?** when one says no.
 
@@ -149,7 +153,9 @@ Job details show the run totals (runs, succeeded, failed and missed, counted sep
 | `r` | Run now |
 | `x` | Stop the run in progress |
 | `i` | Check the job's conditions now |
+| `h` | Show the job's runs |
 | `o` | Open the run's tab, or resume its session if the tab is gone |
+| `m` | In a job's runs, show or hide the selected run's last message |
 | `a` | Jump to the next run that needs you |
 | `space` | Pause or resume |
 | `P` | Pause or resume all jobs |
@@ -157,6 +163,8 @@ Job details show the run totals (runs, succeeded, failed and missed, counted sep
 | `s` | Mark all results seen |
 | `,` | Settings |
 | `?` | Help: every key, and when jobs run |
+
+These keys are the same on an Apple keyboard and the PC keymap. Each one is a command in **Settings › Keyboard**, under **Agent Scheduler manager**, so you can bind a different key to it there; the manager's buttons, menus and help then show your key. They act only while the manager has focus, and never while you type in a text field. While the manager has focus, the palette lists them too. `j`/`k`, `g`/`G`, the arrows and `esc` move around and can't be rebound. In the browser and on iPhone and iPad the default keys work, but keys you bind don't.
 
 Text fields in the job form and in Settings open in a card and edit like any text field: click to place the caret, drag or `shift`+arrows to select, copy and cut, and `cmd+z` (`ctrl+z` on a PC keyboard) to undo. On a phone, autocorrect and dictation work in them too.
 
@@ -171,10 +179,17 @@ From anywhere in Tern, the palette has these **Agent Scheduler** commands. The F
 | **New job from selection…** (the selected text becomes the prompt) | none | none |
 | **Run a job now…** | `ctrl+alt+shift+r` | none |
 | **Change a job…** (pause or resume, rename, change the schedule or role, allow quiet results; **Something else…** opens the job's Edit form) | none | none |
+| **Pause or resume a job…** | none | none |
+| **Open a job…** (its details in the manager) | none | none |
+| **Recent runs…** (runs in progress, then recent ones; opens the picked run as the widget's **Open** does) | none | none |
+| **Stop a run…** (asks first, as the manager does) | none | none |
+| **Quick add…** (one line, such as `weekdays 9am: review open PRs`) | none | none |
 | **Go to run that needs you** | `ctrl+alt+shift+a` | none |
 | **Reload** (reloads only this plugin) | none | none |
 
-**Run a job now…** and **Change a job…** list the jobs on every attached host that runs Agent Scheduler, grouped by host, and act on the job's own host. Changes to anything else, such as approval, prompt, folder or Only when, open the manager's Edit form with the change filled in; nothing is saved until you save. Deleting a job is done in the manager.
+The job and run pickers list the jobs or runs on every attached host that runs Agent Scheduler, grouped by host, and act on that host. Changes to anything else, such as approval, prompt, folder or Only when, open the manager's Edit form with the change filled in; nothing is saved until you save. Deleting a job is done in the manager.
+
+**Quick add…** saves a job at once from one line: when it runs, a colon, then what the agent should do. It runs in the focused pane's folder, on that pane's host, with the same defaults as Carly's jobs: a name from the prompt, `@default`, and your default approval and limits. A line it can't read says why, and nothing is saved. To change anything else, open the job afterwards.
 
 On the PC keymap (Linux, or macOS with **Use PC shortcuts**), Tern's own actions use these keys, so the commands have no default shortcuts. Bind your own in **Settings › Keyboard**; a key you bind there also wins on an Apple keyboard. Agent Scheduler's notices name whichever key is in effect.
 
@@ -194,9 +209,13 @@ Press `,` in the manager, or pick **Agent Scheduler: Settings** in the palette. 
 
 Ask Tern's assistant to create, list, run, pause or change jobs, or to check a job's conditions, for example *"Schedule a job called standup-notes in ~/Dev/app every weekday at 9am that summarises yesterday's commits, only when there are new commits on main."* Carly can also turn on **Quiet when nothing to report**.
 
-Carly works on any attached host that runs Agent Scheduler. She lists every host's jobs, and a job she creates without a folder goes to the focused pane's host and folder. She changes a job's name, schedule, role, quiet results and pause directly. For anything else, such as approval, prompt, folder or Only when, she opens the manager's Edit form with the change filled in, and nothing changes until you save it there.
+Carly works on any attached host that runs Agent Scheduler. She lists every host's jobs, and a job she creates without a folder goes to the focused pane's host and folder. She changes a job's name, schedule, role, quiet results and pause directly, and so does a change that only tightens a job: a new or lower spend cap (**Stop after $X**), or turning on the untrusted-project setting. For anything else, such as approval, prompt, folder, Only when, a higher cap, removing the cap or turning untrusted project off, she opens the manager's Edit form with the change filled in, and nothing changes until you save it there.
 
-With each request, Agent Scheduler tells Carly to use it, rather than her own scheduled tasks, for agent work in a folder that repeats or takes longer than three minutes, and to confirm a job's details with you before creating it.
+Ask her for a draft (*"draft a nightly test job for ~/Dev/app"*) and she opens the New job form filled in instead of creating the job; nothing is saved until you save it. She can also list a job's recent runs, with when each ran, how it went, a one-line summary and its cost.
+
+With each request, Agent Scheduler tells Carly to use it, rather than her own scheduled tasks, for agent work in a folder that repeats or takes longer than three minutes, and to confirm a job's details with you before creating it. To run a job when something happens, such as an agent finishing, she sets up her own watch whose prompt runs the job; the job itself still runs from Agent Scheduler, in its folder, with its own settings.
+
+What Carly tells you about a job or run comes with a link. Clicking it opens the job in the manager, or the run as its **Open** button does. Links only open things: they never run, change or approve a job, so one printed by a run's own output is safe to click.
 
 > [!NOTE]
 > Jobs Carly creates are active immediately with the default approval (Hands-off), and Carly can't delete them; delete them in the manager. You get a toast and a desktop notification, and the manager marks them `by Carly`.
@@ -216,6 +235,17 @@ As with Carly, the job is active immediately with your default approval. [docs/s
 
 Request files are only for scripts creating jobs: `script_create` is the one kind applied. Tern windows talk to Agent Scheduler directly.
 
+### Job files
+
+To have someone review a job before it exists, write it to a file named `<anything>.agent-job.json`, with the same fields as a script request but without `format`, `kind`, `reply` and `expires`:
+
+```json
+{ "name": "nightly-tests", "prompt": "Run the test suite and summarise any failures.",
+  "when": "weekdays 2am", "only_when": { "new_commits": true, "branch": "main" } }
+```
+
+`tern open nightly.agent-job.json`, Finder's **Open With › Tern**, clicking the file's path in a terminal, or **Open With › Agent Scheduler** in the Files pane opens it as the New job form, filled in. Nothing is saved until you press **Save**. Without `folder`, the job runs in the file's folder; `source` is ignored, since the job is yours once you save it. A field the form doesn't know, or one of the wrong type, shows an error naming the file instead. Opening the file from the palette or the Files pane, or dropping it on the window, still opens it as text, so you can edit it.
+
 ## Good to know
 
 - **Tern's session service keeps running while Agent Scheduler is installed,** so jobs keep running, and runs that need you are still noticed, after you close every Tern window. It stops on its own again once you turn Agent Scheduler off or uninstall it.
@@ -225,7 +255,7 @@ Request files are only for scripts creating jobs: `script_create` is the one kin
 - **Every attached host:** notifications, the widget card's actions, palette commands and Carly cover every attached host that runs Agent Scheduler 0.14.0 or later. Each host keeps its own jobs. Toasts and notifications for another host's runs name the host ("nightly on devbox failed").
 - **Remote host limits:** a host with an older Agent Scheduler shows as out of date (you're told once), and its runs don't show here until you update it there. Each host still notices when its own runs need you.
 - **Notifications** come from Tern, under its name, when a run needs you, fails, times out or is blocked, or a job pauses itself. Click one to go to the run: Tern comes forward on its tab, or the run's session resumes in a new tab if that tab has closed. While Tern is the active app you get a toast instead. When a run is waiting for your approval or answer, Tern's own **Needs attention** notification (**Settings › Agents › Notifications**, on by default) tells you, so Agent Scheduler doesn't send a second one; turn that setting off to get Agent Scheduler's instead. A notification is taken back once you answer the run or mark the failure seen. With no Tern window open, Agent Scheduler sends the notification itself (with `notify-send` on Linux).
-- **Failures:** a run that hits its time limit is stopped. Time your computer spends asleep doesn't count toward that limit. After three failures in a row the job pauses itself and tells you.
+- **Failures:** a run that hits its time limit is stopped. Time your computer spends asleep doesn't count toward that limit. After three failures in a row the job pauses itself and tells you. A run stopped at its spend cap tells you too, but doesn't count toward the three: the cap already limits what each run spends.
 - **Finished run tabs:** the 5 most recent are kept and older ones are closed (**Settings › Limits** changes the number); their sessions can still be resumed.
 - **Agent Scheduler paused · it ran too long** in the widget means Tern paused one of the plugin's hooks for exceeding its time budget. It resumes on its own within seconds to minutes; click it to reload the plugin sooner.
 - **scheduler stalled** means the scheduler hasn't ticked lately, so due runs aren't starting. If Tern paused it, it resumes on its own; otherwise run **Agent Scheduler: Reload** from the palette.

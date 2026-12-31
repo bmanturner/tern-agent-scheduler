@@ -1,0 +1,23 @@
+# A job file (*.agent-job.json) opened from the system (Finder's Open With) opens the manager's New job form, filled in
+# from the file and unsaved; a file with a typo shows an error toast naming the file instead. `tern open` in the
+# headless run's pane doesn't reach the window; its route (origin `cli`) is checked in runner_carly016.
+ready
+run "sleep 1" done
+size 1280 1400
+open-files {{FIXTURES}}/jobfiles/nightly.agent-job.json
+expect-node "[data-surface='plugin.tern-agent-scheduler.manager']"
+# Forms are sheets `plugins expect` can't read: a value, not the placeholder, in a row means the file filled it in.
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='name'] .pf-in .v"
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='prompt'] .pf-in .v"
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='when'] .pf-in .v"
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='folder'] .pf-in .v"
+shot jobfile-form
+open-files {{FIXTURES}}/jobfiles/typo.agent-job.json
+expect-node ".toast.err"
+shot jobfile-error
+# Carly's job_add reply carries the job's link; following it opens the job in a manager, and runs nothing.
+carly lua "local r = await(plugins['tern-agent-scheduler'].job_add('Linked job', 'Check the repo', 'manual', '/tmp')) cx:open(r.link) return r.link"
+carly last "tern-tern-agent-scheduler:job/j_"
+carly close
+expect-node "[data-role='tas.detail-title']"
+shot link-detail

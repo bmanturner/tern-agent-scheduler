@@ -153,8 +153,49 @@ function reopen.without_run_args(command: string, run_dir: string, id: string): 
 	return command
 end
 
+-- A run that ignores its folder's omp settings (`--untrusted-project`) must start omp outside that folder: omp reads
+-- the folder's .env from where it starts, and Tern reopens the chat where omp moved to (its --cwd). So its command
+-- starts through `sh`, which changes to the run dir and execs the rest; Tern appends the flag and the session, which
+-- reach omp through "$@". Every word is plain or single-quoted, which every shell reads alike. Idempotent: Tern hands
+-- the filter its last result as the next `ev.command`.
+local CD_SCRIPT = 'cd "$1" && shift && exec "$@"'
+
+function reopen.in_dir(dir: string, command: string): string?
+	local q = reopen.quote(dir)
+	if q == nil then
+		return nil
+	end
+	local prefix = "/bin/sh -c '" .. CD_SCRIPT .. "' sh " .. q .. " "
+	if command:sub(1, #prefix) == prefix then
+		return command
+	end
+	return prefix .. command
+end
+
 -- The `reopen` filter: the run's omp command (Tern appends the flag and the session), or nil to keep Tern's.
 function reopen.command(ev: any): string?
+	local cmd = reopen.run_command(ev)
+	if type(ev) ~= "table" or ev.agent ~= "omp" or type(ev.session) ~= "string" then
+		return cmd
+	end
+	local job, run_id = (ev.session :: string):match(SESSION_PAT)
+	local run: any = if run_id ~= nil then ledger.get(run_id) else nil
+	if run == nil or tostring(run.job_id) ~= job or run.untrusted_project ~= true then
+		return cmd
+	end
+	local base = cmd or (if type(ev.command) == "string" and ev.command:find("%S") ~= nil then ev.command else nil)
+	if base == nil then
+		return nil
+	end
+	local wrapped = reopen.in_dir(launcher.resume_dir(run), base)
+	if wrapped == nil then
+		warn("tern-agent-scheduler: reopen: can't quote the run dir for", run_id)
+	end
+	return wrapped
+end
+
+-- The run's own omp command, before reopen.command moves an untrusted run's start out of its folder.
+function reopen.run_command(ev: any): string?
 	if type(ev) ~= "table" or ev.agent ~= "omp" or type(ev.session) ~= "string" then
 		return nil
 	end

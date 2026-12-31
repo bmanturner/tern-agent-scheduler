@@ -34,6 +34,8 @@ The request is one JSON object:
 | `role` | Optional omp role, e.g. `@smol`; `@default` when missing. |
 | `quiet_ok` | Optional `true` or `false`: **Quiet when nothing to report**. |
 | `only_when` | Optional object, described below. |
+| `max_cost` | Optional, from 0.16. A spend cap in US dollars, `0.01` to `1000`: each run stops sending model requests once it has spent this. The request in flight can still go past it. Needs omp 18.13.0 or later; with an older omp the job's runs don't start. Earlier versions refuse the field. |
+| `untrusted_project` | Optional, from 0.16. `true` runs ignore the settings, prompts, extensions and language servers the folder gives omp, for code you don't trust. Needs omp 19.8.15 or later; with an older omp the job's runs don't start. Earlier versions refuse the field. |
 | `source` | Optional. Your tool's name, 1–24 letters, digits, `-` or `_`; the manager marks the job `by <source>` (`by script` without one). |
 | `expires` | Optional unix seconds. A request still waiting after that is refused instead of applied late. |
 
@@ -58,7 +60,14 @@ See [conditions.md](conditions.md) for how each condition behaves.
 
 ## The reply
 
-On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `when`, `next` (text), `next_at` (unix seconds; missing for manual-only jobs), `folder`, `role`, `approval`, `only_when`, `quiet_ok` and `source`.
+On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `when`, `next` (text), `next_at` (unix seconds; missing for manual-only jobs), `folder`, `role`, `approval`, `only_when`, `quiet_ok` and `source`, and, from 0.16, `link`.
+
+| Field | |
+| --- | --- |
+| `link` | Optional. A link to the new job, `tern-tern-agent-scheduler:job/<job_id>`. Following it in Tern (for example as an OSC 8 hyperlink your tool prints in a pane) opens the job in the manager; it never runs or changes the job. Missing from older versions' replies. |
+| `max_cost`, `untrusted_project` | Only when the request set them, from 0.16: the spend cap as saved (rounded to cents), and `true`. |
+
+To have a person review a job before it's created, write the same fields to a [job file](../README.md#job-files) instead.
 
 On failure, it's `{"format":1,"ok":false,"error":"..."}` with the message the form would show.
 

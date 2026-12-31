@@ -63,6 +63,10 @@ function bins.parse_version(text: string?): { number }?
 	return { tonumber(a) :: number, tonumber(b) :: number, tonumber(c) :: number }
 end
 
+-- The first omp with each flag a job's own settings add (an older omp exits 2 on an unknown flag).
+bins.MAX_COST_OMP = "18.13.0" -- `--max-cost`
+bins.UNTRUSTED_OMP = "19.8.15" -- `--untrusted-project`
+
 -- True when the resolved omp reports version `want` ("19.4.2") or newer; false when its version is unknown.
 function bins.omp_at_least(b: Bins, want: string): boolean
 	local have, need = bins.parse_version(b.omp_version), bins.parse_version(want)
@@ -75,6 +79,26 @@ function bins.omp_at_least(b: Bins, want: string): boolean
 		end
 	end
 	return true
+end
+
+-- What a job's (or run's) own settings need from omp that `b` lacks: the oldest omp with all of it, and what needs
+-- it ("for its spend cap"); nil when `b` has it all. An unknown omp version lacks every flag: omp exits 2 on one it
+-- doesn't know, so such a run must not start.
+function bins.lacks(b: Bins, f: { [string]: any }): (string?, string?)
+	local need: string? = nil
+	local what: { string } = {}
+	if type(f.max_cost) == "number" and not bins.omp_at_least(b, bins.MAX_COST_OMP) then
+		need = bins.MAX_COST_OMP
+		table.insert(what, "for its spend cap")
+	end
+	if f.untrusted_project == true and not bins.omp_at_least(b, bins.UNTRUSTED_OMP) then
+		need = bins.UNTRUSTED_OMP -- the newer of the two
+		table.insert(what, "to ignore its folder's omp settings")
+	end
+	if need == nil then
+		return nil, nil
+	end
+	return need, table.concat(what, " and ")
 end
 
 -- Forget the resolved paths (a spawn raised, or settings changed).

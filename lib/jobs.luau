@@ -154,7 +154,16 @@ end
 local function save_jobs(): boolean
 	local out: { any } = {}
 	for _, j in ipairs(job_list) do
-		table.insert(out, j)
+		if validate.has_restriction(j) then
+			-- stored with the condition entry 0.12.3 refuses (validate.MARKER); memory never holds it
+			local stored = table.clone(j)
+			local conds = if type(j.conditions) == "table" then table.clone(j.conditions) else {}
+			table.insert(conds, validate.marker_entry())
+			stored.conditions = conds
+			table.insert(out, stored)
+		else
+			table.insert(out, j)
+		end
 	end
 	for _, bad in ipairs(invalid_list) do
 		table.insert(out, bad.raw)
@@ -265,6 +274,7 @@ function jobs.load(now: number): string
 			else
 				seen[raw.id] = true
 				lower_names[raw.name:lower()] = true
+				raw.conditions = validate.without_marker(raw.conditions)
 				materialize(raw, settings_tbl.defaults, now)
 				table.insert(job_list, raw)
 			end
@@ -653,6 +663,7 @@ function jobs.create(input: validate.JobInput, prompt: string, created_by: strin
 	job.created_source = if job.created_by == "script" then source else nil
 	job.created_at = now
 	job.updated_at = now
+	validate.sync_requires(job)
 	materialize(job, settings_tbl.defaults, now)
 	local wok = store.write_text(prompt_rel(id), prompt)
 	if not wok then
@@ -727,6 +738,7 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 			job[k] = v
 		end
 	end
+	validate.sync_requires(job)
 	job.updated_at = now
 	if changed_by ~= nil then
 		job.changed_by = { who = changed_by.who, at = changed_by.at, keys = (tern :: any).json.array(table.clone(changed_by.keys)) }

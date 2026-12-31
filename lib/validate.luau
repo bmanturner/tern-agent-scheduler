@@ -23,6 +23,9 @@ export type JobInput = {
 	catch_up_window_s: number?,
 	pause_after_failures: number?,
 	allow_home: boolean?,
+	-- USD > 0 sets the spend cap, false (or 0) clears it; true/false turns "don't trust this folder" on/off.
+	max_cost: any,
+	untrusted_project: any,
 }
 
 -- ctx: jobs = existing jobs (for uniqueness), self_id = job being edited, now, home,
@@ -40,6 +43,16 @@ local MIN_INTERVAL_COPY = "Agent runs shorter than 5 minutes apart tend to overl
 local HOME_COPY = "omp may work in a temporary folder instead of your home folder. Pick a project folder for predictable results."
 local UNSAFE_COPY = "Folder names can't contain control characters (like a newline)."
 local RUNTIME_COPY = "Use a time like 45m or 2h (up to 8h)."
+local COST_COPY = "Use a spend cap from $0.01 to $1000."
+local TRUST_COPY = "untrusted_project must be true or false."
+-- The spend cap's range, in USD.
+validate.MAX_COST_MIN = 0.01
+validate.MAX_COST_MAX = 1000
+
+-- "$2", "$0.50": a spend cap as the UI shows it.
+function validate.usd(n: number): string
+	return if n == math.floor(n) then string.format("$%d", n) else string.format("$%.2f", n)
+end
 
 local function trim(s: string): string
 	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
@@ -376,6 +389,25 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 		out.enabled = fields.enabled == true
 	end
 
+	-- spend cap, rounded to cents; false keeps "clear it" for jobs.update (sync_requires drops it)
+	if fields.max_cost ~= nil then
+		local v = fields.max_cost
+		if v == false or v == 0 then
+			out.max_cost = false
+		elseif type(v) == "number" and v >= validate.MAX_COST_MIN and v <= validate.MAX_COST_MAX then
+			out.max_cost = math.floor(v * 100 + 0.5) / 100
+		else
+			errs.max_cost = COST_COPY
+		end
+	end
+	if fields.untrusted_project ~= nil then
+		if type(fields.untrusted_project) == "boolean" then
+			out.untrusted_project = fields.untrusted_project
+		else
+			errs.untrusted_project = TRUST_COPY
+		end
+	end
+
 	if next(errs) ~= nil then
 		return false, errs, nil
 	end
@@ -386,8 +418,103 @@ local APPROVALS = { yolo = true, write = true, always_ask = true, read_only = tr
 local KINDS = { manual = true, cron = true, interval = true, once = true }
 
 -- The features a stored job's `requires` list may name. A newer Agent Scheduler lists one there when a job depends
--- on it (anything that limits or redirects its runs); a version that doesn't know it never runs the job. None yet.
-validate.KNOWN_FEATURES = {} :: { [string]: boolean }
+-- on it (anything that limits or redirects its runs); a version that doesn't know it never runs the job.
+validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true } :: { [string]: boolean }
+-- The job fields that restrict a run, each listed in `requires` (under its own name) while it is set.
+local RESTRICTIONS = { "max_cost", "untrusted_project" }
+
+local function restricted(job: any, key: string): boolean
+	if key == "max_cost" then
+		return type(job.max_cost) == "number"
+	end
+	return job[key] == true
+end
+
+-- Brings a job's `requires` in line with its restricting fields (after a create or an update): a cleared field
+-- (false) is removed, a set one is listed, a cleared one unlisted. Other entries stay. Every save path goes through
+-- jobs.create/jobs.update, which call this.
+function validate.sync_requires(job: { [string]: any })
+	if job.max_cost == false then
+		job.max_cost = nil
+	end
+	if job.untrusted_project ~= true then
+		job.untrusted_project = nil
+	end
+	local list: { string } = {}
+	if type(job.requires) == "table" then
+		for _, f in job.requires do
+			if table.find(RESTRICTIONS, f) == nil then
+				table.insert(list, f)
+			end
+		end
+	end
+	for _, f in RESTRICTIONS do
+		if restricted(job, f) then
+			table.insert(list, f)
+		end
+	end
+	job.requires = if #list > 0 then list else nil
+end
+
+-- True when changing `key` to `value` only restricts the job's runs further: setting or lowering the spend cap,
+-- turning untrusted_project on, or leaving either as it is. Clearing or raising the cap and trusting the folder
+-- again loosen it (those need the user to save the manager's Edit form).
+function validate.restricts_only(job: { [string]: any }, key: string, value: any): boolean
+	if key == "max_cost" then
+		local old = job.max_cost
+		if value == false or value == 0 then
+			return type(old) ~= "number"
+		end
+		return type(value) == "number" and (type(old) ~= "number" or value <= old)
+	elseif key == "untrusted_project" then
+		return value == true or job.untrusted_project ~= true
+	end
+	return false
+end
+
+-- A stored-only condition entry that makes Agent Scheduler 0.12.3 (which has no `requires`) refuse a job with a
+-- restricting field: it marks a condition type it doesn't know "needs fixing" instead of running the job
+-- unrestricted. 0.12.4–0.15 refuse such a job by its `requires` first; this version adds the entry on save
+-- (jobs.luau) and drops it on load, so nothing else ever sees it.
+validate.MARKER = "requires"
+
+function validate.marker_entry(): { [string]: any }
+	return { id = validate.MARKER, type = validate.MARKER, note = "Agent Scheduler 0.12.4 or later runs this job; older versions mustn't." }
+end
+
+-- The job's conditions without the marker; nil when nothing else is left.
+function validate.without_marker(list: any): any
+	if type(list) ~= "table" then
+		return list
+	end
+	local found = false
+	for _, c in list do
+		if type(c) == "table" and c.type == validate.MARKER then
+			found = true
+			break
+		end
+	end
+	if not found then
+		return list
+	end
+	local out = {}
+	for _, c in list do
+		if not (type(c) == "table" and c.type == validate.MARKER) then
+			table.insert(out, c)
+		end
+	end
+	return if #out > 0 then out else nil
+end
+
+-- True when a job has any restricting field, so its stored form carries the marker.
+function validate.has_restriction(job: any): boolean
+	for _, f in RESTRICTIONS do
+		if restricted(job, f) then
+			return true
+		end
+	end
+	return false
+end
 -- The needs-fixing reason of such a job (the manager words its hint by it).
 validate.NEWER_JOB = "Made with a newer Agent Scheduler. Update Agent Scheduler to run it."
 
@@ -443,12 +570,13 @@ function validate.stored(job: any): string?
 	if job.max_runtime_s ~= nil and int_in(job.max_runtime_s, const.MAXRUN_MIN_S, const.MAXRUN_MAX_S) == nil then
 		return "Invalid time limit."
 	end
-	if job.conditions ~= nil then
-		local cerr = conditions.check_stored(job.conditions)
+	local conds = validate.without_marker(job.conditions)
+	if conds ~= nil then
+		local cerr = conditions.check_stored(conds)
 		if cerr ~= nil then
 			return cerr
 		end
-		for _, c in job.conditions do
+		for _, c in conds do
 			if c.type == "check" and c.ack == nil then
 				return "Its script check isn't approved."
 			end
@@ -456,6 +584,12 @@ function validate.stored(job: any): string?
 	end
 	if job.quiet_ok ~= nil and type(job.quiet_ok) ~= "boolean" then
 		return "Invalid quiet setting."
+	end
+	if job.max_cost ~= nil and (type(job.max_cost) ~= "number" or job.max_cost < validate.MAX_COST_MIN or job.max_cost > validate.MAX_COST_MAX) then
+		return "Invalid spend cap."
+	end
+	if job.untrusted_project ~= nil and job.untrusted_project ~= true then
+		return "Invalid folder trust setting."
 	end
 	return nil
 end

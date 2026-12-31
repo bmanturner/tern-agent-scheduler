@@ -11,9 +11,11 @@ local cron = require("./cron")
 local jobs = require("./jobs")
 local ledger = require("./ledger")
 local conditions = require("./conditions")
+local validate = require("./validate")
 
 local H = require("./mgr_history")
 local Live = require("./mgr_live")
+local K = require("./mgr_keys")
 local D = {}
 
 type State = C.State
@@ -380,10 +382,16 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		kv("Only when", if type(job.conditions) == "table" and #job.conditions > 0 then conditions.describe(job.conditions) else "Always runs when due"),
 		kv("If asleep", C.catch_up_label(job.catch_up, job.catch_up_window_s or tonumber(jobs.settings().catchup_window_s))),
 	}
+	if type(job.max_cost) == "number" then
+		table.insert(facts, 4, kv("Spend cap", "Stops after spending " .. validate.usd(job.max_cost) .. " a run"))
+	end
+	if job.untrusted_project == true then
+		table.insert(facts, if type(job.max_cost) == "number" then 5 else 4, kv("Folder settings", "Ignores this folder's omp settings"))
+	end
 	table.insert(children, C.with(ui.kv(facts), { key = "facts", role = "tas.detail-settings" }))
 	local prompt = jobs.prompt(d.job_id) or ""
 	table.insert(children, C.with(ui.kv({ kv("Prompt", clip(D.prompt_preview(prompt), if embedded then 160 else 240)) }), { key = "prompt", role = "tas.detail-prompt" }))
-	table.insert(children, C.action_button("Open prompt file", { "p" }, "default", "prompt", "prompt-file", job.id, "sm"))
+	table.insert(children, C.action_button("Open prompt file", K.caps("manager-prompt"), "default", "prompt", "prompt-file", job.id, "sm"))
 	local label = "Recent runs"
 	if counts.total > #runs then label ..= string.format(" · latest %d of %d", #runs, counts.total) end
 	table.insert(children, C.with(ui.rule({ ui.span(label, "muted") }), { key = "run-heading", role = "tas.run-heading" }))
@@ -393,7 +401,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		if sel and r.run_id == sel.run_id then node.p.mark = "pick" end
 		table.insert(items, node)
 	end
-	table.insert(children, ui.node("list", { key = "runs", role = "tas.run-list", selected = if sel then (if embedded then C.item_id("runs", sel.run_id) else "main.detail-card.runs." .. sel.run_id) else nil, empty = { ui.span("Never run. Press r to run it now.", "muted") } }, items))
+	table.insert(children, ui.node("list", { key = "runs", role = "tas.run-list", selected = if sel then (if embedded then C.item_id("runs", sel.run_id) else "main.detail-card.runs." .. sel.run_id) else nil, empty = { ui.span("Never run. Press " .. K.word("manager-run-now", "Run now") .. " to run it now.", "muted") } }, items))
 	if sel ~= nil and d.expanded == sel.run_id then table.insert(children, expanded_card(sel)) end
 
 	-- Dock.
@@ -401,8 +409,8 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	if state.armed == job.id then
 		local running = #A.runs_of(job.id) > 0
 		local text = if running
-			then string.format("%s is running. d again stops it and deletes the job, or esc to keep it.", job.name)
-			else string.format("Press d again to delete %s, or esc to keep it.", job.name)
+			then string.format("%s is running. %s again stops it and deletes the job, or esc to keep it.", job.name, K.word("manager-delete", "Delete"))
+			else string.format("Press %s again to delete %s, or esc to keep it.", K.word("manager-delete", "Delete"), job.name)
 		ctx = C.text({ ui.span(text, "warning") }, "ctx")
 	elseif state.notice ~= nil and tern.now() - state.notice_at < 6000 then
 		ctx = C.text({ ui.span(state.notice, "warning") }, "ctx")
@@ -419,7 +427,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	end
 	local acts: { Node } = {}
 	local function add(label: string, variant: ButtonVariant, act: string, key: string, value: string?)
-		local keys: { [string]: { string } } = { open_run = { "enter" }, run = { "r" }, edit = { "e" }, pause = { "space" }, delete = { "d", "d" }, back = { "esc" }, check_conditions = { "i" } }
+		local keys: { [string]: { string } } = { open_run = K.caps("manager-open"), run = K.caps("manager-run-now"), edit = K.caps("manager-edit"), pause = K.caps("manager-pause"), delete = K.caps("manager-delete"), back = { "esc" }, check_conditions = K.caps("manager-check") }
 		table.insert(acts, C.action_button(label, keys[act] or {}, variant, act, key, value))
 	end
 	if sel ~= nil then
@@ -526,7 +534,7 @@ local function key_inner(state: State, k: Key): boolean?
 		if job ~= nil and type(job.conditions) == "table" and #job.conditions > 0 then
 			S.check_conditions(state, id)
 		else
-			C.notice(state, "This job has no conditions. Press e and open Only when.")
+			C.notice(state, "This job has no conditions. Press " .. K.word("manager-edit", "Edit") .. " and open Only when.")
 		end
 		return true
 	elseif name == "space" then

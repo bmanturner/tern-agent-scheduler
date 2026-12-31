@@ -1,0 +1,13 @@
+PASS argv: --max-cost <cents>, --untrusted-project --cwd <folder> from the run dir, neither by default
+PASS resume args: no --max-cost; --untrusted-project --cwd kept
+PASS APPEND_SYSTEM.md: folder's, else user's (user's only when untrusted), imported first by the preamble
+PASS requires: added and removed on save; stored marker refused by 0.12.3 and requires by 0.12.4–0.15
+PASS job_edit: lower cap / untrust apply; clear, raise, trust open the form; max_cost must be a number of US dollars, or false to remove the spend cap.
+PASS old omp: Blocked: needs omp 18.13.0 or later for its spend cap. Update omp.
+PASS Setup: omp 18.12.6 can't run 2 jobs: their spend cap or ignoring their folder's omp settings needs omp 19.8.15 or later. Update omp.
+PASS old omp: Blocked: needs omp 19.8.15 or later to ignore its folder's omp settings. Update omp.
+PASS capped run: Stopped at its $0.05 spend cap.
+PASS a reply that ends the turn past the cap finishes as usual
+PASS roles: widget, tiny, memory hidden for new jobs, kept for a job that has one
+PASS script_create: max_cost must be a number of US dollars. / untrusted_project must be true or false. / Use a spend cap from $0.01 to $1000.
+PASS reopen: /bin/sh -c 'cd "$1" && shift && exec "$@"' sh <run dir> <omp …> for an untrusted run, idempotent
