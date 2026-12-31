@@ -22,4 +22,7 @@ notified: r_same_1:failed · backup failed
 notified: @devbox/r_same_1:failed · backup on devbox failed
 notified: @devbox2/r_same_1:failed · backup on devbox2 failed
 PASS notification ids are unique per host, and each is answered and opened on its own host
+clock 15 min behind: posted @skewbox/r_a:failed · toast r_b on skewbox failed · r_c quiet
+clock 15 min ahead: posted @skewbox/r_a:failed · toast r_b on skewbox failed · r_c quiet
+PASS a remote host's runs and notices are aged on its own clock, ahead or behind
 PASS no errors

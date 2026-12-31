@@ -80,6 +80,7 @@ print("longer second run: " .. held() .. " (spawned " .. #fake.calls_of("caffein
 stop(a)
 print("one run left: " .. held() .. " (spawned " .. #fake.calls_of("caffeinate") .. ")")
 stop(b)
+fake.settle()
 print("last run ended: " .. held() .. ", pid file " .. tostring(fake.files[PID] ~= nil))
 
 -- 4. the setting changed while a run is in progress (the Settings row syncs it); Off spawns nothing

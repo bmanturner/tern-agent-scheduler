@@ -1,6 +1,6 @@
 -- Job conditions ("Only when"): commits baseline/skip folding/launch with trigger.md/watermark commit, window,
 -- budget, script checks (say no, errors alert once and pause, changed script), Run now and Run anyway, the dry
--- run, jobs without conditions, quiet results, and Carly's check_conditions intent.
+-- run, jobs without conditions, quiet results, and Carly's check_conditions message.
 local jobs, runner, ledger, ids, cond_eval = __mods.jobs, __mods.runner, __mods.ledger, __mods.ids, __mods.cond_eval
 
 fake.dirs["/home/u/proj"] = true
@@ -300,6 +300,7 @@ print("PASS Run now asks the conditions; Run anyway bypasses them")
 -- 13. the dry run changes nothing
 local rows13 = #rows(cj)
 jobs.save_state()
+fake.settle()
 local state13 = fake.read("/d/state.json")
 local got13
 runner.check_conditions(cj.id, function(v)
@@ -358,13 +359,19 @@ assert(jobs.state(qj.id).last_run.quiet == true, "last_run.quiet")
 session_text = "Done.\nRESULT: ok"
 print("PASS RESULT: [quiet] => finished, quiet")
 
--- 16. Carly's check_conditions intent
-fake.intent("1760000000001-testwin01-0001", { format = 1, kind = "check_conditions", reply = "cccccccccccc", job_id = cj.id, expires = os.time() + 20 })
+-- 16. Carly's check_conditions message
+__mods.ops.listen(runner.handlers)
+local reply = nil
+local now_reply = fake.message({ v = 1, op = "check_conditions", job_id = cj.id }, {
+	on_reply = function(v)
+		reply = v
+	end,
+})
+reply = reply or now_reply
 fake.advance(5000)
-local reply = fake.reply("cccccccccccc")
-assert(reply and reply.ok == true and reply.pass == false and #reply.conditions == 1, "intent reply: " .. tern.json.encode(reply))
+assert(reply and reply.ok == true and reply.pass == false and #reply.conditions == 1, "message reply: " .. tern.json.encode(reply))
 assert(reply.conditions[1].condition == "new commits" and reply.conditions[1].result == "fail", "condition entry")
-print("PASS check_conditions intent replies")
+print("PASS check_conditions message answers")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

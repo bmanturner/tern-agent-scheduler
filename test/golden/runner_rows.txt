@@ -1,0 +1,15 @@
+job: Open:row_open | - | Run now:run | Edit:edit | Pause:pause | Duplicate:duplicate | Open prompt file:prompt | - | Delete:delete
+job with a run: Open:row_open | Open run:open_job | - | Run now:run | Edit:edit | Pause:pause | Duplicate:duplicate | Open prompt file:prompt | - | Delete:delete
+result: Open:row_open | Open run:open_run | - | Run now:run | Edit:edit | Pause:pause | Duplicate:duplicate | Open prompt file:prompt | - | Delete:delete
+running: Open:row_open | Open run:open_run | Stop run:stop_run | - | Run now:run | Edit:edit | Pause:pause | Duplicate:duplicate | Open prompt file:prompt | - | Delete:delete
+needs you: Open run:open_run | Stop run:stop_run | - | Run now:run | Edit:edit | Pause:pause | Duplicate:duplicate | Open prompt file:prompt | - | Delete:delete
+can't be read: Delete:delete
+detail, session kept: Resume run:run_open | Show last message:run_message
+detail, in flight: Open run:run_open | Show last message:run_message | Stop run:stop_run
+detail, never started: Show last message:run_message
+PASS each row kind's menu offers its existing actions
+PASS menu entries call the existing actions
+PASS a next run under an hour away counts down in Tern; later ones are text
+PASS runs in flight carry their age; the needs-you badge reads 3m
+PASS an open manager re-renders each minute and stops when it unmounts
+PASS no errors

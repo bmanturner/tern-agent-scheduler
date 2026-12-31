@@ -1,9 +1,11 @@
--- The allowlist (16 kinds), dropped kinds, retry of undecodable files, carly_create, script_create and their replies.
-local jobs, runner, intents = __mods.jobs, __mods.runner, __mods.intents
+-- The allowlist (script_create only), every other kind's file dropped and logged once per kind per drain, retry of
+-- undecodable files, script_create and its replies; focus_manager, roles_request and carly_create by message.
+local jobs, runner, intents, ops = __mods.jobs, __mods.runner, __mods.intents, __mods.ops
 
 fake.dirs["/home/u/proj"] = true
 fake.set_wall(fake.chicago(2026, 10, 12, 10, 0, 0))
 runner.load()
+ops.listen(runner.handlers)
 fake.advance(1000)
 
 local seq = 0
@@ -17,22 +19,87 @@ end
 local function settle(ms)
 	fake.advance(ms or 2500)
 end
+-- A window's message; waits for an answer that comes later.
+local function msg(op, fields)
+	local data = { v = 1, op = op }
+	for k, v in pairs(fields or {}) do
+		data[k] = v
+	end
+	local later = nil
+	local now = fake.message(data, {
+		on_reply = function(v)
+			later = v
+		end,
+	})
+	if now ~= nil then
+		return now
+	end
+	settle()
+	return later
+end
+-- The "dropping <kind> files" lines logged since warn number `from`.
+local function drop_lines(from)
+	local out = {}
+	for i = from + 1, #fake.warns do
+		if fake.warns[i]:match("^intents: dropping .+ request files; only script_create is accepted$") then
+			table.insert(out, fake.warns[i])
+		end
+	end
+	table.sort(out)
+	return out
+end
 
 local base = jobs.create({ name = "existing", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "keep me", "user", os.time())
 assert(base, "seed job")
 local count0 = #jobs.list()
 
--- 1. create / update / delete / settings are not intents
+-- 1. only script_create files apply: create / update / delete / settings, the kinds windows sent before 0.14, the
+-- 0.12 observer's kinds and a file without a kind are removed unapplied, each kind logged once per drain
+local warns0 = #fake.warns
 send({ format = 1, kind = "create", name = "evil", prompt = "p", when = "daily 09:00", cwd = "/home/u/proj" })
 send({ format = 1, kind = "update", job_id = base.id, name = "renamed" })
 send({ format = 1, kind = "delete", job_id = base.id })
 send({ format = 1, kind = "settings", paused_all = true })
 send({ format = 2, kind = "pause_all" })
+send({ format = 1, kind = "pause_all" })
+send({ format = 1, kind = "pause", job_id = base.id })
+send({ format = 1, kind = "pause", job_id = base.id })
+send({ format = 1, kind = "run_now", job_id = base.id, expires = os.time() + 60, window = "" })
+send({ format = 1, kind = "carly_create", reply = "oldcarly0001", name = "old-carly", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", expires = os.time() + 60 })
+send({ format = 1, kind = "check_conditions", reply = "oldcheck0001", job_id = base.id, expires = os.time() + 60 })
+send({ format = 1, kind = "focus_manager" })
+send({ format = 1, kind = "obs", block = "17", state = "idle", seen_at = os.time() })
+send({ format = 1, kind = "session_ended" })
+send({ format = 1, name = "no kind" })
 settle()
-assert(#jobs.list() == count0 and jobs.get(base.id).name == "existing", "forbidden kinds changed nothing")
-assert(jobs.settings().paused_all == false, "settings kind ignored, wrong format ignored")
+assert(#jobs.list() == count0 and jobs.get(base.id).name == "existing", "dropped kinds changed no job")
+assert(jobs.get(base.id).enabled ~= false and jobs.settings().paused_all == false, "pause, pause_all and settings not applied")
+assert(#fake.calls_of("new") == 0 and #fake.calls_of("focus") == 0, "run_now and focus_manager not applied")
+assert(fake.reply("oldcarly0001") == nil and fake.reply("oldcheck0001") == nil, "no reply for a dropped kind")
 assert(pending() == 0, "dropped files are removed")
-print("PASS create/update/delete/settings dropped")
+local lines = drop_lines(warns0)
+local seen_line = {}
+for _, l in ipairs(lines) do
+	assert(not seen_line[l], "logged once per kind: " .. l)
+	seen_line[l] = true
+	print("log " .. l)
+end
+assert(#lines == 13, "one line per kind: " .. #lines)
+print("PASS other kinds dropped unapplied, one log line per kind")
+
+local warns1 = #fake.warns
+send({ format = 1, kind = "pause", job_id = base.id })
+send({ format = 1, kind = "pause", job_id = base.id })
+settle()
+local again = drop_lines(warns1)
+assert(#again == 1 and again[1] == "intents: dropping pause request files; only script_create is accepted", "later drain: " .. table.concat(again, "; "))
+assert(jobs.get(base.id).enabled ~= false and pending() == 0, "still dropped")
+print("PASS a later drain logs its kinds again, once each")
+
+send({ format = 2, kind = "script_create", reply = "badformat001", name = "f2", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" })
+settle()
+assert(fake.reply("badformat001") == nil and #jobs.list() == count0 and pending() == 0, "script_create in another format dropped")
+print("PASS script_create in another format dropped without a reply")
 
 -- 2. undecodable file: retried, then dropped after INTENT_RETRY_S
 fake.write("/d/intents/1760000009999-testwin01-0099.json", "{not json")
@@ -42,48 +109,24 @@ fake.advance(65000)
 assert(pending() == 0, "dropped after 60 s")
 print("PASS undecodable intent retried then dropped")
 
--- 3. the simple kinds
-send({ format = 1, kind = "pause", job_id = base.id })
-settle()
-assert(jobs.get(base.id).enabled == false, "pause")
-send({ format = 1, kind = "resume", job_id = base.id })
-settle()
-assert(jobs.get(base.id).enabled ~= false, "resume")
-send({ format = 1, kind = "pause_all" })
-settle()
-assert(jobs.settings().paused_all == true, "pause_all")
-send({ format = 1, kind = "run_now", job_id = base.id })
-settle(20000)
-assert(#fake.calls_of("new") == 0, "run_now refused while everything is paused")
-send({ format = 1, kind = "resume_all" })
-settle()
-assert(jobs.settings().paused_all == false, "resume_all")
-send({ format = 1, kind = "run_now", job_id = base.id })
-settle(20000)
-assert(#fake.calls_of("new") == 1, "run_now launched through the normal pipeline")
+-- 3. focus_manager and roles_request, by message (runner_ops covers run_now, pause and resume)
 fake.live_panes[#fake.live_panes + 1] = "4242"
 runner.add_manager("4242")
-send({ format = 1, kind = "focus_manager" })
+local fm = msg("focus_manager")
+assert(fm and fm.ok == true, "focus_manager: " .. tern.json.encode(fm))
 settle()
 local focus = fake.calls_of("focus")
 assert(focus[#focus][3] == "4242", "focus_manager focuses the newest manager block")
-send({ format = 1, kind = "roles_request", cwd = "/home/u/proj" })
-settle()
-assert(#fake.calls_of("config") >= 1, "roles_request reads roles")
-print("PASS pause, resume, pause_all, run_now, focus_manager, roles_request")
+local rr = msg("roles_request", { cwd = "/home/u/proj" })
+assert(rr and rr.ok == true and #fake.calls_of("config") >= 1, "roles_request reads roles: " .. tern.json.encode(rr))
+print("PASS focus_manager, roles_request")
 
--- 4. carly_create
-local function carly(reply, fields)
-	local p = { format = 1, kind = "carly_create", reply = reply }
-	for k, v in pairs(fields) do
-		p[k] = v
-	end
-	send(p)
-	settle()
-	return fake.reply(reply)
+-- 4. carly_create, by message
+local function carly(fields)
+	return msg("carly_create", fields)
 end
 
-local r1 = carly("aaaaaaaaaaaa", { name = "carly-smoke", prompt = "Reply with exactly: RESULT: pong", when = "weekdays 9am", folder = "~/proj" })
+local r1 = carly({ name = "carly-smoke", prompt = "Reply with exactly: RESULT: pong", when = "weekdays 9am", folder = "~/proj" })
 assert(r1 and r1.ok == true, "carly_create ok: " .. tern.json.encode(r1))
 assert(r1.when == "Weekdays at 09:00", "when text: " .. tostring(r1.when))
 assert(r1.name == "carly-smoke" and r1.folder == "~/proj" and r1.role == "@default" and r1.approval == "Hands-off", "reply fields")
@@ -102,33 +145,33 @@ end
 assert(in_snap, "snapshot published before the reply")
 print("PASS carly_create success (weekdays 9am, hands-off, created_by carly)")
 
-local r2 = carly("bbbbbbbbbbbb", { name = "too-often", prompt = "p", when = "every 2m", folder = "/home/u/proj" })
+local r2 = carly({ name = "too-often", prompt = "p", when = "every 2m", folder = "/home/u/proj" })
 assert(r2 and r2.ok == false, "interval refused")
 assert(r2.error == "Agent runs shorter than 5 minutes apart tend to overlap. Use every 5m or more.", "interval copy: " .. tostring(r2.error))
 print("PASS carly_create interval error")
 
-local r3 = carly("cccccccccccc", { name = "Carly-Smoke", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" })
+local r3 = carly({ name = "Carly-Smoke", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" })
 assert(r3 and r3.ok == false and r3.error:find("already exists", 1, true), "duplicate name refused: " .. tostring(r3 and r3.error))
 print("PASS carly_create duplicate name error")
 
-local r4 = carly("dddddddddddd", { prompt = "Summarize the open pull requests on this repo today", when = "daily 09:00", folder = "/home/u/proj", role = "@smol" })
+local r4 = carly({ prompt = "Summarize the open pull requests on this repo today", when = "daily 09:00", folder = "/home/u/proj", role = "@smol" })
 assert(r4 and r4.ok == true and r4.name == "summarize-the-open-pull-requests" and r4.role == "@smol", "derived name and @ stripped: " .. tern.json.encode(r4))
-local r5 = carly("eeeeeeeeeeee", { prompt = "Summarize the open pull requests on this repo today", when = "daily 10:00", folder = "/home/u/proj" })
+local r5 = carly({ prompt = "Summarize the open pull requests on this repo today", when = "daily 10:00", folder = "/home/u/proj" })
 assert(r5 and r5.ok == true and r5.name == "summarize-the-open-pull-requests-2", "derived name made unique: " .. tostring(r5 and r5.name))
 print("PASS carly_create name derivation")
 
-local r6 = carly("ffffffffffff", { name = "nofolder", prompt = "p", when = "daily 09:00", folder = "/nope/nothing" })
+local r6 = carly({ name = "nofolder", prompt = "p", when = "daily 09:00", folder = "/nope/nothing" })
 assert(r6 and r6.ok == false and r6.error == "That folder doesn't exist: /nope/nothing", "folder copy: " .. tostring(r6 and r6.error))
-local r7 = carly("gggggggggggg", { name = "long", prompt = string.rep("x", 12001), when = "daily 09:00", folder = "/home/u/proj" })
+local r7 = carly({ name = "long", prompt = string.rep("x", 12001), when = "daily 09:00", folder = "/home/u/proj" })
 assert(r7 and r7.ok == false and r7.error == "That prompt is too long for Carly. Use the manager.", "prompt cap copy")
-local r8 = carly("hhhhhhhhhhhh", { name = "nowhen", prompt = "p", when = "whenever you like", folder = "/home/u/proj" })
+local r8 = carly({ name = "nowhen", prompt = "p", when = "whenever you like", folder = "/home/u/proj" })
 assert(r8 and r8.ok == false, "unparsable schedule refused")
 print("PASS carly_create folder, prompt cap, schedule errors")
 
-local rq = carly("jjjjjjjjjjjj", { name = "quiet-carly", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", quiet_ok = true })
+local rq = carly({ name = "quiet-carly", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", quiet_ok = true })
 assert(rq and rq.ok == true and rq.quiet_ok == true and jobs.get(rq.job_id).quiet_ok == true, "quiet_ok stored: " .. tern.json.encode(rq))
 assert(r1.quiet_ok == false and jobs.get(r1.job_id).quiet_ok ~= true, "quiet off unless asked")
-local rq2 = carly("kkkkkkkkkkkk", { name = "quiet-bad", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", quiet_ok = "yes" })
+local rq2 = carly({ name = "quiet-bad", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", quiet_ok = "yes" })
 assert(rq2 and rq2.ok == false and rq2.error == "quiet_ok must be true or false.", "quiet_ok type copy: " .. tostring(rq2 and rq2.error))
 print("PASS carly_create quiet_ok")
 
@@ -139,7 +182,7 @@ runner.roles("/home/u/proj", function(list)
 end)
 settle(1000)
 assert(got and got[1] == "default" and got[2] == "smol", "roles read and sorted")
-local r9 = carly("iiiiiiiiiiii", { name = "badrole", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", role = "@nope" })
+local r9 = carly({ name = "badrole", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", role = "@nope" })
 assert(r9 and r9.ok == false and r9.error == "No role @nope here. Roles: @default, @smol, @task, @plan, @slow, @commit, @advisor, @tiny, @memory, @vision", "role copy: " .. tostring(r9 and r9.error))
 print("PASS carly_create cached role check")
 
@@ -204,7 +247,7 @@ assert(s8 and s8.ok == false and s8.error == "Timed out before Agent Scheduler c
 assert(#jobs.list() == count_s, "no job from an expired request")
 print("PASS script_create expired")
 
-local rc = carly("llllllllllll", { name = "carly-again", prompt = "p", when = "daily 11:00", folder = "/home/u/proj" })
+local rc = carly({ name = "carly-again", prompt = "p", when = "daily 11:00", folder = "/home/u/proj" })
 assert(rc and rc.ok == true and rc.source == nil, "carly ok: " .. tern.json.encode(rc))
 local cj = jobs.get(rc.job_id)
 assert(cj.created_by == "carly" and cj.created_source == nil, "carly job marked by Carly")
@@ -216,7 +259,7 @@ assert(jobs.set_settings({ defaults = { system_notification = false } }))
 local n_banners = #fake.calls_of("osascript")
 local sq = script("sssssssssss9", { source = "ci-bot", name = "no-banner-script", prompt = "p", when = "daily 12:00", folder = "/home/u/proj" })
 assert(sq and sq.ok == true and jobs.get(sq.job_id).system_notification == false, "script job made without a banner: " .. tern.json.encode(sq))
-local cq = carly("mmmmmmmmmmmm", { name = "no-banner-carly", prompt = "p", when = "daily 13:00", folder = "/home/u/proj" })
+local cq = carly({ name = "no-banner-carly", prompt = "p", when = "daily 13:00", folder = "/home/u/proj" })
 assert(cq and cq.ok == true and jobs.get(cq.job_id).system_notification == false, "carly job made without a banner: " .. tern.json.encode(cq))
 assert(#fake.calls_of("osascript") == n_banners, "no creation banner while system notifications are off")
 assert(jobs.set_settings({ defaults = { system_notification = true } }))
@@ -224,9 +267,13 @@ print("PASS creation banner only when the job's system notification is on")
 
 -- replies are pruned after REPLY_TTL_S
 assert(#tern.fs.list("/d/replies") > 0, "replies exist")
+for path in pairs(fake.files) do
+	assert(not path:find("^/d/tmp/reply%-"), "a reply is moved into replies/, not left in tmp/: " .. path)
+end
 intents.prune(os.time())
 fake.jump_wall(400)
 intents.prune(os.time())
+fake.settle()
 assert(#tern.fs.list("/d/replies") == 0, "replies pruned")
 print("PASS replies pruned")
 

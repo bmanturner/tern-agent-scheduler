@@ -1,7 +1,7 @@
 --!strict
--- Manager layer: role and presets pickers, stop confirm, "Run it now and watch?", key help and the Settings sheet
--- (one page: setup status, display, where runs start, limits). State lives in `state.sheet`; the manager routes
--- keys and events here while a sheet is open.
+-- Manager layer: role and presets pickers, stop confirm, "Run it now and watch?" and key help; plus the Settings
+-- page, a full-page `prefs` in main (one page: setup status, display, where runs start, limits). State lives in
+-- `state.sheet`; the manager routes keys and events here while a sheet or Settings is open.
 
 local ui = tern.ui
 local C = require("./mgr_common")
@@ -653,28 +653,26 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 		elseif platform.keep_awake_argv("always", 1) == nil then "Needs systemd-inhibit, which isn't on this computer, so it does nothing here."
 		else "Holds your computer awake while a run is in progress, so it can finish. Linux can't tell power from battery here, so both choices hold it awake."
 
-	-- Setup checks: a blocking failure means jobs won't run; INFO_ROWS only inform.
+	-- Setup checks: a blocking failure means jobs won't run; INFO_ROWS only inform. Each failed check is its own row
+	-- under Status, with nothing to set, so the keys pass over it.
 	local blocking = false
-	local problems: { string } = {}
-	local availability = false
+	local health_rows: { P.Row } = {}
 	local omp_check: any = nil
 	for _, r in setup_rows() do
 		if r.id == "omp" then
 			omp_check = r
 		end
 		if r.ok == false then
-			local info = INFO_ROWS[r.id] == true
-			blocking = blocking or not info
-			local line = (if info then "! " else "✗ ") .. tostring(r.label) .. ": " .. tostring(r.text)
+			blocking = blocking or INFO_ROWS[r.id] ~= true
+			local text = tostring(r.text)
 			if NEXT_STEP[r.id] ~= nil then
-				line ..= " " .. NEXT_STEP[r.id]
+				text ..= " " .. NEXT_STEP[r.id]
 			end
-			table.insert(problems, line)
-			availability = availability or r.id == "heartbeat"
+			if r.id == "heartbeat" then
+				text ..= " " .. C.AVAILABILITY
+			end
+			table.insert(health_rows, { id = "problem_" .. tostring(r.id), label = tostring(r.label), warning = text, skip = true, control = {} })
 		end
-	end
-	if availability then
-		table.insert(problems, C.AVAILABILITY)
 	end
 	local status_hint = heartbeat_text()
 	if sheet.checked_at ~= nil then
@@ -712,9 +710,9 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 					id = "status",
 					label = if blocking then "Not ready to run jobs" else "✓ Ready to run jobs",
 					hint = status_hint,
-					warning = if #problems > 0 then table.concat(problems, "\n") else nil,
 					control = { k = "action", act = "check", label = if sheet.checking == true then "Checking…" else "Check again" },
 				},
+				table.unpack(health_rows),
 			},
 		},
 		{
@@ -864,7 +862,7 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 	}
 end
 
--- The key legend at the bottom of the sheet; it follows what the keys do right now.
+-- The key legend in the page's dock; it follows what the keys do right now.
 local function keys_legend(sheet: Sheet): string
 	if sheet.editing == nil then
 		return "↑↓ move · ←→ change · ⏎ edit · esc close"
@@ -874,29 +872,44 @@ local function keys_legend(sheet: Sheet): string
 	return "↑↓ choose · ⏎ pick · esc cancel"
 end
 
-local function settings_node(state: State, sheet: Sheet): Node
+local function settings_page(state: State, sheet: Sheet): (Node, Node)
+	local sections = settings_sections(state, sheet)
 	local editing: any = nil
+	local children: { Node } = {}
 	local e = sheet.editing
 	if e ~= nil then
 		local f = sheet.field
 		if f ~= nil then
-			editing = { row = e.row, draft = f.text, cursor = textfield.utf16(f) }
+			-- Text and number rows are typed in a real field (native editing), in the kit's editor card over the page:
+			-- the row's label with its problem (or hint) above the field.
+			local row = P.find(sections, e.row)
+			local c: { [string]: any } = if row ~= nil then row.control else {}
+			local title: Spans = { ui.span(if row ~= nil then row.label else e.row, "strong") }
+			local note = if row ~= nil then row.warning or row.hint else nil
+			if note ~= nil and note ~= "" then
+				table.insert(title, ui.span("  " .. note, if row ~= nil and row.warning ~= nil then "warning" else "muted"))
+			end
+			table.insert(children, C.field_card(state, "input", title, f, { placeholder = c.placeholder, mono = c.mono }, { done = "Save", done_keys = { "enter" }, revert = "Cancel" }))
 		else
 			editing = { row = e.row, option = e.option }
 		end
 	end
-	return ui.node("prefs", {
-		key = "prefs",
-		role = "tas.settings",
-		title = "Agent Scheduler Settings",
-		pages = C.arr({ { id = "settings", label = "Agent Scheduler", icon = "timer" } }),
-		page = "settings",
-		sections = P.node_sections(settings_sections(state, sheet)),
-		focus = sheet.focus,
-		editing = editing,
-	}, {
-		C.with(C.text({ ui.span(keys_legend(sheet), "muted") }, "keys"), { key = "keys", role = "tas.settings-keys" }),
+	local main = ui.col({
+		ui.node("prefs", {
+			key = "prefs",
+			role = "tas.settings",
+			title = "Agent Scheduler Settings",
+			pages = C.arr({ { id = "settings", label = "Settings", icon = "sliders" } }),
+			page = "settings",
+			sections = P.node_sections(sections),
+			focus = sheet.focus,
+			editing = editing,
+		}, children),
 	})
+	local dock = C.with(ui.col({
+		C.with(C.text({ ui.span(keys_legend(sheet), "muted") }, "keys"), { role = "tas.settings-keys" }),
+	}), { role = "tas.settings-dock" })
+	return main, dock
 end
 
 -- Applies the settings row `id` with `value`; a problem is shown on the row. True when the value was saved.
@@ -980,6 +993,44 @@ local function close_editing(sheet: Sheet)
 	sheet.field = nil
 end
 
+-- Enter (or Save) in a text or number row's field: saves the draft and closes the field. A rejected value keeps the
+-- field open on the draft, with the problem on the row.
+local function save_field(state: State, sheet: Sheet)
+	local e = sheet.editing
+	local field = sheet.field
+	if e == nil or field == nil then
+		return
+	end
+	local draft = field.text
+	local limits = NUMBER_LIMITS[e.row]
+	local value: any = draft
+	if limits ~= nil and draft ~= e.initial then
+		local n = if string.match(C.trim(draft), "^%d+$") ~= nil then tonumber(C.trim(draft)) else nil
+		if n == nil or n < limits[1] or n > limits[2] then
+			local warnings = sheet.warnings or {}
+			sheet.warnings = warnings
+			warnings[e.row] = string.format("Type a whole number from %d to %d.", limits[1], limits[2])
+			return
+		end
+		value = n
+	end
+	if draft == e.initial then
+		(sheet.warnings or {})[e.row] = nil
+		close_editing(sheet)
+	elseif apply_setting(state, sheet, e.row, value) then
+		close_editing(sheet)
+	end
+end
+
+-- Esc (or Cancel) in a text or number row's field: drops the draft and its problem.
+local function cancel_field(sheet: Sheet)
+	local e = sheet.editing
+	if e ~= nil then
+		(sheet.warnings or {})[e.row] = nil
+	end
+	close_editing(sheet)
+end
+
 local function key_settings(state: State, sheet: Sheet, k: Key): boolean?
 	local name = k.name
 	local e = sheet.editing
@@ -987,30 +1038,10 @@ local function key_settings(state: State, sheet: Sheet, k: Key): boolean?
 		local row = settings_row(state, sheet, e.row)
 		if sheet.field ~= nil then
 			if name == "enter" then
-				-- A rejected value keeps the editor open on the draft, with the problem on the row.
-				local draft = sheet.field.text
-				local limits = NUMBER_LIMITS[e.row]
-				local value: any = draft
-				if limits ~= nil and draft ~= e.initial then
-					local n = if string.match(C.trim(draft), "^%d+$") ~= nil then tonumber(C.trim(draft)) else nil
-					if n == nil or n < limits[1] or n > limits[2] then
-						local warnings = sheet.warnings or {}
-						sheet.warnings = warnings
-						warnings[e.row] = string.format("Type a whole number from %d to %d.", limits[1], limits[2])
-						return true
-					end
-					value = n
-				end
-				if draft == e.initial then
-					(sheet.warnings or {})[e.row] = nil
-					close_editing(sheet)
-				elseif apply_setting(state, sheet, e.row, value) then
-					close_editing(sheet)
-				end
+				save_field(state, sheet)
 				return true
 			elseif name == "escape" then
-				(sheet.warnings or {})[e.row] = nil
-				close_editing(sheet)
+				cancel_field(sheet)
 				return true
 			end
 			return textfield.key(sheet.field, k, false)
@@ -1095,6 +1126,10 @@ local function event_settings(state: State, sheet: Sheet, ev: UiEvent)
 			else
 				close_editing(sheet)
 			end
+		elseif ev.act == "field_done" then
+			save_field(state, sheet)
+		elseif ev.act == "field_revert" then
+			cancel_field(sheet)
 		elseif type(ev.act) == "string" then
 			settings_act(state, sheet, ev.act)
 		end
@@ -1118,7 +1153,10 @@ local function event_settings(state: State, sheet: Sheet, ev: UiEvent)
 			settings_activate(state, sheet, row)
 		end
 	elseif kind == "select" and type(item) == "string" and string.find(item, "=", 1, true) == nil then
-		sheet.focus = item
+		local row = settings_row(state, sheet, item)
+		if row ~= nil and not row.skip then
+			sheet.focus = item
+		end
 	end
 end
 
@@ -1155,7 +1193,16 @@ function S.check_conditions(state: State, job_id: string)
 	end)
 end
 
--- The layer content for the open sheet, or nil.
+-- Settings as the whole page (main and dock) while it is open, else nil.
+function S.page(state: State): (Node?, Node?)
+	local sheet = state.sheet
+	if sheet == nil or sheet.kind ~= "settings" then
+		return nil, nil
+	end
+	return settings_page(state, sheet)
+end
+
+-- The layer content for the open sheet, or nil. Settings is a page, not a layer (`S.page`).
 function S.layer(state: State): Node?
 	local sheet = state.sheet
 	if sheet == nil then
@@ -1174,8 +1221,6 @@ function S.layer(state: State): Node?
 		return conditions_node(state, sheet)
 	elseif kind == "help" then
 		return help_node(state, sheet)
-	elseif kind == "settings" then
-		return settings_node(state, sheet)
 	end
 	return nil
 end

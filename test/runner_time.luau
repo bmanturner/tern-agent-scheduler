@@ -60,6 +60,7 @@ jobs.load(noon)
 assert(jobs.settings().time_format == "automatic")
 for _, mode in { "12h", "24h", "automatic" } do
  assert(jobs.set_settings({ time_format = mode }))
+ fake.settle()
  assert(tern.json.decode(fake.read("/d/settings.json")).time_format == mode)
  jobs.load(noon)
  assert(jobs.settings().time_format == mode)
@@ -77,6 +78,7 @@ print("PASS setting default, validation, persistence and in-flight preference ch
 
 assert(jobs.set_settings({ time_format = "12h" }))
 __mods.snapshot.publish({ inflight = {}, managers = {}, setup_ok = true, scheduler = "ok", welcome = false }, noon)
+fake.settle()
 assert(tern.json.decode(fake.read("/d/snapshot.json")).time_format == "12h")
 timefmt.set("24h") -- stand in for the window's separate module instance
 local run = tern.process.run

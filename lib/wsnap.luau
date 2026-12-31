@@ -107,9 +107,15 @@ function wsnap.poll(): boolean
 	local changed = false
 	local rev: any = if new_hot then new_hot.rev else nil
 	if e.snap == nil or (rev ~= nil and rev ~= e.rev) then
+		-- The host sets `hot` as soon as it starts writing snapshot.json, so the file read here may still be the
+		-- previous one (or half written, which doesn't decode): note the rev the file holds, and read again on the
+		-- next poll until it is hot's.
+		local first, before = e.snap == nil, e.rev
 		if read_file(e) then
-			e.rev = rev
-			changed = true
+			e.rev = (e.snap :: any).rev or rev
+			if first or e.rev ~= before then
+				changed = true
+			end
 		end
 	end
 	if set_hot(e, new_hot) then

@@ -609,76 +609,76 @@ local function eval_check(job: Job, c: { [string]: any }, base: Mark?, opts: { [
 				conditions_so_far = T().json.array(so_far),
 			}
 			local in_rel = "tmp/check-" .. ids.nonce() .. ".json"
-			local wrote = pcall(function()
-				store.mkdirs("tmp")
-				local ok = store.write_text(in_rel, T().json.encode(payload))
-				if not ok then
-					error("write failed")
-				end
-			end)
-			if not wrote then
+			local okj, input = pcall(T().json.encode, payload)
+			if not okj then
 				return finish({ result = "error", text = "couldn't start your check " .. tostring(c.path), error_code = "check_unstarted" })
 			end
-			spawn_collect(
-				{ abs, store.path(in_rel) },
-				{ cwd = job.cwd, timeout_ms = CHECK_TIMEOUT_MS, max_bytes = SCRIPT_MAX },
-				function(r: any)
-					pcall(store.remove, in_rel)
-					if r.timed_out == true then
-						return finish({ result = "error", text = "your check took longer than 30 s", error_code = "check_timeout" })
-					end
-					if r.raised == true then
-						return finish({ result = "error", text = "couldn't start your check " .. tostring(c.path), error_code = "check_unstarted" })
-					end
-					local reason: string? = nil
-					local cursor: string? = nil
-					local ctx: { string } = {}
-					local ctx_bytes = 0
-					for line in tostring(r.stdout or ""):sub(1, SCRIPT_MAX):gmatch("[^\r\n]+") do
-						local rs = line:match("^REASON:%s*(.-)%s*$")
-						local cs = line:match("^CONTEXT:%s?(.*)$")
-						local cu = line:match("^CURSOR:%s*(.-)%s*$")
-						if rs ~= nil then
-							reason = clip(rs, 120)
-						elseif cs ~= nil then
-							if #ctx < 40 and ctx_bytes + #cs + 1 <= CONTEXT_CHECK_MAX then
-								table.insert(ctx, cs)
-								ctx_bytes += #cs + 1
-							end
-						elseif cu ~= nil then
-							cursor = if #cu <= CURSOR_MAX and cu ~= "" then cu else nil
-						end
-					end
-					if r.status == 0 then
-						local text = "your check said yes"
-						if reason ~= nil and reason ~= "" then
-							text ..= string.format(': "%s"', reason)
-						end
-						if cursor ~= nil then
-							v.proposals[tostring(c.id)] = { sig = sig, tok = cursor, at = now }
-						end
-						local ctx_text: string? = nil
-						if #ctx > 0 then
-							ctx_text = table.concat(ctx, "\n")
-							table.insert(v.context, { title = "Your check " .. tostring(c.path), name = "check", source = "check script", text = ctx_text :: string })
-						end
-						return finish({ result = "pass", text = text, context = ctx_text })
-					elseif r.status == 1 then
-						local text: string
-						if reason ~= nil and reason ~= "" then
-							text = string.format('your check said no: "%s"', reason)
-						else
-							text = "your check said no"
-							local first = tostring(r.stderr or ""):match("[^\r\n]+")
-							if first ~= nil then
-								text ..= string.format(" (stderr: %s)", clip(first, 80))
-							end
-						end
-						return finish({ result = "fail", text = text })
-					end
-					finish({ result = "error", text = string.format("your check failed to run (exit %s)", tostring(r.status)), error_code = "check_failed" })
+			-- the script reads the file: start it once the file is on disk
+			store.write_text(in_rel, input, function(wrote)
+				if not wrote then
+					return finish({ result = "error", text = "couldn't start your check " .. tostring(c.path), error_code = "check_unstarted" })
 				end
-			)
+				spawn_collect(
+					{ abs, store.path(in_rel) },
+					{ cwd = job.cwd, timeout_ms = CHECK_TIMEOUT_MS, max_bytes = SCRIPT_MAX },
+					function(r: any)
+						store.remove(in_rel)
+						if r.timed_out == true then
+							return finish({ result = "error", text = "your check took longer than 30 s", error_code = "check_timeout" })
+						end
+						if r.raised == true then
+							return finish({ result = "error", text = "couldn't start your check " .. tostring(c.path), error_code = "check_unstarted" })
+						end
+						local reason: string? = nil
+						local cursor: string? = nil
+						local ctx: { string } = {}
+						local ctx_bytes = 0
+						for line in tostring(r.stdout or ""):sub(1, SCRIPT_MAX):gmatch("[^\r\n]+") do
+							local rs = line:match("^REASON:%s*(.-)%s*$")
+							local cs = line:match("^CONTEXT:%s?(.*)$")
+							local cu = line:match("^CURSOR:%s*(.-)%s*$")
+							if rs ~= nil then
+								reason = clip(rs, 120)
+							elseif cs ~= nil then
+								if #ctx < 40 and ctx_bytes + #cs + 1 <= CONTEXT_CHECK_MAX then
+									table.insert(ctx, cs)
+									ctx_bytes += #cs + 1
+								end
+							elseif cu ~= nil then
+								cursor = if #cu <= CURSOR_MAX and cu ~= "" then cu else nil
+							end
+						end
+						if r.status == 0 then
+							local text = "your check said yes"
+							if reason ~= nil and reason ~= "" then
+								text ..= string.format(': "%s"', reason)
+							end
+							if cursor ~= nil then
+								v.proposals[tostring(c.id)] = { sig = sig, tok = cursor, at = now }
+							end
+							local ctx_text: string? = nil
+							if #ctx > 0 then
+								ctx_text = table.concat(ctx, "\n")
+								table.insert(v.context, { title = "Your check " .. tostring(c.path), name = "check", source = "check script", text = ctx_text :: string })
+							end
+							return finish({ result = "pass", text = text, context = ctx_text })
+						elseif r.status == 1 then
+							local text: string
+							if reason ~= nil and reason ~= "" then
+								text = string.format('your check said no: "%s"', reason)
+							else
+								text = "your check said no"
+								local first = tostring(r.stderr or ""):match("[^\r\n]+")
+								if first ~= nil then
+									text ..= string.format(" (stderr: %s)", clip(first, 80))
+								end
+							end
+							return finish({ result = "fail", text = text })
+						end
+						finish({ result = "error", text = string.format("your check failed to run (exit %s)", tostring(r.status)), error_code = "check_failed" })
+					end
+				)
+			end)
 		end)
 	end)
 end
@@ -784,103 +784,100 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 			done(out)
 		end
 		local rel = "tmp/ask-" .. ids.nonce() .. ".md"
-		local wrote = pcall(function()
-			store.mkdirs("tmp")
-			if not store.write_text(rel, body) then
-				error("write failed")
+		-- omp reads the prompt file as it starts: start it once the file is on disk
+		store.write_text(rel, body, function(wrote)
+			if not wrote then
+				return finish(unstarted("couldn't start the AI check"))
 			end
-		end)
-		if not wrote then
-			return finish(unstarted("couldn't start the AI check"))
-		end
-		local argv = {
-			omp, "-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
-			"--model", "@" .. tostring(c.role or "smol"), "--approval-mode", "always-ask",
-			"--tools", "read,grep,glob", "--thinking", "off", "--max-time", "55", "@" .. store.path(rel),
-		}
-		spawn_collect(argv, {
-			cwd = job.cwd,
-			timeout_ms = ASK_TIMEOUT_MS,
-			keep = function(line: string): boolean
-				return string.find(line, '"agent_end"', 1, true) ~= nil
-			end,
-		}, function(r: any)
-			pcall(store.remove, rel)
-			if r.timed_out == true then
-				return finish({ result = "error", text = "the AI check took longer than 60 s", error_code = "ask_timeout" })
-			end
-			if r.raised == true then
-				-- e.g. "tern.process.spawn /opt/homebrew/bin/omp: No such file or directory (os error 2)"; a missing job
-				-- folder raises here too.
-				local why = tostring(r.stderr or ""):match(": ([^:]+)$")
-				return finish(unstarted(if why ~= nil then "couldn't start the AI check: " .. clip(why, 80) else "couldn't start the AI check"))
-			end
-			if r.status ~= 0 then
-				local text = string.format("the AI check failed (exit %s)", tostring(r.status))
-				local first = tostring(r.stderr or ""):match("[^\r\n]+")
-				if first ~= nil then
-					text ..= ": " .. clip(first, 80)
+			local argv = {
+				omp, "-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
+				"--model", "@" .. tostring(c.role or "smol"), "--approval-mode", "always-ask",
+				"--tools", "read,grep,glob", "--thinking", "off", "--max-time", "55", "@" .. store.path(rel),
+			}
+			spawn_collect(argv, {
+				cwd = job.cwd,
+				timeout_ms = ASK_TIMEOUT_MS,
+				keep = function(line: string): boolean
+					return string.find(line, '"agent_end"', 1, true) ~= nil
+				end,
+			}, function(r: any)
+				store.remove(rel)
+				if r.timed_out == true then
+					return finish({ result = "error", text = "the AI check took longer than 60 s", error_code = "ask_timeout" })
 				end
-				return finish({ result = "error", text = text, error_code = "ask_failed" })
-			end
-			local lines_out: { string } = {}
-			for line in tostring(r.stdout or ""):gmatch("[^\r\n]+") do
-				table.insert(lines_out, line)
-			end
-			local end_msg: any = nil
-			for i = #lines_out, 1, -1 do
-				local ok, d = pcall(function()
-					return T().json.decode(lines_out[i])
-				end)
-				if ok and type(d) == "table" and d.type == "agent_end" then
-					end_msg = d
-					break
+				if r.raised == true then
+					-- e.g. "tern.process.spawn /opt/homebrew/bin/omp: No such file or directory (os error 2)"; a missing job
+					-- folder raises here too.
+					local why = tostring(r.stderr or ""):match(": ([^:]+)$")
+					return finish(unstarted(if why ~= nil then "couldn't start the AI check: " .. clip(why, 80) else "couldn't start the AI check"))
 				end
-			end
-			if end_msg == nil or type(end_msg.messages) ~= "table" then
-				return finish({ result = "error", text = "the AI check's output couldn't be read", error_code = "ask_unclear" })
-			end
-			local cost, answer_text = 0, ""
-			for _, m in ipairs(end_msg.messages) do
-				if type(m) == "table" and m.role == "assistant" then
-					local c_total = if type(m.usage) == "table" and type(m.usage.cost) == "table" then tonumber(m.usage.cost.total) else nil
-					if c_total ~= nil then
-						cost += c_total
+				if r.status ~= 0 then
+					local text = string.format("the AI check failed (exit %s)", tostring(r.status))
+					local first = tostring(r.stderr or ""):match("[^\r\n]+")
+					if first ~= nil then
+						text ..= ": " .. clip(first, 80)
 					end
-					local parts: { string } = {}
-					if type(m.content) == "string" then
-						table.insert(parts, m.content)
-					elseif type(m.content) == "table" then
-						for _, p in ipairs(m.content) do
-							if type(p) == "table" and p.type == "text" and type(p.text) == "string" then
-								table.insert(parts, p.text)
+					return finish({ result = "error", text = text, error_code = "ask_failed" })
+				end
+				local lines_out: { string } = {}
+				for line in tostring(r.stdout or ""):gmatch("[^\r\n]+") do
+					table.insert(lines_out, line)
+				end
+				local end_msg: any = nil
+				for i = #lines_out, 1, -1 do
+					local ok, d = pcall(function()
+						return T().json.decode(lines_out[i])
+					end)
+					if ok and type(d) == "table" and d.type == "agent_end" then
+						end_msg = d
+						break
+					end
+				end
+				if end_msg == nil or type(end_msg.messages) ~= "table" then
+					return finish({ result = "error", text = "the AI check's output couldn't be read", error_code = "ask_unclear" })
+				end
+				local cost, answer_text = 0, ""
+				for _, m in ipairs(end_msg.messages) do
+					if type(m) == "table" and m.role == "assistant" then
+						local c_total = if type(m.usage) == "table" and type(m.usage.cost) == "table" then tonumber(m.usage.cost.total) else nil
+						if c_total ~= nil then
+							cost += c_total
+						end
+						local parts: { string } = {}
+						if type(m.content) == "string" then
+							table.insert(parts, m.content)
+						elseif type(m.content) == "table" then
+							for _, p in ipairs(m.content) do
+								if type(p) == "table" and p.type == "text" and type(p.text) == "string" then
+									table.insert(parts, p.text)
+								end
 							end
 						end
+						answer_text = table.concat(parts, "\n")
 					end
-					answer_text = table.concat(parts, "\n")
 				end
-			end
-			v.cost = (v.cost or 0) + cost
-			local answer: string? = nil
-			local reason: string? = nil
-			for line in answer_text:gmatch("[^\r\n]+") do
-				local a = line:match("^%s*[Aa][Nn][Ss][Ww][Ee][Rr]:%s*(%a+)")
-				if a ~= nil then
-					answer = a:lower()
+				v.cost = (v.cost or 0) + cost
+				local answer: string? = nil
+				local reason: string? = nil
+				for line in answer_text:gmatch("[^\r\n]+") do
+					local a = line:match("^%s*[Aa][Nn][Ss][Ww][Ee][Rr]:%s*(%a+)")
+					if a ~= nil then
+						answer = a:lower()
+					end
+					local rs = line:match("^%s*REASON:%s*(.-)%s*$")
+					if rs ~= nil then
+						reason = rs
+					end
 				end
-				local rs = line:match("^%s*REASON:%s*(.-)%s*$")
-				if rs ~= nil then
-					reason = rs
+				local why = clip(if reason ~= nil and reason ~= "" then reason else "no reason given", 160)
+				if answer == "run" or answer == "yes" then
+					table.insert(v.context, { title = "Why the AI said run", name = "ask", source = "model answer", text = why })
+					return finish({ result = "pass", text = string.format('the AI said run: "%s"', why) })
+				elseif answer == "skip" or answer == "no" then
+					return finish({ result = "fail", text = string.format('the AI said skip: "%s"', why) })
 				end
-			end
-			local why = clip(if reason ~= nil and reason ~= "" then reason else "no reason given", 160)
-			if answer == "run" or answer == "yes" then
-				table.insert(v.context, { title = "Why the AI said run", name = "ask", source = "model answer", text = why })
-				return finish({ result = "pass", text = string.format('the AI said run: "%s"', why) })
-			elseif answer == "skip" or answer == "no" then
-				return finish({ result = "fail", text = string.format('the AI said skip: "%s"', why) })
-			end
-			finish({ result = "error", text = "the AI didn't answer run or skip", error_code = "ask_unclear" })
+				finish({ result = "error", text = "the AI didn't answer run or skip", error_code = "ask_unclear" })
+			end)
 		end)
 	end)
 end

@@ -546,6 +546,47 @@ function commands.register()
 	if not okw then
 		tern.log.debug("tern-agent-scheduler: no widget_action event", werr)
 	end
+
+	-- 0.15 (WidgetCard): a link on the widget's hover card (a row's text): the run, as its Open button, or the job in a
+	-- new manager. The card shown is this window's own (this machine's) or the focused pane's host's, so the link goes
+	-- to that host. Any other URL is left to Tern and other plugins.
+	local function card_host(cx: WindowCx, pane: number): any
+		if status.draws_widget() then
+			return "local"
+		end
+		local okh, list = pcall(function()
+			return cx.hosts:list()
+		end)
+		if okh and type(list) == "table" then
+			for _, h in list do
+				if type(h.panes) == "table" and table.find(h.panes, pane) ~= nil then
+					return if h.kind == "remote" then h.id else "local"
+				end
+			end
+		end
+		local cur = current_host(cx)
+		return if cur ~= nil and cur.kind == "remote" then cur.id else "local"
+	end
+	local okl, lerr = pcall(function()
+		tern.route.link(function(req: LinkRequest, cx: WindowCx): RouteDecision?
+			local kind, id = status.card_link(req.url)
+			if kind == nil or id == nil then
+				return nil
+			end
+			local host = card_host(cx, req.pane)
+			if kind == "run" then
+				link.send(cx, host, "open_run", { run_id = id }, function(reply, rcx)
+					refused(rcx or cx, reply, "Agent Scheduler")
+				end)
+			else
+				commands.open_manager_on(cx, host, { "job", "", id })
+			end
+			return { handled = true }
+		end)
+	end)
+	if not okl then
+		tern.log.debug("tern-agent-scheduler: no link route", lerr)
+	end
 end
 
 return commands

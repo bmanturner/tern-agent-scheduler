@@ -68,8 +68,8 @@ local function osa()
 end
 
 -- A window cx that records what it was asked to do. `pane`: the pane any run block resolves to in it (nil: the
--- block isn't in this window); `active`: Tern is the active app (cx:notify posts nothing); `tern_needs`: Tern's
--- Needs attention setting.
+-- block isn't in this window); `blocks`: instead, the pane each block resolves to; `active`: Tern is the active app
+-- (cx:notify posts nothing); `tern_needs`: Tern's Needs attention setting.
 local function make_cx(opts)
 	local cx
 	cx = fake.window_cx({
@@ -83,6 +83,9 @@ local function make_cx(opts)
 		end,
 		session = {
 			resolve = function(_self, spec)
+				if opts.blocks ~= nil then
+					return opts.blocks[tostring(spec)]
+				end
 				return if tostring(spec):match("^%d+$") then opts.pane else nil
 			end,
 			clear_alert = function(_self, pane)
@@ -117,8 +120,8 @@ local function make_cx(opts)
 	return cx
 end
 
--- Starts a run of a new job and ends it with exit status 1 (failed): its first failure notifies.
-local function fail(name)
+-- Starts a run of a new job and returns it once it is running.
+local function start(name)
 	local job = jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
 	assert(runner.run_now(job.id))
 	local run
@@ -130,6 +133,13 @@ local function fail(name)
 		end
 		return run ~= nil
 	end, 30000, 500), name .. " running")
+	return run
+end
+
+-- Starts a run of a new job and ends it with exit status 1 (failed): its first failure notifies.
+local function fail(name)
+	local run = start(name)
+	local job = { id = run.job_id }
 	fake.exit_block(tonumber(run.block), 1)
 	assert(fake.run_until(function()
 		for _, r in ipairs(runner.inflight()) do
@@ -184,7 +194,7 @@ status.reset()
 wsnap.reset()
 wsnap.poll()
 status.update(cx2, os.time())
-local r2 = fail("weekly")
+local r2, b2 = fail("weekly")
 fake.advance(PUBLISHED_MS)
 wsnap.poll()
 status.update(cx2, os.time())
@@ -297,6 +307,152 @@ assert(#opened == 1 and opened[1].window == nil, "open_run for the run; the host
 assert(status.on_click({ id = "r_gone_1:failed" }, cx8) == "manager", "a run that's gone opens the manager")
 assert(#cx8.actions_run == 1 and cx8.actions_run[1] == OPEN_MANAGER, "the manager command ran")
 print("PASS a click shows the run's pane, resumes the run, or opens the manager")
+
+-- ---------- looking at a run's pane in Tern marks it seen ----------
+local function alert_off(cx, pane)
+	return status.alert_changed({ pane = pane, alert = false }, cx)
+end
+-- The window's card, from its cached snapshot, has run `id`'s unseen-failure row.
+local function failed_row(id)
+	local s, h = wsnap.get()
+	for _, row in status.compute(s, h, os.time()).card or {} do
+		if row.id == id and row.tone == "error" then
+			return true
+		end
+	end
+	return false
+end
+local blocks = {}
+local cx9 = make_cx({ blocks = blocks })
+status.reset()
+wsnap.reset()
+wsnap.poll()
+status.update(cx9, os.time())
+local r9, b9 = fail("daily")
+blocks[b9] = 12
+blocks[b2] = 13
+fake.advance(PUBLISHED_MS)
+wsnap.poll()
+status.update(cx9, os.time())
+local id9 = r9 .. ":failed"
+assert(#cx9.notified == 1 and cx9.notified[1].id == id9 and cx9.notified[1].pane == 12, "posted on its pane")
+assert(failed_row(r9), "the card shows the unseen failure")
+assert(status.alert_changed({ pane = 12, alert = true }, cx9) == nil, "a pane gaining its mark changes nothing")
+assert(alert_off(cx9, 12) == "seen", "its pane lost its mark")
+assert(#sent_of("ack_failed", r9) == 1 and #fake.sent_of("ack_failed", 7) == 0, "marked seen once, on this machine")
+assert(#cx9.removed == 1 and cx9.removed[1] == id9, "its notification taken back")
+assert(sent_of("notice_ack", id9)[2].outcome == "removed", "and answered as removed")
+assert(alert_off(cx9, 12) == nil and #sent_of("ack_failed", r9) == 1, "a second loss before the host answered sends nothing")
+fake.advance(PUBLISHED_MS)
+wsnap.poll()
+assert(not failed_row(r9), "the card's row cleared")
+assert(pending(id9) == nil, "the host dropped the notice")
+local cleared0 = #cx9.cleared
+status.update(cx9, os.time())
+assert(#cx9.removed == 1, "not taken back again")
+assert(#cx9.cleared == cleared0 + 1 and cx9.cleared[#cx9.cleared] == 12, "this window clears the pane's mark it already lost")
+local sent9 = #fake.sent
+assert(alert_off(cx9, 12) == nil and #fake.sent == sent9, "that echo sends nothing")
+print("PASS a failed run's pane losing its mark in Tern marks the run seen and takes its notification back, once")
+
+-- Seen in the plugin: this window clears the pane's mark, and the echo sends nothing.
+assert(failed_row(r2), "weekly is unseen")
+runner.ack_failed(r2)
+fake.advance(PUBLISHED_MS)
+wsnap.poll()
+status.update(cx9, os.time())
+assert(cx9.cleared[#cx9.cleared] == 13, "weekly's pane mark cleared")
+sent9 = #fake.sent
+assert(alert_off(cx9, 13) == nil and #fake.sent == sent9 and #cx9.removed == 1, "the echo of our own clear sends nothing")
+print("PASS the mark this window clears itself after Seen comes back as an event that does nothing")
+
+-- A pane that shows no run of ours, or a run already seen.
+assert(failed_row(r4), "monthly is unseen")
+assert(alert_off(cx9, 99) == nil and #fake.sent == sent9 and #cx9.removed == 1, "an unrelated pane does nothing")
+print("PASS an unrelated pane losing its mark does nothing")
+
+-- A run that needs you: only its notification goes; it still needs you.
+local rn = start("triage")
+blocks[tostring(rn.block)] = 14
+fake.set_status(rn.block, "working")
+fake.advance(2000)
+fake.set_status(rn.block, "waiting_input")
+assert(fake.run_until(function()
+	return rn.state == "needs_input"
+end, 20000, 1000), "needs you: " .. rn.state)
+fake.advance(PUBLISHED_MS)
+wsnap.poll()
+status.update(cx9, os.time())
+local idn = rn.run_id .. ":needs_input"
+assert(cx9.notified[#cx9.notified].id == idn and cx9.notified[#cx9.notified].pane == 14, "posted on its pane")
+sent9 = #fake.sent
+assert(alert_off(cx9, 14) == "withdrawn", "its pane lost its mark")
+assert(cx9.removed[#cx9.removed] == idn and sent_of("notice_ack", idn)[2].outcome == "removed", "notification taken back")
+assert(#sent_of("ack_failed", rn.run_id) == 0 and #fake.sent == sent9 + 1, "nothing else sent")
+fake.advance(PUBLISHED_MS)
+wsnap.poll()
+assert(rn.state == "needs_input", "the run still needs you")
+local still = false
+for _, r in status.compute(snap(), nil, os.time()).needs do
+	still = still or r.run_id == rn.run_id
+end
+assert(still and notice_in(snap(), idn) == nil, "listed as needing you, its notice gone")
+local posted_n = #cx9.notified
+status.update(cx9, os.time())
+assert(#cx9.notified == posted_n, "not posted again")
+print("PASS a needs-you run's pane losing its mark takes back its notification only; the run still needs you")
+
+-- Another host's run: its block is that host's pane id, which this window can't map, so its pane does nothing.
+local remote_pane = 4573968371548162 -- how a 1.0.8 window spells the loopback host's pane 2
+local rnow = os.time()
+local devbox = {
+	id = 7,
+	name = "devbox",
+	state = "connected",
+	replies = {
+		hello = function(_d)
+			return { ok = true, protocol = 1, version = "0.15.0", os = "linux" }
+		end,
+		sync = function(_d)
+			return {
+				ok = true,
+				rev = 2,
+				hot = { rev = 2, hb = os.time() },
+				snap = {
+					format = 1,
+					jobs = {},
+					inflight = {},
+					recent = { { run_id = "r_dev_1", job_id = "j_dev", job_name = "backup", state = "failed", ended = rnow - 60, block = "2" } },
+					notices = {
+						{ id = "r_dev_1:failed", run_id = "r_dev_1", key = "failed", kind = "failure", state = "shown", title = "backup failed", body = "", level = "error", block = "2", at = rnow },
+					},
+				},
+			}
+		end,
+	},
+}
+fake.remote_hosts = { devbox }
+local cxr = make_cx({ blocks = { ["2"] = 2 } })
+local list = cxr.hosts.list
+cxr.hosts.list = function(self)
+	local hs = list(self)
+	for _, h in hs do
+		h.panes = if h.kind == "remote" then { remote_pane } else { 2 }
+	end
+	return hs
+end
+local synced = false
+wsnap.sync_all(cxr, function()
+	synced = true
+end)
+assert(fake.run_until(function()
+	return synced
+end, 10000, 100) and wsnap.get(7) ~= nil, "devbox's snapshot cached")
+local sentr = #fake.sent
+assert(alert_off(cxr, remote_pane) == nil, "devbox's pane does nothing")
+assert(#fake.sent == sentr and #cxr.removed == 0, "nothing sent, nothing taken back")
+fake.remote_hosts = {}
+print("PASS another host's run pane losing its mark does nothing")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

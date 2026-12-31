@@ -1,92 +1,35 @@
-/* Native Tern, theme-owned colors. Selection stays native; no follower overlay. */
-/* prefs has no search-less prop or documented search-focus event. Hide its inert
-   search only in the job form; Settings and other plugins keep their native UI. */
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] .pf-search { display: none; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] .pf { font-family: var(--sans); }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='when'] .h,
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='stop'] .pf-pick,
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='c_from'] .pf-pick,
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='c_to'] .pf-pick,
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] .pf-step .v { font-family: var(--mono); font-variant-numeric: tabular-nums; }
-/* Essential policy values must remain readable even on the native narrow rail. */
+/* Native Tern: colours are the kit's role tokens (styles/variables.md › Hue roles), never mixed here, so the manager
+   follows the theme in light and dark and under Increase Contrast. Selection stays native; no follower overlay.
+   Every state drawn in colour also has a glyph or words in the view, since Tern has no Differentiate Without Color hook. */
+/* Kit-internal classes ("inner, may change") still targeted, each because no prop does the job:
+   - .pf-search: prefs has no prop to drop its search, and neither page filters, so the box would be a dead control.
+   - catch_up .pf-pick: the kit ellipsizes a popup button's label; this policy value must stay readable on the narrow rail.
+   - .sf-item-value (below): the kit caps an item's value at 40% and truncates it; run times must stay whole.
+   - .pf-row, .pf-ctl, .pf-seg, .pf-pop, .pf-pick, .pf-in (narrow, below): the kit keeps label and control side by side at
+     every width, leaving a phone's label about 70px; the page has no prop to stack them.
+   - .sf-prefs, .pf-editor (below): in a plugin block the kit's page grows with its document instead of filling the
+     region, and its edit card always sits at the page's top, over the page's first rows. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.job-form'], [data-role='tas.settings']) .pf-search { display: none; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='catch_up'] .pf-pick { white-space: normal; height: auto; }
-/* In a block the layer's prefs sheet overlays main (no aside), and --bg-3 is translucent under window glass. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .sf-prefs { background: var(--bg-6); backdrop-filter: blur(24px) saturate(1.4); box-shadow: -12px 0 32px -16px rgb(0 0 0 / 35%); }
-/* Settings is one page: the nav strip, search and eyebrow have nothing to navigate or number. Brand row and close stay. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-search,
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-groups,
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-eyebrow { display: none; }
-/* Keyboard row focus needs a clear accent ring; the kit's 1px grey is ~2:1 against the sheet. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-row.focus { box-shadow: inset 0 0 0 2px var(--accent); border-radius: var(--r-ctl); }
-/* Row rule: controls narrow enough to sit beside a readable label (the switch, short action buttons) stay inline; wider ones (segments, picks, fields, steppers) stack under the label in this ~440px sheet. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 0; padding: 11px 14px 12px; }
-/* Dissolve the label box so its parts become row items: the title, hint (or warning) and control can be ordered directly in the stacked row. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s'], [data-row='status']) .pf-lbl { display: contents; }
-/* Title first, as a flex line so the kit's warning icon sits inline at its start, vertically centred; right padding is reserved for the Reset button so a changed row never rewraps its label. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) .pf-lbl .t { order: 1; padding-right: 40px; display: flex; align-items: center; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) .pf-lbl .t .ico.pf-warn-ic { flex: none; margin: 0 6px 0 0; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) .pf-lbl .h { order: 2; margin-top: 2px; }
-/* Control on its own line under the hint, so layout does not flip with hint length. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) .pf-ctl { order: 3; flex: none; margin: 10px 0 0; display: flex; align-items: center; justify-content: flex-start; gap: 8px; }
-/* A rejected value's reason (.h.pf-warn) takes the hint's place above the control, right where the user is fixing the field; the plain hint is hidden meanwhile so the row grows by at most a line. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-row.warn:is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path'], [data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) .pf-lbl .h:not(.pf-warn) { display: none; }
-/* Reset sits at the row's top-right on the label line; out of flow, so the control keeps its full width when a row becomes changed. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-row .pf-reset { position: absolute; top: 8px; right: 10px; order: 0; }
-/* Picks and text fields span the row (no 260px cap) so long option labels are not truncated; steppers keep natural width. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path']) .pf-pop { flex: 1 1 0; min-width: 0; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path']) .pf-pick,
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement'], [data-row='session_name'], [data-row='omp_path']) .pf-in { width: 100%; max-width: none; min-width: 0; flex: 1 1 0; box-sizing: border-box; }
-/* Full-width picks: value at the left, chevron at the right edge (the kit anchors the open menu to the right edge). */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout'], [data-row='manager_results'], [data-row='placement']) .pf-pick { justify-content: space-between; text-align: left; }
-/* The data row's hint is a filesystem path. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='data'] .pf-lbl .h { font-family: var(--mono); }
-/* Placeholder uses --t3 (--t4 is 3.2:1 on the row card, under the 4.5:1 floor) in sans so it does not read as a typed path. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-in .ph { color: var(--t3); font-family: var(--sans); }
-/* The switch row stays inline; its Reset keeps the kit's in-flow place beside the switch instead of overlapping it. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='focus'] .pf-reset { position: static; }
-/* Settings is one page: the brand row's "Settings" is the only title, so the page head (title and lead) is redundant. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-head { display: none; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-doc { display: flex; flex-direction: column; min-height: 100%; padding: 4px 16px 0; }
-/* Segments span the row with equal-width buttons; the kit only does this for .stack rows. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout']) .pf-seg { flex: 1 1 0; min-width: 0; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='time_format'], [data-row='manager_layout']) .pf-seg button { flex: 1 1 0; min-width: 0; padding: 0 6px; }
-/* While typing a number the kit shows a text field; give it the stepper's width (30 + 104 + 30) so the row does not jump. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] :is([data-row='max_concurrent'], [data-row='max_finished_panes'], [data-row='catchup_window_s']) .pf-in { width: 164px; flex: none; box-sizing: border-box; }
-/* The status row keeps its own layout: problems are one per line and wrap under the Check again button. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='status'] { flex-wrap: wrap; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='status'] .pf-lbl .t { order: 1; flex: 1 1 0; min-width: 0; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='status'] .pf-ctl { order: 2; flex: none; margin-left: auto; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='status'] .pf-lbl .h { order: 3; flex: 1 0 100%; margin-top: 0; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-row='status'] .pf-lbl .h.pf-warn { order: 4; white-space: pre-line; }
-/* Tern's CSS has no scroll-margin; scroll-padding on the scroller is the closest, keeping a focused row's grown reason clear of the pinned key legend. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-scroll { scroll-padding-bottom: 64px; }
-/* Section headings share the row labels' left edge (card inset 16px + row padding 14px). */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-sec { margin-top: 16px; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-sec-t { margin-left: 14px; }
-/* Room between the last card and the key legend pinned at the bottom. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-sec:last-of-type { margin-bottom: 20px; }
-/* Header uses the same 16px side inset as the content cards, so the brand mark and close sit on the card edges. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-nav { padding-left: 16px; padding-right: 16px; }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-brand { padding-left: 0; }
-/* Key legend pinned to the sheet bottom while rows scroll under it; muted 12px like the job form's key hints. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-extra { position: sticky; bottom: 0; margin: auto -16px 0; padding: 10px 30px 12px; background: var(--bg-6); box-shadow: inset 0 1px 0 var(--l2); }
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] [data-role='tas.settings-keys'] { font-size: 12px; line-height: 1.4; color: var(--t3); }
 
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.split'] { align-items: flex-start; min-width: 0; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.timeline'],
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { flex: 1 1 0; min-width: 0; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { background: var(--bg-4); border: 1px solid var(--l3); border-radius: var(--r-card); padding: 16px; box-shadow: 0 8px 24px -10px rgb(from var(--t1) r g b / 16%); }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'] { background: var(--bg-4); border: 1px solid var(--l3); border-radius: var(--r-card); padding: 16px; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail-title'] { font-size: 17px; font-weight: 650; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item { border-radius: var(--r-ctl); margin: 2px 0; padding-top: 7px; padding-bottom: 7px; border-left: 2px solid transparent; transition: border-color 600ms var(--out), background-color 180ms var(--out); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.new'] { border-left-color: var(--accent); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.new-failed'] { border-left-color: var(--bad); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.seen'] { border-left-color: transparent; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick'] { background: rgb(from var(--accent) r g b / 12%); box-shadow: inset 0 0 0 1px var(--accent); }
+/* The picked row: a selection wash and an accent ring, the same at rest and hovered (the ring is its non-colour cue). */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick'],
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick']:hover,
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-list .sf-item[data-mark='pick']:hover { background: rgb(from var(--accent) r g b / 16%); box-shadow: inset 0 0 0 1px var(--accent); }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-list .sf-item[data-mark='pick']:hover { background: var(--accent-tint-strong); box-shadow: inset 0 0 0 1px var(--accent-ring); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-t-mono,
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-t-num,
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-elapsed { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--t2); }
+/* A run due within 5 minutes: its countdown takes the accent text colour of the "in " before it (--accent-ink, the role for coloured text). */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.countdown-soon'] { color: var(--accent-ink); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-t-mono { -stencil-text-effect: numeric; -stencil-text-duration: 300ms; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-icon { font-size: 15px; }
 /* The quiet line takes the place of the "You last looked" rule and keeps that rule's single-row height: plain text, no extra margin. */
@@ -94,28 +37,31 @@
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-rule'] { display: flex; align-items: center; position: relative; margin: 12px 0; min-height: 24px; }
 /* The now line is a plain 1px accent line; the old 8px glow was invisible (ΔRGB ≈ 6). */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-rule']::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--accent); }
-/* Pill text is --grad-ink (opaque #05070b, the documented "text that reads on the accent gradient"), not --bg-3, which is translucent under window glass (2.3:1). Expect ~9:1 on the dark theme's amber accent and ~5.4:1 on the light theme's blue. */
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-pill'] { position: relative; margin-left: 10px; padding: 3px 9px; border-radius: var(--r-chip); background: var(--accent); color: var(--grad-ink); font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 600; -stencil-text-effect: numeric; }
+/* A filled chip: --accent-fill is the theme's accent ground for white text (at least 4.5:1 against #fff), so the pill reads in every theme. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-pill'] { position: relative; margin-left: 10px; padding: 3px 9px; border-radius: var(--r-chip); background: var(--accent-fill); color: #fff; font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 600; -stencil-text-effect: numeric; }
 /* The value column (schedule, "in 2d 21h") never shrinks or truncates (the kit caps it at 40%); the detail column shrinks and ellipsizes first, then the label. */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item .sf-item-value { flex: none; max-width: none; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.live-row'] { position: relative; padding-left: 14px; border-radius: var(--r-ctl); background: linear-gradient(to right, rgb(from var(--live) r g b / 14%), transparent); }
+/* A run in flight spans the column like the other rows, its timer at the same right edge; the right padding keeps the
+   timer inside the picked ring (the kit's row overhangs the node by 4px). */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.live-row'] { position: relative; align-self: stretch; padding-left: 14px; padding-right: 8px; border-radius: var(--r-ctl); background: linear-gradient(to right, var(--live-tint), transparent); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.live-row']::before { content: ''; position: absolute; left: 4px; top: 14px; width: 6px; height: 6px; border-radius: 50%; background: var(--live); animation: tas-live-pulse 3s var(--ease) infinite; }
 @keyframes tas-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest'],
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest-failed'] { padding: 10px 12px; border-radius: var(--r-ctl); border: 1px solid var(--l2); }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest-failed'] { background: rgb(from var(--bad) r g b / 10%); border-color: rgb(from var(--bad) r g b / 40%); }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail-settings'] { background: var(--l1); padding: 12px; border-radius: var(--r-ctl); }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest-failed'] { background: var(--bad-tint); border-color: var(--bad-border); }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail-settings'] { background: var(--fill-2); padding: 12px; border-radius: var(--r-ctl); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.failure-badge'] { align-self: flex-start; flex: none; }
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] .sf-row { flex-wrap: wrap; row-gap: 6px; }
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-actions'] { gap: 20px; align-items: center; }
 /* Job and global actions are the same buttons; the 20px gap and the "<job> · selected job" caption above the job group show their scope. A tray or a divider on one group read as a second theme, and a divider dangled when the dock wrapped. */
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-job'],
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-global'] { gap: 6px; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: calc(var(--sf-lh) + 6px); padding: 7px 8px 7px 10px; white-space: pre; color: var(--t1); cursor: pointer; }
+/* A countdown row draws a list item's box (the kit's .sf-item metrics plus .sf-item above), so its icon and name line up with the other rows'. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: calc(var(--sf-lh) + 6px); margin: 2px 0; padding: 7px 8px 7px 10px; border-left: 2px solid transparent; border-radius: var(--r-ctl); white-space: pre; color: var(--t1); cursor: pointer; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > * { flex: none; min-width: 0; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(3) { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(2) { flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon']:hover { background: var(--l1); }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon']:hover { background: var(--fill-2); }
 /* Help: three key groups in two equal columns that drop to one when the layer is narrow, content inset to the title's edge. */
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px 32px; padding: 8px 9px 0; }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-cols > * { min-width: 0; }
@@ -127,12 +73,31 @@
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group dl { margin: 0; display: grid; grid-template-columns: 50px minmax(0, 1fr); column-gap: 12px; row-gap: 7px; align-items: baseline; }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group dt { display: flex; gap: 3px; }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group dd { margin: 0; color: var(--t1); }
-/* Keycaps match the dock's (mono 11px, --t2 on --l1), evened out so single letters line up. */
-.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group kbd { font: 500 11px/18px var(--mono); color: var(--t2); background: var(--l1); box-shadow: inset 0 0 0 1px var(--l2); border-radius: 4px; padding: 0 5px; min-width: 18px; text-align: center; }
+/* Keycaps match the kit's (mono 11px, --t2 on --fill-2 with an --l2 ring), evened out so single letters line up. */
+.sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group kbd { font: 500 11px/18px var(--mono); color: var(--t2); background: var(--fill-2); box-shadow: inset 0 0 0 1px var(--l2); border-radius: 4px; padding: 0 5px; min-width: 18px; text-align: center; }
 /* "When jobs run" sits under a hairline: two short notes at the card's full width (a narrower measure left one-word last lines). */
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-when { margin: 18px 9px 0; padding-top: 14px; border-top: 1px solid var(--l2); }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-when p { margin: 0 0 6px; color: var(--t2); }
 .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.help-foot'] { justify-content: space-between; align-items: center; gap: 12px; }
+/* Increase Contrast: Tern already darkens --t1…--t4 and --l1…--l3; these make the manager's own marks solid too.
+   Washes become edges: the picked row gets a 2px ring, fresh results a wider bar, a failed latest run a full --bad
+   border, live rows an edge, and the now line thickens. */
+@media (prefers-contrast: more) {
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick'],
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick']:hover,
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-list .sf-item[data-mark='pick']:hover { box-shadow: inset 0 0 0 2px var(--accent); }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is(.sf-item, [data-role='tas.soon']) { border-left-width: 4px; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'],
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest'] { border-color: var(--l4); }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest-failed'] { border-color: var(--bad); }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.live-row'] { background: var(--live-tint-strong); box-shadow: inset 2px 0 0 var(--live); }
+ /* The edge above would replace the picked ring (same specificity, later); a picked run in flight keeps both. */
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.live-row'][data-mark='pick'] { box-shadow: inset 0 0 0 2px var(--accent), inset 2px 0 0 var(--live); }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.now-rule']::before { height: 2px; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail-settings'] { box-shadow: inset 0 0 0 1px var(--l3); }
+ .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-group kbd { box-shadow: inset 0 0 0 1px var(--l4); }
+ .sf-layer[data-surface='plugin.tern-agent-scheduler.manager'] .tas-help-when { border-top-color: var(--l4); }
+}
 .sf-region[data-surface='plugin.tern-agent-scheduler.manager'].sf-still *,
 .sf-region[data-surface='plugin.tern-agent-scheduler.manager'].sf-still *::before { animation: none !important; transition: none !important; -stencil-text-effect: none !important; -stencil-follow: none !important; }
 .sf-region[data-surface='plugin.tern-agent-scheduler.manager'].sf-paused *,
@@ -141,3 +106,44 @@
  .sf-region[data-surface='plugin.tern-agent-scheduler.manager'] *,
  .sf-region[data-surface='plugin.tern-agent-scheduler.manager'] *::before { animation: none !important; transition: none !important; -stencil-text-effect: none !important; -stencil-follow: none !important; }
 }
+
+/* ManagerRows: layout */
+/* The host draws one layout for every viewer of a pane (from the last window's columns), so each viewer adapts it to
+   its own width here. The main region is a size container. The split's two equal columns (basis 56ch on the nodes,
+   repeated here so the plain `flex: 1 1 0` above can't stop the wrap) sit side by side down to about 115 columns,
+   which a pane wide enough for the split always is; a phone or a narrow web tab stacks the details under the timeline. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] { container-type: inline-size; }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.split'] > [data-role='tas.timeline'],
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.split'] > [data-role='tas.detail'] { flex: 1 1 56ch; }
+/* The countdown ("in " then Tern's ticking timer) stays on one line. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-row { flex-wrap: nowrap; align-items: baseline; }
+/* Under ~72 desktop columns a run row has no model, request count or cost (the host drops them under 80), so a
+   narrower viewer of a wider pane drops them too and keeps the name, badges and timer. */
+@container (width < 560px) {
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-agent-stats :is(.model, .req, .cost) { display: none; }
+}
+/* Phone widths (under ~57 desktop columns, where the host already leaves a job row's detail out): a job row is its
+   name and its time; the name truncates first and the time keeps at least 40% of the row. A row that needs fixing
+   (tas.fix-row) keeps its reason, which ellipsizes first. */
+@container (width < 420px) {
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item[data-role='tas.job-row'] .sf-item-detail,
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(3) { display: none; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item[data-role='tas.job-row'] .sf-item-label { flex: 1 1 auto; min-width: 0; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(2) { flex: 1 1 auto; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.job-row'], [data-role='tas.fix-row']) .sf-item-value { max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+}
+/* Settings and the job form under ~480px (a phone): each control goes under its label at full width, as the kit's
+   stacked rows do, instead of squeezing the label into a 70px column. */
+@container (width < 480px) {
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.settings'], [data-role='tas.job-form']) .pf-row { flex-direction: column; align-items: stretch; gap: 8px; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.settings'], [data-role='tas.job-form']) .pf-row > .pf-ctl { max-width: none; margin-block: 0; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.settings'], [data-role='tas.job-form']) .pf-row > .pf-ctl:empty { display: none; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.settings'], [data-role='tas.job-form']) .pf-ctl > :is(.pf-seg, .pf-pop, .pf-in) { flex: 1 1 auto; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.settings'], [data-role='tas.job-form']) .pf-pop > .pf-pick { width: 100%; justify-content: space-between; }
+}
+/* Settings and the form fill the main region and scroll their document (.pf-scroll), as the kit's page does in a
+   host that sizes it: without this the whole page, nav included, grows and scrolls in the region, and the edit card
+   (.pf-editor, the page's full height) sits at the top of the page, out of view on a scrolled one. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] > .sf-prefs { flex: 1 1 0; min-height: 0; }
+/* A row near the page's top gets its edit card at the foot of the view instead, so the row stays in sight. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .pf-editor > [data-role='tas.field-card-low'] { align-self: end; }

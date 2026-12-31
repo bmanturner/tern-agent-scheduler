@@ -40,6 +40,10 @@ export type Model = {
 	unseen: boolean,
 }
 
+-- Each split column's basis in the viewer's own character cells: two of them and the gap fit side by side from about
+-- 115 cells, so a pane that chose the split (C.SPLIT_COLS) looks as before, and a narrower viewer stacks them.
+local SPLIT_BASIS = "56ch"
+
 -- Setup checks that inform but never mean the scheduler is broken (UX §6.2).
 local INFO_ROWS: { [string]: boolean } = { roles = true, login = true, notifications = true }
 
@@ -330,6 +334,10 @@ local function item_node(row: Row, now: number, tier: number): Node
 	if sec == "rest" then
 		sec = if row.kind == "invalid" or (row.js and (row.js.paused_reason == "blocked" or row.js.paused_reason == "conditions")) then "fix" elseif job.schedule.kind == "manual" and job.enabled ~= false then "manual" else "paused"
 	end
+	if sec == "fix" then
+		-- Its own role: a narrow viewer keeps this row's reason (manager.css).
+		props.role = "tas.fix-row"
+	end
 
 	if row.kind == "invalid" then
 		props.label = { ui.span(job.name, "strong") }
@@ -450,6 +458,10 @@ local function item_node(row: Row, now: number, tier: number): Node
 	elseif sec == "upcoming" and type(js_next) == "number" and js_next - now < 300 then
 		tone = "accent"
 	end
+	if row.kind == "job" and sec == "upcoming" and Live.counts_down(row, now) then
+		-- Under an hour away: the same parts with a countdown Tern ticks on its own.
+		return Live.countdown_row(row, now, tier, false, props.label, if tier >= 2 and #detail_parts > 0 then table.concat(detail_parts, " · ") else nil)
+	end
 	props.value = { ui.span(value, tone .. " mono") }
 	props.aria = string.format("%s, %s", job.name, value)
 	return ui.node("item", props)
@@ -558,10 +570,10 @@ local function setup_failing(): boolean
 end
 
 local function setup_line(): Node
-	return C.with(
-		ui.text({ ui.span("Agent Scheduler needs attention", "warning"), ui.span("  Check setup", "key") }),
-		{ key = "ctx", actions = { click = "setup" } }
-	)
+	return ui.node("row", { key = "ctx", gap = "md", wrap = true }, {
+		ui.text({ ui.span("Agent Scheduler needs attention", "warning") }),
+		C.action_button("Check setup", {}, "default", "setup", "setup", nil, "sm"),
+	})
 end
 
 local function context_line(state: State, model: Model, row: Row?): Node
@@ -721,24 +733,8 @@ end
 
 -- View --------------------------------------------------------------------------------------------------------
 
--- The detail text of an upcoming job row (schedule, last run, folder by width tier).
-local function upcoming_detail(row: Row, now: number, tier: number): string
-	local parts: { string } = {}
-	if tier >= 2 then
-		table.insert(parts, jobs.describe(row.job))
-		local cond = only_when_part(row.job)
-		if cond ~= nil then
-			table.insert(parts, cond)
-		end
-		table.insert(parts, last_text((row.js :: any).last_run, now))
-	end
-	if tier >= 4 then
-		table.insert(parts, C.tilde((row.job :: any).cwd))
-	end
-	return table.concat(parts, " · ")
-end
-
 function L.view(state: State): (Node, Node)
+	Live.keep_fresh(state)
 	local now = C.now()
 	local model = L.model(state, now)
 	if model.total == 0 then
@@ -785,6 +781,7 @@ function L.view(state: State): (Node, Node)
 					local props: any = node.p
 					props.role = "tas.live-row"
 					if timeline and type(nxt) == "number" then table.insert(props.badges, { text = "next " .. timefmt.date("%H:%M", nxt) }) end
+					A.with_menu(node, A.row_menu(state, r))
 					motion(node, r)
 					table.insert(nodes, node)
 				end
@@ -794,11 +791,10 @@ function L.view(state: State): (Node, Node)
 				for _, r in sec.rows do
 					if r.kind == "result" then
 						table.insert(items, T.result(state, r))
-					elseif not timeline and Live.counts_down(r, now) then
-						table.insert(items, Live.countdown_row(r, now, tier, row ~= nil and r == row, job_label(r.job, tier), upcoming_detail(r, now, tier)))
 					else
 						table.insert(items, item_node(r, now, tier))
 					end
+					A.with_menu(items[#items], A.row_menu(state, r))
 					motion(items[#items], r)
 					if row ~= nil and r == row then
 						selected = r.id
@@ -818,15 +814,17 @@ function L.view(state: State): (Node, Node)
 		if state.detail == nil or state.detail.job_id ~= id then state.detail = { job_id = id, sel = nil, expanded = nil } end
 		if row.kind == "result" and not state.split_focus then state.detail.sel = (row.run :: any).run_id end
 		local detail = D.view(state, true, now)
-		local left = ui.node("col", { key = "timeline", role = "tas.timeline", gap = "sm", transition = "layout" }, children)
-		local right = C.with(detail, { key = "detail", role = "tas.detail" })
+		-- Two equal columns that wrap, each viewer by its own width: side by side on the desktop pane that chose the
+		-- split, the details under the timeline on a phone or a narrow web tab.
+		local left = ui.node("col", { key = "timeline", role = "tas.timeline", gap = "sm", transition = "layout", basis = SPLIT_BASIS, grow = 1 }, children)
+		local right = C.with(detail, { key = "detail", role = "tas.detail", basis = SPLIT_BASIS, grow = 1 })
 		-- Native lists require absolute node ids after nesting.
 		local function rebase(n: any, prefix: string)
 			if n.p and type(n.p.selected) == "string" then n.p.selected = string.gsub(n.p.selected, "^main%.", prefix .. ".") end
 			for _, child in n.c or {} do rebase(child, prefix) end
 		end
 		rebase(left, "main.split.timeline"); rebase(right, "main.split.detail")
-		return ui.col({ ui.node("row", { key = "split", role = "tas.split", gap = "lg" }, { left, right }) }), dock
+		return ui.col({ ui.node("row", { key = "split", role = "tas.split", gap = "lg", wrap = true }, { left, right }) }), dock
 	end
 	local body = ui.col(children)
 	local props: any = body.p or {}
@@ -1064,9 +1062,12 @@ function L.event(state: State, ev: UiEvent)
 	elseif kind == "action" then
 		local act = ev.act
 		local value: any = ev.value
-		if act == "pick" or act == "open" then
+		-- An entry of a row's menu arrives from that row: select it first, so the details follow the row the menu was
+		-- on (Tern sends nothing when a menu opens). A dock button's id names no row.
+		select_item(state, ev.id)
+		if act == "pick" or act == "open" or act == "row_open" then
 			local row = if type(value) == "string" then select_item(state, value) else nil
-			if row ~= nil and act == "open" then
+			if row ~= nil and act ~= "pick" then
 				enter(state, row)
 			end
 			return
@@ -1100,26 +1101,8 @@ function L.event(state: State, ev: UiEvent)
 			S.open_help(state)
 		elseif act == "setup" then
 			S.open_setup(state)
-		elseif type(value) == "string" then
-			if act == "run" then
-				A.run_now(state, value)
-			elseif act == "edit" then
-				A.edit(state, value)
-			elseif act == "duplicate" then
-				A.duplicate(state, value)
-			elseif act == "pause" then
-				A.toggle_pause(state, value)
-			elseif act == "history" then
-				A.open_detail(state, value)
-			elseif act == "delete" then
-				A.delete(state, value)
-			elseif act == "open_run" then
-				A.open_run(state, value)
-			elseif act == "open_job" then
-				A.open_job_run(state, value)
-			elseif act == "stop_run" then
-				A.stop_run(state, value)
-			end
+		elseif type(act) == "string" and type(value) == "string" then
+			A.row_act(state, act, value)
 		end
 	end
 end

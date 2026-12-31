@@ -1,0 +1,14 @@
+PASS edit events count UTF-16 units, fold newlines in one-line fields and drop stale edits
+PASS a text row opens as a focused input in the editor card
+PASS edit events insert, replace and delete text and move the caret
+undo steps: digest@6 | Nightly digest@14 | Nightly report@7 | @0 | @0
+PASS undo steps back through edits and typing
+PASS the key path types, deletes and undoes with native editing off
+PASS the edit card's Done keeps the edit and Revert drops it
+PASS Settings text fields edit natively
+PASS Settings' card saves on Save and keeps the setting on Cancel
+PASS save writes sv 2 with the 0.14 keys and the editing state
+PASS sv 2 round-trips the open edit and the caret
+PASS a v2 state read as 0.14 reads it still restores the form
+PASS 0.14 saved state restores and saves as v2
+PASS unmount unsubscribes the manager

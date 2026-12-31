@@ -13,6 +13,7 @@ local cron = require("./cron")
 local const = require("./const")
 local jobs = require("./jobs")
 local runner = require("./runner")
+local store = require("./store")
 local ids = require("./ids")
 local platform = require("./platform")
 local conditions = require("./conditions")
@@ -161,7 +162,6 @@ end
 
 -- Stands for "this folder's current branch" in the branch picker.
 F.CURRENT_BRANCH = "__current__"
-local EDITOR_ID = "main.prefs.pe.text"
 
 local function defaults(): { [string]: any }
 	local s: any = jobs.settings()
@@ -238,8 +238,9 @@ local function sync_draft(form: Form)
 	if path == nil then
 		return
 	end
-	local ok, text = pcall(tern.fs.read, path, const.PROMPT_MAX + 1024)
-	if ok and type(text) == "string" and text ~= form.draft_seed then
+	-- through the store: while the last write to it is on its way, that is the text, not a half-written file
+	local text = store.read_text(path, const.PROMPT_MAX + 1024)
+	if text ~= nil and text ~= form.draft_seed then
 		textfield.set(form.prompt, text)
 		form.draft_seed = text
 	end
@@ -746,7 +747,7 @@ local function only_when_sections(state: State, errs: { [string]: string }?): { 
 		table.insert(days_options, { value = tostring(d), label = DAY_NAMES[i] })
 	end
 	local function time_control(row: string, m: number): { [string]: any }
-		return { k = "choice", style = "menu", value = tostring(m), options = { { value = tostring(m), label = F.time_label(row, m) } } }
+		return { k = "choice", style = "menu", mono = true, value = tostring(m), options = { { value = tostring(m), label = F.time_label(row, m) } } }
 	end
 
 	local sections: { P.Section } = {
@@ -1096,7 +1097,7 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 			warning = warn("stop"),
 			changed = form.stop_s ~= default_for(form, "stop"),
 			defaultLabel = C.stop_label(default_for(form, "stop") :: number),
-			control = { k = "choice", value = tostring(form.stop_s), options = stop_options, style = "menu" },
+			control = { k = "choice", value = tostring(form.stop_s), options = stop_options, style = "menu", mono = true },
 		},
 	}
 	local state_rows: { P.Row } = {
@@ -1230,15 +1231,8 @@ local function start_edit(state: State, row: string)
 	form.focus = row
 	form.menu = nil
 	form.editing = { row = row, initial = f.text }
-	if MULTI_ROWS[row] then
-		-- The editor node exists only after the next render.
-		tern.timer(50, function()
-			local fm = state.form
-			if fm ~= nil and fm.editing ~= nil and MULTI_ROWS[fm.editing.row] then
-				C.focus(state.cx, EDITOR_ID)
-			end
-		end)
-	end
+	-- The view's editor card focuses the field (C.follow_field); undo starts with this edit.
+	textfield.forget(f)
 end
 
 local function stop_edit(state: State, revert: boolean)
@@ -1253,8 +1247,8 @@ local function stop_edit(state: State, revert: boolean)
 		textfield.set(f, e.initial)
 	end
 	form.editing = nil
-	if MULTI_ROWS[e.row] then
-		C.focus(state.cx, nil)
+	if f ~= nil then
+		textfield.forget(f)
 	end
 	if not revert and f ~= nil and f.text ~= e.initial then
 		form.touched[e.row] = true
@@ -1458,13 +1452,12 @@ end
 local function close_form(state: State, select_job: string?)
 	local form = state.form
 	if form ~= nil and form.draft_path ~= nil then
-		pcall(tern.fs.remove, form.draft_path)
+		store.remove(form.draft_path)
 	end
 	state.form = nil
 	state.mode = "list"
 	state.sheet = nil
 	state.armed = nil
-	C.focus(state.cx, nil)
 	if select_job ~= nil then
 		state.sel = { sec = "upcoming", key = select_job }
 	end
@@ -1902,6 +1895,18 @@ function F.open_edit(state: State, job_id: string, changes: { [string]: any }?)
 	start(state, form, changes ~= nil)
 end
 
+-- Each text field's caret, by row.
+local function carets_of(form: Form): { [string]: number }
+	local out: { [string]: number } = {}
+	for row in TEXT_ROWS do
+		local f = field_of(form, row)
+		if f ~= nil then
+			out[row] = f.cur
+		end
+	end
+	return out
+end
+
 -- The form's fields for the block `save`, so an open form survives a plugin reload or restart.
 function F.snapshot(form: Form): { [string]: any }
 	sync_draft(form)
@@ -1942,7 +1947,38 @@ function F.snapshot(form: Form): { [string]: any }
 		was_done = form.was_done,
 		return_to = form.return_to,
 		orig = form.orig,
+		-- Saved state v2 (0.14 ignores these): the focused row, the text row being edited with its text when the
+		-- edit began, and each text field's caret (byte offset).
+		focus = form.focus,
+		editing = if form.editing ~= nil then { row = form.editing.row, initial = form.editing.initial } else nil,
+		carets = carets_of(form),
 	}
+end
+
+-- The editing state a v2 snapshot adds: carets, the focused row and the open edit (a 0.14 snapshot has none of it,
+-- and a restored form then opens as `start` leaves it).
+local function restore_editing(state: State, form: Form, s: { [string]: any })
+	local sections = F.sections(state)
+	local e = s.editing
+	local row: string? = if type(e) == "table" and type(e.row) == "string" and TEXT_ROWS[e.row] and P.find(sections, e.row) ~= nil
+		then e.row
+		else nil
+	form.editing = nil
+	if row ~= nil then
+		start_edit(state, row)
+		local edit = form.editing
+		if edit ~= nil and type(e.initial) == "string" then
+			edit.initial = e.initial
+		end
+	elseif type(s.focus) == "string" and P.find(sections, s.focus) ~= nil then
+		form.focus = s.focus
+	end
+	for r, cur in s.carets do
+		local f = if type(r) == "string" and TEXT_ROWS[r] then field_of(form, r) else nil
+		if f ~= nil and type(cur) == "number" then
+			textfield.place(f, cur)
+		end
+	end
 end
 
 -- Rebuilds a form from F.snapshot output; false when it can't be (the edited job is gone, bad data).
@@ -2053,6 +2089,9 @@ function F.restore(state: State, saved: any): boolean
 	form.was_done = s.was_done == true
 	start(state, form)
 	form.return_to = str(s.return_to)
+	if type(s.carets) == "table" then
+		restore_editing(state, form, s)
+	end
 	return true
 end
 
@@ -2086,14 +2125,11 @@ function F.view(state: State): (Node, Node)
 		form.focus = P.move(sections, nil, 1)
 	end
 
+	-- A text row is edited in the editor card below (a real field, so Tern's native editing works in it); the page
+	-- only opens menus.
 	local editing: any = nil
 	local e = form.editing
-	if e ~= nil and not MULTI_ROWS[e.row] then
-		local f = field_of(form, e.row)
-		if f ~= nil then
-			editing = { row = e.row, draft = f.text, cursor = textfield.utf16(f) }
-		end
-	elseif form.menu ~= nil then
+	if e == nil and form.menu ~= nil then
 		editing = { row = form.menu.row, option = form.menu.option }
 	end
 
@@ -2115,23 +2151,32 @@ function F.view(state: State): (Node, Node)
 		editing = editing,
 	}
 	local children: { Node } = {}
-	local mf: textfield.Field? = if e ~= nil and MULTI_ROWS[e.row] then field_of(form, e.row) else nil
-	if e ~= nil and mf ~= nil then
-		local ed: { Node } = {
-			C.text({
+	local ef: textfield.Field? = if e ~= nil then field_of(form, e.row) else nil
+	if e ~= nil and ef ~= nil then
+		-- The card sits at the top of the page, so the page's first two rows get it at the foot instead, under them.
+		local low = (table.find(P.flat(sections), P.find(sections, e.row) :: any) or 3) <= 2
+		if MULTI_ROWS[e.row] then
+			table.insert(children, C.field_card(state, "editor", {
 				ui.span("Prompt", "strong"),
 				ui.span("  Markdown. Sent to the agent as an attached file.", "muted"),
-			}, "title"),
-			ui.node("editor", {
-				key = "text",
-				text = mf.text,
-				cursor = textfield.utf16(mf),
+			}, ef, {
 				maxLines = 14,
 				placeholder = "What should the agent do? Say what to do if something is unclear.",
-			}),
-			C.text({ ui.span("⏎ newline · ^⏎ done · ⇥ next · esc revert", "muted") }, "keys"),
-		}
-		table.insert(children, C.with(ui.col(ed), { key = "pe", role = "omp.prefs.editor" }))
+			}, { done = "Done", done_keys = { "ctrl", "enter" }, revert = "Revert", keys = "⏎ newline · ⇥ next", low = low }))
+		else
+			-- The row's own label, hint (or problem) and field look.
+			local row = P.find(sections, e.row)
+			local c: { [string]: any } = if row ~= nil then row.control else {}
+			local title: Spans = { ui.span(ROW_LABEL[e.row] or e.row, "strong") }
+			local note = if row ~= nil then row.warning or row.hint else nil
+			if note ~= nil and note ~= "" then
+				table.insert(title, ui.span("  " .. note, if row ~= nil and row.warning ~= nil then "warning" else "muted"))
+			end
+			table.insert(children, C.field_card(state, "input", title, ef, {
+				placeholder = c.placeholder,
+				mono = c.mono,
+			}, { done = "Done", done_keys = { "enter" }, revert = "Revert", keys = "⇥ next", low = low }))
+		end
 	end
 	local main = ui.col({ ui.node("prefs", props, children) })
 
@@ -2198,7 +2243,9 @@ local function key_text(state: State, k: Key): boolean
 				return true
 			end
 			form.touched[e.row] = true
+			local text0, cur0 = f.text, f.cur
 			textfield.insert(f, "\n")
+			textfield.record(f, text0, cur0, nil)
 			return true
 		end
 		stop_edit(state, false)
@@ -2336,15 +2383,26 @@ local function open_file(state: State)
 		-- Keep edits already made in the file before writing the current prompt over it.
 		sync_draft(form)
 	end
-	local ok = pcall(tern.fs.write, path :: string, form.prompt.text)
-	if not ok then
-		C.notice(state, "Couldn't write the prompt file.")
-		return
-	end
+	local was = form.draft_path
 	form.draft_path = path
 	form.draft_seed = form.prompt.text
-	state.cx:open(path :: string)
-	C.notice(state, "Editing the file replaces the prompt here when you save.")
+	-- the editor opens the file once the text is on disk
+	store.write_text(path :: string, form.prompt.text, function(ok)
+		if state.form ~= form or form.draft_path ~= path then
+			return
+		end
+		if not ok then
+			form.draft_path = was
+			C.notice(state, "Couldn't write the prompt file.")
+		else
+			-- after the key handler, so name the window that pressed ⌃O, else it opens in every one showing the pane
+			pcall(function()
+				state.cx:open(path :: string, if state.window ~= nil then { window = state.window } else nil)
+			end)
+			C.notice(state, "Editing the file replaces the prompt here when you save.")
+		end
+		C.render(state)
+	end)
 end
 
 local function key_inner(state: State, k: Key): boolean?
@@ -2453,6 +2511,26 @@ function F.key(state: State, k: Key): boolean?
 	return handled or (pending and state.form == form and form.esc_at == nil)
 end
 
+-- Applies a native-editing event (`edit`, `undo`) to the text row being edited.
+function F.edit_event(state: State, ev: UiEvent)
+	local form = state.form
+	local e = if form ~= nil then form.editing else nil
+	if form == nil or e == nil then
+		return
+	end
+	local f = field_of(form, e.row)
+	if f == nil then
+		return
+	end
+	local before = f.text
+	if textfield.event(f, ev, MULTI_ROWS[e.row] == true) then
+		form.esc_at = nil
+		if f.text ~= before then
+			form.touched[e.row] = true
+		end
+	end
+end
+
 -- Events (mouse) ---------------------------------------------------------------------------------------------
 
 function F.event(state: State, ev: UiEvent)
@@ -2464,7 +2542,10 @@ function F.event(state: State, ev: UiEvent)
 	local item = ev.item
 	if kind == "action" then
 		local act = ev.act
-		if act == "save" then
+		if act == "field_done" or act == "field_revert" then
+			-- The edit card's Done and Revert: Enter (⌃Enter in the prompt) and Esc, without Esc's second press.
+			stop_edit(state, act == "field_revert")
+		elseif act == "save" then
 			F.save(state, false)
 		elseif act == "save_run" then
 			F.save(state, true)

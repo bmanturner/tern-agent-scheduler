@@ -150,7 +150,8 @@ function M.agent_row(row: Row, now: number, tier: number, selected: boolean): No
 	return ui.node("agent", props)
 end
 
--- An upcoming row whose next run is under an hour away: the absolute time stays, the "in …" part ticks.
+-- An upcoming row whose next run is under an hour away: the absolute time stays, the "in …" part is an `elapsed`
+-- countdown that Tern ticks on its own ("in 38m 05s"), re-anchored on each render.
 function M.countdown_row(row: Row, now: number, tier: number, selected: boolean, label: Spans, detail: string?): Node
 	local js: any = row.js
 	local nxt: number = js.next_run
@@ -164,8 +165,12 @@ function M.countdown_row(row: Row, now: number, tier: number, selected: boolean,
 		C.with(ui.text(label), { key = "l" }),
 		C.with(ui.text({ ui.span(detail or "", "muted") }), { key = "d", grow = 1, shrink = 1 }),
 	}
-	local when = (if tier >= 3 then C.when_text(nxt, now) .. " · " else "") .. C.in_text(nxt, now)
-	table.insert(parts, C.with(ui.text({ ui.span(when, tone .. " mono") }), { key = "w" }))
+	-- A no-break space: a plain one ending the text node is dropped in the gapless row ("in57m").
+	local at = (if tier >= 3 then C.when_text(nxt, now) .. " · " else "") .. "in\u{00A0}"
+	table.insert(parts, ui.node("row", { key = "w", gap = "none" }, {
+		C.with(ui.text({ ui.span(at, tone .. " mono") }), { key = "at" }),
+		ui.node("elapsed", { key = "in", role = if soon then "tas.countdown-soon" else "tas.countdown", age = -(nxt - now) * 1000 }),
+	}))
 	return ui.node("row", {
 		key = row.key,
 		role = "tas.soon",
@@ -173,6 +178,33 @@ function M.countdown_row(row: Row, now: number, tier: number, selected: boolean,
 		actions = { click = "pick=" .. row.id, dblclick = "open=" .. row.id },
 		aria = string.format("%s, next run in %s", (row.job :: any).name, C.span_text(nxt - now)),
 	}, parts)
+end
+
+-- The managers whose minute refresh is running.
+local fresh: { [any]: boolean } = {}
+
+-- Milliseconds until just past the next wall-clock minute.
+function M.to_next_minute(): number
+	return (60 - os.time() % 60) * 1000 + 500
+end
+
+-- Re-renders an open manager just after each minute, so the times drawn as text ("in 7h 49m", "now · 14:05",
+-- "needs you · 3m", the form's "next … (in 2h)") are never more than a minute old; countdowns and run timers tick in
+-- Tern on their own. Starts with the manager's first list or details view and stops when the block unmounts.
+function M.keep_fresh(state: C.State)
+	if fresh[state] then
+		return
+	end
+	fresh[state] = true
+	local function tick()
+		if state.unmounted then
+			fresh[state] = nil
+			return
+		end
+		C.render(state)
+		tern.timer(M.to_next_minute(), tick)
+	end
+	tern.timer(M.to_next_minute(), tick)
 end
 
 return M

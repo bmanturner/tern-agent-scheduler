@@ -4,9 +4,10 @@ local timefmt = require("./timefmt")
 -- transitions (UX §7.3). The widget-bar widget is drawn by the host (lib/host_widget.luau); a window registers its
 -- own, which wins in that window, only for what the host can't say: the host has no widget, the scheduler stalled,
 -- or one of this window's hooks is paused. It also posts the notifications the host hands it (status.notices) and
--- answers clicks on them (status.on_click). Other attached hosts that run Agent Scheduler add their runs that need
--- you, their notices and their failure toasts, each naming its host. The formatter only reads an upvalue; a timer
--- refreshes every host's snapshot (wsnap.sync_all), then the view. Nothing here runs at load time.
+-- answers clicks on them (status.on_click), and counts a run seen once the user looked at its pane in Tern
+-- (status.alert_changed). Other attached hosts that run Agent Scheduler add their runs that need you, their notices
+-- and their failure toasts, each naming its host. The formatter only reads an upvalue; a timer refreshes every
+-- host's snapshot (wsnap.sync_all), then the view. Nothing here runs at load time.
 
 local const = require("./const")
 local wsnap = require("./wsnap")
@@ -76,8 +77,9 @@ function status.widget_view(seg: StatusSegment?, card: { WidgetCardRow }?): Widg
 	return { text = seg.text, icon = seg.icon, tone = seg.tone, command = seg.command, card = card }
 end
 
--- What decides the card's shape (rows, their tones and buttons), without its ticking times: a change here
--- redraws the widget at once, a changed clock only at the throttled pace.
+-- What decides the card's shape (rows, their tones, buttons, links, headings, which rows have a meter, and the
+-- outcomes in each spark strip), without its ticking times and meters: a change here redraws the widget at once, a
+-- changed clock or meter only at the throttled pace.
 function status.card_key(card: { WidgetCardRow }?): string
 	if card == nil then
 		return ""
@@ -88,9 +90,61 @@ function status.card_key(card: { WidgetCardRow }?): string
 		for _, a in row.actions or {} do
 			table.insert(acts, a.id)
 		end
-		table.insert(parts, table.concat({ row.id or "", row.label or "", row.tone or "", table.concat(acts, ",") }, "\1"))
+		local bars: { string } = {}
+		if row.chart ~= nil then
+			for _, b in row.chart.series do
+				local bar: any = b
+				table.insert(bars, if type(bar) == "table" then (bar.tone or "") .. "/" .. (bar.label or "") else tostring(bar))
+			end
+		end
+		table.insert(
+			parts,
+			table.concat({
+				row.id or "",
+				row.label or "",
+				row.tone or "",
+				table.concat(acts, ","),
+				row.href or "",
+				if row.heading then "h" else "",
+				if row.meter ~= nil then "m" else "",
+				table.concat(bars, ","),
+			}, "\1")
+		)
 	end
 	return table.concat(parts, "\2")
+end
+
+-- Card rows link their text to a run or a job (`href`): `tern-tern-agent-scheduler:run/<run_id>` opens the run like
+-- its Open button, `…:job/<job_id>` opens the job in a manager. Tern hands a click on one to the window's
+-- `tern.route.link` (lib/commands.luau), which asks this for the kind and id; nil for any other URL, so other
+-- plugins' links and malformed ones are left alone.
+local LINK_PREFIX = "tern-" .. const.PLUGIN_ID .. ":"
+function status.card_link(url: any): (string?, string?)
+	if type(url) ~= "string" or string.sub(url, 1, #LINK_PREFIX) ~= LINK_PREFIX then
+		return nil, nil
+	end
+	local rest = string.sub(url, #LINK_PREFIX + 1)
+	local run = string.match(rest, "^run/(r_[%w_]+)$")
+	if run ~= nil then
+		return "run", run
+	end
+	local job = string.match(rest, "^job/(j_[a-z0-9]+)$")
+	if job ~= nil then
+		return "job", job
+	end
+	return nil, nil
+end
+
+-- A row's link to run or job `id`; nil when the id isn't one status.card_link takes back.
+local function card_href(kind: string, id: any): string?
+	local url = LINK_PREFIX .. kind .. "/" .. tostring(id)
+	return if status.card_link(url) == kind then url else nil
+end
+
+-- True while this window draws the widget itself (from this machine's snapshot); otherwise the card shown is the
+-- focused pane's host's.
+function status.draws_widget(): boolean
+	return window_widget
 end
 
 -- A hover-card button click, as the intent kind and payload the host applies; nil for anything else.
@@ -179,19 +233,144 @@ local function soonest(snap: { [string]: any }): (string?, number?)
 	return best_name, best_at
 end
 
+-- Rows per group: the heading's label still counts them all. The card then stays about 600 px tall at most.
+local CARD_NEEDS_MAX = 3
+local CARD_RUNNING_MAX = 3
 local CARD_FAILED_MAX = 3
 local CARD_NEXT_MAX = 3
+local CARD_SPARK_JOBS = 3
+local CARD_SPARK_RUNS = 12
 local FAILED_CARD_DAYS = 7
+-- A running run's row turns warn from this share of its time limit.
+local LIMIT_WARN = 0.8
 local OPEN: WidgetCardButton = { id = "open", label = "Open" }
+
+-- A recent run's outcome on the card: its word, and its spark bar's tone and height. Heights differ too, so the
+-- strip reads without colour: failures stand tallest, skipped, missed and stopped runs lowest.
+local OUTCOME: { [string]: { word: string, tone: string, value: number } } = {
+	finished = { word = "ok", tone = "ok", value = 0.5 },
+	failed = { word = "failed", tone = "error", value = 1 },
+	timed_out = { word = "timed out", tone = "error", value = 1 },
+	blocked = { word = "blocked", tone = "error", value = 1 },
+	skipped = { word = "skipped", tone = "warn", value = 0.25 },
+	missed = { word = "missed", tone = "warn", value = 0.25 },
+	cancelled = { word = "stopped", tone = "muted", value = 0.25 },
+}
 
 -- "16:00", or with the weekday when it isn't within a day: the card is narrow.
 local function next_text(at: number, now: number): string
 	return timefmt.date(if at - now < 86400 then "%H:%M" else "%a %H:%M", at)
 end
 
--- The hover card: what needs you, what's running, unseen failures and the next runs, each with its
--- buttons. The card is narrow, so rows have no label: the tone says which kind a row is and the text
--- stays short. Rows only carry ids the snapshot gave; status.card_intent maps a click back to an intent.
+-- The same for a time that has passed.
+local function past_text(at: number, now: number): string
+	return timefmt.date(if now - at < 86400 then "%H:%M" else "%a %H:%M", at)
+end
+
+-- A time limit: "30m", "2h", "1h 30m".
+local function limit_text(secs: number): string
+	local m = math.ceil(secs / 60)
+	if m < 60 then
+		return string.format("%dm", m)
+	elseif m % 60 == 0 then
+		return string.format("%dh", m // 60)
+	end
+	return string.format("%dh %02dm", m // 60, m % 60)
+end
+
+-- A group's heading row; its label counts the group's runs or jobs.
+local function heading(text: string, count: number?): WidgetCardRow
+	return { heading = true, text = text, label = if count ~= nil then tostring(count) else nil }
+end
+
+-- A running run's row: its time awake against its time limit (as the runner counts it, without time asleep) as text
+-- and a meter, warn once it has used most of it. A run that hasn't started, or a snapshot without its limit, has no
+-- meter.
+local function running_row(r: any, now: number): WidgetCardRow
+	local started: any = r.started
+	local text = tostring(r.job_name) .. " · starting"
+	local meter: number? = nil
+	if type(started) == "number" then
+		local awake = math.max(0, now - started - num(r.slept))
+		text = tostring(r.job_name) .. " · " .. live(awake)
+		local limit: any = r.limit
+		if type(limit) == "number" and limit > 0 then
+			meter = math.min(1, awake / limit)
+			text ..= " of " .. limit_text(limit)
+		end
+	end
+	return {
+		id = tostring(r.run_id),
+		text = fmt.clip(text, 200),
+		href = card_href("run", r.run_id),
+		tone = if meter ~= nil and meter >= LIMIT_WARN then "warn" else "accent",
+		meter = meter,
+		actions = { OPEN, { id = "stop", label = "Stop" } },
+	}
+end
+
+-- A spark strip of recent outcomes for each of the jobs that ran most recently, newest job first, from the recent
+-- runs the snapshot carries (newest first). Each row names the job and its last outcome and links to the job.
+-- Runs of deleted or broken jobs are left out.
+local function spark_rows(snap: { [string]: any }, recent: { any }, now: number): { WidgetCardRow }
+	local names: { [string]: string } = {}
+	for _, j in (if type(snap.jobs) == "table" then snap.jobs else {}) :: { any } do
+		if j.invalid == nil then
+			names[tostring(j.id)] = tostring(j.name)
+		end
+	end
+	local order: { string } = {}
+	local runs: { [string]: { any } } = {}
+	for _, r in recent do
+		local id = tostring(r.job_id)
+		if OUTCOME[r.state] == nil or names[id] == nil then
+			continue
+		end
+		local list = runs[id]
+		if list == nil then
+			if #order >= CARD_SPARK_JOBS then
+				continue
+			end
+			list = {}
+			runs[id] = list
+			table.insert(order, id)
+		end
+		if #list < CARD_SPARK_RUNS then
+			table.insert(list, r)
+		end
+	end
+	local rows: { WidgetCardRow } = {}
+	for _, id in order do
+		local list = runs[id]
+		local series: { WidgetCardBar | number } = {}
+		for i = #list, 1, -1 do
+			local r = list[i]
+			local o = OUTCOME[r.state]
+			local label = o.word
+			if type(r.ended) == "number" then
+				label ..= " · " .. past_text(r.ended, now)
+			end
+			table.insert(series, { value = o.value, tone = o.tone, label = label })
+		end
+		local last = list[1]
+		local text = names[id] .. " · " .. OUTCOME[last.state].word
+		if type(last.ended) == "number" then
+			text ..= " " .. span(math.max(0, now - last.ended)) .. " ago"
+		end
+		table.insert(rows, {
+			text = fmt.clip(text, 200),
+			href = card_href("job", id),
+			chart = { kind = "spark", series = series, min = 0, max = 1 },
+		})
+	end
+	return rows
+end
+
+-- The hover card: alerts first, then a group each under its heading: what needs you, what's running (with a
+-- meter of its time limit), the next runs, and recent outcomes (unseen failures, then a spark strip per job). The
+-- card is narrow, so rows have no label: the tone says which kind a row is and the text stays short. A row's text
+-- links to its run or job. Rows only carry ids the snapshot gave; status.card_intent maps a button click back to an
+-- intent, status.card_link a link.
 local function build_card(
 	snap: { [string]: any },
 	out: View,
@@ -215,35 +394,19 @@ local function build_card(
 			actions = { { id = "resume_all", label = "Resume all" } },
 		})
 	end
-	for _, r in needs do
-		table.insert(rows, { id = tostring(r.run_id), text = fmt.clip(tostring(r.job_name) .. " · needs you", 200), tone = "warn", actions = { OPEN } })
-	end
-	for _, r in running do
-		local started: any = r.started
-		local elapsed = if type(started) == "number" then live(now - started) else "starting"
-		table.insert(rows, {
-			id = tostring(r.run_id),
-			text = fmt.clip(tostring(r.job_name) .. " · " .. elapsed, 200),
-			tone = "accent",
-			actions = { OPEN, { id = "stop", label = "Stop" } },
-		})
-	end
-	local recent: { any } = if type(snap.recent) == "table" then snap.recent else {}
-	local failed = 0
-	local cutoff = now - FAILED_CARD_DAYS * 86400
-	for _, r in recent do
-		if failed >= CARD_FAILED_MAX then
-			break
+	if #needs > 0 then
+		table.insert(rows, heading("Needs you", #needs))
+		for i = 1, math.min(#needs, CARD_NEEDS_MAX) do
+			local r = needs[i]
+			local since: any = r.since
+			local text = tostring(r.job_name) .. " · " .. (if type(since) == "number" then "waiting " .. span(math.max(0, now - since)) else "needs you")
+			table.insert(rows, { id = tostring(r.run_id), text = fmt.clip(text, 200), href = card_href("run", r.run_id), tone = "warn", actions = { OPEN } })
 		end
-		if (r.state == "failed" or r.state == "timed_out") and r.acked ~= true and num(r.ended) >= cutoff then
-			failed += 1
-			local word = if r.state == "timed_out" then "timed out" else "failed"
-			table.insert(rows, {
-				id = tostring(r.run_id),
-				text = fmt.clip(tostring(r.job_name) .. " · " .. word, 200),
-				tone = "error",
-				actions = { OPEN, { id = "seen", label = "Seen" } },
-			})
+	end
+	if #running > 0 then
+		table.insert(rows, heading("Running", #running))
+		for i = 1, math.min(#running, CARD_RUNNING_MAX) do
+			table.insert(rows, running_row(running[i], now))
 		end
 	end
 	if not paused_all then
@@ -256,15 +419,43 @@ local function build_card(
 		table.sort(upcoming, function(a, b)
 			return a.next_run < b.next_run
 		end)
+		if #upcoming > 0 then
+			table.insert(rows, heading("Next up", #upcoming))
+		end
 		for i = 1, math.min(#upcoming, CARD_NEXT_MAX) do
 			local j = upcoming[i]
 			table.insert(rows, {
 				id = tostring(j.id),
 				text = fmt.clip(tostring(j.name) .. " · " .. next_text(j.next_run, now), 200),
+				href = card_href("job", j.id),
 				tone = "muted",
 				actions = { { id = "run", label = "Run now" } },
 			})
 		end
+	end
+	local recent: { any } = if type(snap.recent) == "table" then snap.recent else {}
+	local failed: { WidgetCardRow } = {}
+	local cutoff = now - FAILED_CARD_DAYS * 86400
+	for _, r in recent do
+		if #failed >= CARD_FAILED_MAX then
+			break
+		end
+		if (r.state == "failed" or r.state == "timed_out") and r.acked ~= true and num(r.ended) >= cutoff then
+			local word = if r.state == "timed_out" then "timed out" else "failed"
+			table.insert(failed, {
+				id = tostring(r.run_id),
+				text = fmt.clip(tostring(r.job_name) .. " · " .. word, 200),
+				href = card_href("run", r.run_id),
+				tone = "error",
+				actions = { OPEN, { id = "seen", label = "Seen" } },
+			})
+		end
+	end
+	local sparks = spark_rows(snap, recent, now)
+	if #failed > 0 or #sparks > 0 then
+		table.insert(rows, heading("Recent"))
+		table.move(failed, 1, #failed, #rows + 1, rows)
+		table.move(sparks, 1, #sparks, #rows + 1, rows)
 	end
 	return rows
 end
@@ -480,7 +671,8 @@ end
 local memos: { [string]: Memo } = {}
 
 -- Another host, as status.diff and status.notices name it: `key` keys its memo, `id` is what link.send takes.
-export type Remote = { key: string, id: any, name: string }
+-- `clock`: that host's own time now (remote_clock), which ages its runs and notices; nil: this machine's.
+export type Remote = { key: string, id: any, name: string, clock: number? }
 
 local function clip(s: string, max: number): string
 	if #s <= max then
@@ -523,6 +715,7 @@ function status.diff(
 		memos[mkey] = memo
 	end
 	local on = if remote then " on " .. remote.name else ""
+	local host_now = if remote ~= nil and remote.clock ~= nil then remote.clock else now
 	local out: { Toast } = {}
 	local skip: { [string]: boolean } = covered or {}
 	local needs_sub: string? = nil -- built once, and only when a needs-you toast is due
@@ -573,7 +766,7 @@ function status.diff(
 		end
 		for _, r in recent do
 			local id = tostring(r.run_id)
-			local fresh = not memo.recent[id] and not skip[id] and (type(r.ended) ~= "number" or now - r.ended <= 600)
+			local fresh = not memo.recent[id] and not skip[id] and (type(r.ended) ~= "number" or host_now - r.ended <= 600)
 			if fresh then
 				local reason = clip(tostring(r.reason or ""), 120)
 				if r.state == "failed" then
@@ -692,8 +885,8 @@ end
 
 -- Posts the notices the host targets at this window under Tern's name (a toast while Tern is active), leaves a
 -- needs-you one to Tern when its Needs attention notification is on, takes back resolved ones, and answers each
--- with a `notice_ack` message. Clears a run's pane alert once it is marked seen. Returns the run and job ids it
--- notified about, whose transition toasts status.diff then leaves out.
+-- with a `notice_ack` message. Clears a run's pane alert once it is marked seen (status.alert_changed hears that and
+-- leaves it be). Returns the run and job ids it notified about, whose transition toasts status.diff then leaves out.
 -- `remote`: the snapshot is another host's. Its notices are posted with prefixed ids and no pane (its panes aren't
 -- this machine's), by the window they target or else the first window, and answered on that host.
 function status.notices(cx: WindowCx, snap: { [string]: any }, now: number, remote: Remote?): { [string]: boolean }
@@ -703,6 +896,7 @@ function status.notices(cx: WindowCx, snap: { [string]: any }, now: number, remo
 	end)
 	local win = if okw and type(wk) == "string" then wk else ""
 	local host: any = if remote then remote.id else nil
+	local host_now = if remote ~= nil and remote.clock ~= nil then remote.clock else now
 	local tern_needs: boolean? = nil
 	local list: { any } = if type(snap.notices) == "table" then snap.notices else {}
 	for _, n in list do
@@ -721,7 +915,7 @@ function status.notices(cx: WindowCx, snap: { [string]: any }, now: number, remo
 				notice_ack(cx, host, host_nid, "removed")
 			end
 		elseif n.state == "new" and not noticed[id] and (target == win or (remote ~= nil and win == ""))
-			and now - num(n.at) <= NOTICE_LATE_S
+			and host_now - num(n.at) <= NOTICE_LATE_S
 		then
 			noticed[id] = true
 			if n.key == "needs_input" then
@@ -774,6 +968,61 @@ function status.notices(cx: WindowCx, snap: { [string]: any }, now: number, remo
 	end
 	seen_primed = true
 	return covered
+end
+
+-- Runs this window marked seen because their pane lost its unread mark.
+local seen_sent: { [string]: boolean } = {}
+
+-- Tern's `pane_alert_changed`. A pane whose unread mark went (the user looked at it in Tern) and that shows one of
+-- this machine's runs with an unseen failure or a notification still up counts as that run seen, as its Seen button
+-- does: the failure is marked seen on the host (`ack_failed`) and the notification taken back. A run that needs you
+-- only loses its notification; it needs you until answered. The mark status.notices clears itself comes back here
+-- too, for a run already seen, and does nothing. Other hosts' runs are left alone: their blocks are that host's pane
+-- ids, which a window spells differently and can't map back. Returns "seen", "withdrawn" or nil (nothing to do).
+function status.alert_changed(ev: PaneAlertChangedEvent, cx: WindowCx): string?
+	if ev.alert ~= false then
+		return nil
+	end
+	local snap = wsnap.get()
+	if snap == nil then
+		return nil
+	end
+	local did: string? = nil
+	local ack: { string } = {}
+	for _, n in (if type(snap.notices) == "table" then snap.notices else {}) :: { any } do
+		if
+			type(n) == "table"
+			and type(n.id) == "string"
+			and n.gone ~= true
+			and not noticed["-" .. n.id]
+			and pane_of(cx, n.block) == ev.pane
+		then
+			local id: string = n.id
+			noticed[id] = true -- a cached snapshot still listing it as new mustn't post it again
+			noticed["-" .. id] = true
+			pcall(function()
+				cx:remove_notification(id)
+			end)
+			notice_ack(cx, nil, id, "removed")
+			did = "withdrawn"
+			if n.kind == "failure" then
+				table.insert(ack, tostring(n.run_id))
+			end
+		end
+	end
+	for _, r in (if type(snap.recent) == "table" then snap.recent else {}) :: { any } do
+		if (r.state == "failed" or r.state == "timed_out") and r.acked ~= true and pane_of(cx, r.block) == ev.pane then
+			table.insert(ack, tostring(r.run_id))
+		end
+	end
+	for _, rid in ack do
+		if not seen_sent[rid] then
+			seen_sent[rid] = true
+			link.send(cx, "local", "ack_failed", { run_id = rid })
+			did = "seen"
+		end
+	end
+	return did
 end
 
 -- A click on one of this plugin's notifications. Tern is already in front, on the run's pane when it is still
@@ -831,6 +1080,7 @@ function status.reset()
 	noticed = {}
 	seen_runs = {}
 	seen_primed = false
+	seen_sent = {}
 	memos = {}
 	view = { seg = nil, stalled = false, stall_age = 0, setup_bad = false, needs = {}, context = nil }
 	window_widget = false
@@ -842,14 +1092,29 @@ end
 
 type RemoteSnap = { remote: Remote, snap: { [string]: any }, hot: { [string]: any }?, hb_at: number? }
 
+-- Another host's time now, by its own clock: its last heartbeat plus the time this machine has seen pass since that
+-- heartbeat arrived (`hb_at`, this machine's os.time()). Its runs' and notices' times come from that clock, so their
+-- ages are measured on it and the two machines' clocks needn't agree. `now` when the host published no time.
+local function remote_clock(snap: { [string]: any }, hot: { [string]: any }?, hb_at: number?, now: number): number
+	local hb: any = if hot ~= nil then hot.hb else nil
+	if type(hb) ~= "number" then
+		hb = snap.hb
+	end
+	if type(hb) ~= "number" then
+		return now
+	end
+	return hb + math.max(0, now - (hb_at or now))
+end
+
 -- The remote hosts whose Agent Scheduler answered, with their cached snapshots.
-local function remotes(): { RemoteSnap }
+local function remotes(now: number): { RemoteSnap }
 	local out: { RemoteSnap } = {}
 	for _, h in wsnap.hosts() do
 		if h.kind == "remote" and h.state == "ok" then
 			local snap, hot = wsnap.get(h.id)
 			if snap ~= nil then
-				table.insert(out, { remote = { key = tostring(h.id), id = h.id, name = h.name }, snap = snap, hot = hot, hb_at = h.hb_at })
+				local clock = remote_clock(snap, hot, h.hb_at, now)
+				table.insert(out, { remote = { key = tostring(h.id), id = h.id, name = h.name, clock = clock }, snap = snap, hot = hot, hb_at = h.hb_at })
 			end
 		end
 	end
@@ -899,7 +1164,7 @@ end
 local function build_view(now: number, skip_stall: boolean?): (View, { RemoteSnap })
 	local snap, hot = wsnap.get()
 	local v = status.compute(snap, hot, now, skip_stall)
-	local rs = remotes()
+	local rs = remotes(now)
 	add_remote_needs(v, snap, rs, now)
 	if next(paused_hooks) ~= nil then
 		v.seg = PAUSED_SEG
@@ -1040,7 +1305,7 @@ function status.update(cx: WindowCx?, now: number)
 		update_remotes(cx, rs, now, asleep)
 	end
 
-	local key = seg_key(nv.seg)
+	local key = seg_key(nv.seg) .. "\1" .. status.card_key(nv.card)
 	if key ~= last_key or now - last_refresh >= FORCE_REFRESH_S then
 		last_key = key
 		last_refresh = now

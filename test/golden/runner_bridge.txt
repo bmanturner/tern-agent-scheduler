@@ -4,5 +4,5 @@ PASS a fourth backup prunes the oldest
 PASS Start fresh moves the damaged files into backups/
 PASS a job that requires an unknown feature needs fixing with its own hint and never runs; edits keep requires
 PASS meta.json from a newer version shows in Setup and jobs still run
-PASS Setup flags Tern 1.0.6 and passes Tern 1.0.7
+PASS Setup flags Tern 1.0.7 and passes Tern 1.0.8
 PASS no errors

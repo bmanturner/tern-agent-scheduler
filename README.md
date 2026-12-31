@@ -6,7 +6,7 @@ Scheduled [omp](https://github.com/can1357/oh-my-pi) agent runs for [Tern](https
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/manager-dark.png">
-  <img alt="The Agent Scheduler manager's timeline: results since you last looked (a failed test run, a quiet audit and finished runs with their summaries) above the Now rule, a run in progress on it with its model, tool calls, cost and current tool, then the next runs and a paused job" src="docs/screenshots/manager-light.png">
+  <img alt="The Agent Scheduler manager's timeline: results since you last looked (a failed test run, a quiet audit and finished runs with their summaries) above the Now rule, a run in progress below it with its latest message, model, tool calls, requests, cost and current tool, then the next runs, the first due within the hour with a live countdown, and a paused job" src="docs/screenshots/manager-light.png">
 </picture>
 
 Write a prompt, pick a folder and say when ("weekdays 9am", "every 2h", `0 9 * * 1-5`). At that time Agent Scheduler starts omp in a background **Scheduled runs** session, watches it, and records how the run ended. Your focus never moves. The **Agent Scheduler** widget, toasts and desktop notifications tell you when something needs you or fails, and every run keeps its session so you can open it and carry on.
@@ -23,7 +23,7 @@ A job can also wait for something worth doing: new commits on a branch, working 
 
 ## Install
 
-Built and tested on Tern 1.0.7. Runs on macOS or Linux (not Windows yet) and needs [omp](https://github.com/can1357/oh-my-pi). On Linux, desktop notifications use `notify-send` (libnotify).
+Built and tested on Tern 1.0.8. Runs on macOS or Linux (not Windows yet) and needs [omp](https://github.com/can1357/oh-my-pi). On Linux, desktop notifications use `notify-send` (libnotify).
 
 > [!IMPORTANT]
 > Jobs run while Tern's session service is running. While Agent Scheduler is installed, that service doesn't stop on its own, even after you close every window. After a restart nothing runs until you open Tern, unless **Start at login** is on in Tern's **Settings › Sessions**. A sleeping computer runs nothing, unless **Keep awake during runs** holds it awake for runs already in progress. Missed runs then follow each job's **If your Mac was asleep** setting.
@@ -41,11 +41,18 @@ With no jobs yet, the manager offers three examples to start from; Enter opens o
 
 To see the scheduler in Tern's widget bar, open the palette's **Edit widgets…** and add **Agent Scheduler** (`tern-agent-scheduler/status`). It shows the next run, runs in progress, and runs that need you or failed; click it to open the manager, or the run that needs you. If your bar has **Plugin segments**, the same status also shows there.
 
-Hover the widget for its card: runs that need you, runs in progress, unseen failures and the next three runs, each with buttons to open or stop a run, mark a failure seen, or run a job now.
+Hover the widget for its card. It groups what's happening under four headings, each with a count:
+
+- **Needs you:** runs waiting for you, and for how long.
+- **Running:** runs in progress, each with a bar of how much of its time limit it has used. The row turns amber past 80%.
+- **Next up:** the next three runs.
+- **Recent:** unseen failures, then a strip of recent outcomes for each of the three jobs that ran last. Green is ok, red failed, amber skipped or missed, and grey stopped; failures also stand tallest and skipped runs lowest.
+
+Needs you and Running list at most three runs, and the heading counts them all. Buttons open or stop a run, mark a failure seen, or run a job now. Click a row's name to open its run, or to open its job in a new manager tab, on the host whose card it is.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/widget-card-dark.png">
-  <img width="325" alt="The Agent Scheduler widget's hover card above the widget bar: a running docs-link-check with Open and Stop, a failed nightly-tests with Open and Seen, and the next three runs with Run now" src="docs/screenshots/widget-card-light.png">
+  <img width="325" alt="The Agent Scheduler widget's hover card above the widget bar: a running docs-link-check with its progress against the time limit, Open and Stop; the next three runs with Run now; and recent results, a failed nightly-tests with Open and Seen, then each job's latest result above a strip of its recent runs" src="docs/screenshots/widget-card-light.png">
 </picture>
 
 ## Create a job
@@ -59,7 +66,7 @@ The folder starts as the focused pane's directory.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/new-job-dark.png">
-  <img alt="The New job form: name, prompt, a schedule typed as &quot;every friday 4pm&quot; with a preview of the next runs, folder and role" src="docs/screenshots/new-job-light.png">
+  <img alt="The New job form: name, prompt, a schedule typed as &quot;every friday 4pm&quot; with a preview of the next runs, Only when, what to do if the Mac was asleep, folder and role, with the Safety settings below" src="docs/screenshots/new-job-light.png">
 </picture>
 
 | Field | What it sets |
@@ -123,11 +130,13 @@ The default **Timeline** lists:
 
 New results fade three seconds after you open the manager. Press `s` or click **Mark all seen** to clear them sooner. A failure marker stays on the job until its next success.
 
-At 150 columns or wider, the selected job's details sit beside the list; Enter moves to its runs and Escape returns to the jobs. In narrower panes, Enter opens the details full-width.
+At 150 columns or wider, the selected job's details sit beside the list; Enter moves to its runs and Escape returns to the jobs. In narrower panes, Enter opens the details full-width. Each window, phone or web tab showing the manager fits it to its own width: a narrow one puts the details under the list and shortens rows to the job's name and time.
+
+A next run less than an hour away counts down live, and every other time in the manager is redrawn each minute.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/job-details-dark.png">
-  <img alt="A wide manager with the timeline on the left and the selected job's details on the right: run totals (runs, succeeded, failed, missed), its latest result, schedule, folder, role and prompt, and one line per run with its outcome, duration and cost" src="docs/screenshots/job-details-light.png">
+  <img alt="A wide manager with the timeline on the left and the selected job's details on the right: run totals (runs, succeeded, failed, missed), its latest result, schedule, folder, role and prompt, and one line per run with its outcome, model, summary, duration and cost" src="docs/screenshots/job-details-light.png">
 </picture>
 
 Job details show the run totals (runs, succeeded, failed and missed, counted separately), the latest result, the job's settings and prompt, and one line per recent run with its outcome, duration and cost.
@@ -149,6 +158,10 @@ Job details show the run totals (runs, succeeded, failed and missed, counted sep
 | `,` | Settings |
 | `?` | Help: every key, and when jobs run |
 
+Text fields in the job form and in Settings open in a card and edit like any text field: click to place the caret, drag or `shift`+arrows to select, copy and cut, and `cmd+z` (`ctrl+z` on a PC keyboard) to undo. On a phone, autocorrect and dictation work in them too.
+
+Right-click a job, result or run, or long-press it on a phone or tablet, for a menu of the same actions with their keys: Open, Open run, Stop run, Run now, Edit, Pause or Resume, Duplicate, Check conditions, Open prompt file and Delete. A run in a job's details offers Open run (or Resume run), its last message and Stop run. Choosing Delete arms it, as the first `d` does; choose Confirm delete to delete.
+
 From anywhere in Tern, the palette has these **Agent Scheduler** commands. The Files pane's toolbar has a timer button that starts a new job in the folder it shows.
 
 | Palette command | Apple keyboard | PC keymap |
@@ -167,7 +180,7 @@ On the PC keymap (Linux, or macOS with **Use PC shortcuts**), Tern's own actions
 
 ### Settings
 
-Press `,` in the manager, or pick **Agent Scheduler: Settings** in the palette.
+Press `,` in the manager, or pick **Agent Scheduler: Settings** in the palette. Settings fills the manager's pane; `esc` or **Close** goes back.
 
 | Section | What's there |
 | --- | --- |
@@ -201,6 +214,8 @@ Scripts, CI jobs and other agents can create a job by dropping a JSON request fi
 
 As with Carly, the job is active immediately with your default approval. [docs/script-api.md](docs/script-api.md) has a complete shell example, every field, the reply format and the file naming rules.
 
+Request files are only for scripts creating jobs: `script_create` is the one kind applied. Tern windows talk to Agent Scheduler directly.
+
 ## Good to know
 
 - **Tern's session service keeps running while Agent Scheduler is installed,** so jobs keep running, and runs that need you are still noticed, after you close every Tern window. It stops on its own again once you turn Agent Scheduler off or uninstall it.
@@ -218,6 +233,8 @@ As with Carly, the job is active immediately with your default approval. [docs/s
 ## Your data
 
 Jobs, prompts and run history live in Tern's plugin data folder (**Settings › Setup › Data folder**): `~/Library/Application Support/Tern/plugin-data/tern-agent-scheduler/` on macOS, `~/.local/state/tern/plugin-data/tern-agent-scheduler/` on Linux. If its files are ever damaged, the manager offers **Start fresh**, which moves them into the folder's `backups/`.
+
+`intents/` and `replies/` hold script requests and their answers ([From a script](#from-a-script)). Any other kind of request there, such as one a window running an older version left during an update, is deleted without being applied.
 
 `meta.json` in the data folder records which version of Agent Scheduler last used it; **Settings › Setup › Version** shows the one you're running. When you update, the new version copies your jobs, settings, run history and prompts into `backups/<previous version>-<time>/` as it starts (`unknown` for data from 0.12.3 or older). The three newest backups are kept.
 

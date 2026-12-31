@@ -69,4 +69,4 @@ Read the reply right away. Replies are cleaned up by an hourly pass, between one
 - Name request files `<digits>-<letters and digits>-<digits>.json`; they're applied in name order, and files with other names are ignored.
 - Write them under another name first and rename them into place, as above, so a half-written file is never read.
 - Files over 16 KiB are deleted without a reply, and so is a file that still isn't valid JSON after a minute.
-- These are dropped without a reply: a request without a valid `reply`, and one whose `format` isn't `1` or whose `kind` isn't one Agent Scheduler knows.
+- These are dropped without a reply: a request without a valid `reply`, and one whose `format` isn't `1` or whose `kind` isn't `script_create`.

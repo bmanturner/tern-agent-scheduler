@@ -1,4 +1,5 @@
-PASS settings layer: no lead, five sections, segmented controls, key legend
+PASS settings page: a prefs page in main, nothing in the layer, five sections, segmented controls, key legend in the dock
+PASS every 0.14 Settings row keeps its id, section, order and label
 PASS rejected text stays editing with a warning; Esc cancels and clears
 PASS reset restores the default
 PASS segmented rows: Right selects next, Left stops at the start, Enter wraps

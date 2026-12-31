@@ -12,4 +12,9 @@ PASS with no answer in 10 s the host posts the notice itself, once
 PASS with no window attached the host posts the notice at once, once
 PASS run.notified from 0.12.4 keeps a run in flight from being notified again
 PASS a click shows the run's pane, resumes the run, or opens the manager
+PASS a failed run's pane losing its mark in Tern marks the run seen and takes its notification back, once
+PASS the mark this window clears itself after Seen comes back as an event that does nothing
+PASS an unrelated pane losing its mark does nothing
+PASS a needs-you run's pane losing its mark takes back its notification only; the run still needs you
+PASS another host's run pane losing its mark does nothing
 PASS no errors

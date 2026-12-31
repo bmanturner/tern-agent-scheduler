@@ -1896,9 +1896,7 @@ local function sweep_images()
 		local prefix = dir .. "/"
 		for line in tostring(r.stdout):gmatch("[^\n]+") do
 			if line:sub(1, #prefix) == prefix and not referenced[line] then
-				pcall(function()
-					T().fs.remove(line)
-				end)
+				store.remove(line)
 			end
 		end
 	end)
@@ -2492,12 +2490,12 @@ end
 setup_rows = function(): { SetupRow }
 	local f = bins.found()
 	local rows: { SetupRow } = {}
-	local tern_ok = f.tern ~= nil and version_at_least(f.tern_version or "", 1, 0, 7)
+	local tern_ok = f.tern ~= nil and version_at_least(f.tern_version or "", 1, 0, 8)
 	table.insert(rows, {
 		id = "tern",
 		label = "Tern version",
 		ok = tern_ok,
-		text = tern_ok and (f.tern_version or "") or "Agent Scheduler is built and tested on Tern 1.0.7. Update Tern.",
+		text = tern_ok and (f.tern_version or "") or "Agent Scheduler is built and tested on Tern 1.0.8. Update Tern.",
 	})
 	table.insert(rows, {
 		id = "omp",
@@ -2600,15 +2598,22 @@ end
 function runner.check_setup(cb: ({ SetupRow }) -> ())
 	local settings = jobs.settings()
 	local probe = "probe.txt"
-	local wrote = store.write_text(probe, tostring(wall()))
-	S.data_probe = wrote and store.read_text(probe, 64) ~= nil
-	store.remove(probe)
-	bins.resolve(settings, function(b)
-		local function finish()
+	local probe_left = 2 -- the probe's write, and bins and roles
+	local function finish()
+		probe_left -= 1
+		if probe_left == 0 then
 			check_login(function()
 				cb(setup_rows())
 			end)
 		end
+	end
+	-- read back once on disk (the store answers from memory until then)
+	store.write_text(probe, tostring(wall()), function(wrote)
+		S.data_probe = wrote and store.read_text(probe, 64) ~= nil
+		store.remove(probe)
+		finish()
+	end)
+	bins.resolve(settings, function(b)
 		if b == nil then
 			return finish()
 		end
@@ -2808,6 +2813,9 @@ function runner.load()
 			S.dirty_runs = {}
 			pcall(jobs.save_state)
 			pcall(publish, wall())
+			-- Writes started here land, but this VM's `:next` callbacks never run: finish what is queued now, so
+			-- nothing is lost and the next VM reads no file mid-write. Tern allows unload 2 s.
+			pcall(store.drain, 1000)
 		end)
 	end)
 	S.last_house = now

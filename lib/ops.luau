@@ -1,11 +1,12 @@
 --!strict
--- lib/ops.luau : the host's operations, one table serving both ways a window reaches the host: plugin messages
--- (`cx.hosts:send`, lib/link.luau on the window side; `ops.listen`) and intent files (lib/intents.luau, which checks
--- a file's format, expiry, reply id and script_create's public fields, then calls `ops.run`).
+-- lib/ops.luau : the host's operations, one table serving both ways to reach the host: a window's plugin messages
+-- (`cx.hosts:send`, lib/link.luau on the window side; `ops.listen`) and a script's intent files (lib/intents.luau,
+-- which checks a file's format, expiry, reply id and script_create's public fields, then calls `ops.run`).
 --
 -- A message is `{v = 1, op = <name>, …fields}`; its reply is always a table: `{ok = true, rev = <snapshot rev>, …}`
--- or `{ok = false, code = <code>, error = <one sentence>}`. Every op answers exactly once, a raise included. An intent
--- file's kind is its op; intents.luau turns the answer into its reply file, or a log line, as before.
+-- or `{ok = false, code = <code>, error = <one sentence>}`. Every op answers exactly once, a raise included. Files
+-- carry only the file kinds (const.INTENT_KINDS: script_create), which messages never run; intents.luau turns the
+-- answer into its reply file.
 local conditions = require("./conditions")
 local const = require("./const")
 local jobs = require("./jobs")
@@ -44,9 +45,6 @@ ops.PROTOCOL = 1
 
 local GENERIC = "Agent Scheduler couldn't do that. Try again."
 local NOT_RUNNING = "Agent Scheduler couldn't start on this computer. Check Settings › Setup."
-
--- Kinds only the file channel takes: script_create is the public file API (docs/script-api.md).
-local FILE_ONLY: { [string]: boolean } = { script_create = true }
 
 -- The order a job's field errors are reported in, as the manager form lists them.
 local FIELD_ORDER = {
@@ -688,7 +686,8 @@ function ops.run(op: string, p: { [string]: any }, origin: Origin, respond: Resp
 		end
 	end
 	local fn = OPS[op]
-	if fn == nil or (origin.via == "message" and FILE_ONLY[op]) then
+	-- each op has one transport: the file kinds (the public script API, docs/script-api.md) by file, the rest by message
+	if fn == nil or (const.INTENT_KINDS[op] == true) ~= (origin.via == "file") then
 		return once(fail("unknown_op", "Agent Scheduler here doesn't know that request. Update it."))
 	end
 	local ok, err = pcall(fn, p, origin, once, h)

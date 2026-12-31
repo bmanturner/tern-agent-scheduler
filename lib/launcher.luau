@@ -356,16 +356,17 @@ function launcher.overlay(approval: string, allows: { roles.ProjectAllow }?): st
 	return table.concat(lines, "\n") .. "\n"
 end
 
--- Writes prompt.md, preamble.md, omp.yml into the run dir; `allows` as for launcher.overlay. ok, err.
-function launcher.write_files(req: LaunchRequest, allows: { roles.ProjectAllow }?): (boolean, string?)
+-- Writes prompt.md, preamble.md, omp.yml into the run dir; `allows` as for launcher.overlay. done(ok, err) once they
+-- are all on disk (omp reads them as it starts), or at the first failure.
+function launcher.write_files(req: LaunchRequest, allows: { roles.ProjectAllow }?, done: (boolean, string?) -> ())
 	local data = store.root()
 	if validate.unsafe_path(data) then
-		return false, "Tern's data folder path contains a character the launcher can't pass safely."
+		return done(false, "Tern's data folder path contains a character the launcher can't pass safely.")
 	end
 	local cwd = tostring(field(req, "cwd") or "")
 	if cwd == "" or cwd:find("%c") ~= nil then
 		-- cwd is only ever a `--cwd` argv element (no shell); only the data root and omp path reach shell text
-		return false, "The folder name has characters Agent Scheduler can't pass safely."
+		return done(false, "The folder name has characters Agent Scheduler can't pass safely.")
 	end
 	local rel = launcher.run_dir_rel(req)
 	store.mkdirs(rel)
@@ -377,14 +378,24 @@ function launcher.write_files(req: LaunchRequest, allows: { roles.ProjectAllow }
 	if req.context ~= nil and #req.context > 0 then
 		table.insert(files, { "trigger.md", launcher.trigger_md(req) })
 	end
+	local left, ended = #files, false
 	for _, f in ipairs(files) do
-		local ok, err = store.write_text(rel .. "/" .. f[1], f[2])
-		if not ok then
-			return false, tostring(err)
-		end
+		store.write_text(rel .. "/" .. f[1], f[2], function(ok, err)
+			left -= 1
+			if ended then
+				return
+			end
+			if not ok then
+				ended = true
+				return done(false, tostring(err))
+			end
+			if left == 0 then
+				ended = true
+				req.run.overlay = true
+				done(true, nil)
+			end
+		end)
 	end
-	req.run.overlay = true
-	return true, nil
 end
 
 -- ---------- process helpers ----------
@@ -708,12 +719,13 @@ local function pump()
 	launcher.pin_session(req)
 	launcher.stage_images(req, function()
 		project_allows(req, function(allows)
-			local okw, werr = launcher.write_files(req, allows)
-			if not okw then
-				reply(nil, { code = "data_unwritable", text = tostring(werr) })
-				return release()
-			end
-			attempt(1)
+			launcher.write_files(req, allows, function(okw, werr)
+				if not okw then
+					reply(nil, { code = "data_unwritable", text = tostring(werr) })
+					return release()
+				end
+				attempt(1)
+			end)
 		end)
 	end)
 end

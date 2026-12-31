@@ -1,0 +1,25 @@
+# Remote host: a job on the loopback host "devbox" shows under devbox in Run a job now, and its blocked run toasts
+# naming devbox. The loopback starts with this package already loaded, so devbox runs its host half too (both share
+# this run's data folder).
+ready
+run "sleep 1" done
+remote loopback can@devbox
+carly lua "return await(plugins['tern-agent-scheduler'].job_add{name='Nightly', prompt='Review the repo for open TODOs', when='manual', folder='/tmp', host='devbox'})"
+carly last "host = \"devbox\""
+carly close
+# The window's 5 s refresh has to see devbox's job before the picker lists it.
+wait 6000
+plugins run plugin.tern-agent-scheduler.run-job-now
+expect-node "#pick .ck-item"
+shot picker-devbox
+picker enter
+wait 300
+shot run-starting
+# devbox's host half runs on a daemon, in real time, while `wait` moves this window's virtual time on at once: a
+# `wait` here would spend the window's refreshes before devbox records the blocked run (no omp here), and would age
+# the toast out. So wait in real time until devbox published it; expect-node then runs the window's timers until
+# its refresh brings the toast. Later, this machine's host half also lists the run, from the data folder the two
+# share, as "Nightly is blocked": the shot shows the first toast, the one naming devbox.
+run "F=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler/snapshot.json; for i in $(seq 50); do grep -qs '\"blocked\"' $F && break; sleep 0.2; done" done
+expect-node ".toast.err"
+shot run-blocked

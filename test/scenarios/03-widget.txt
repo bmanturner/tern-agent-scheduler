@@ -14,3 +14,24 @@ shot widget-bar
 widgets card tern-agent-scheduler/status
 expect-node ".wgc"
 shot widget-card
+# Looking at a run's pane in Tern marks the run seen. A failed run is added to the ledger with this terminal as its
+# pane (Carly reads the pane id; the hermetic run has no session daemon, so no real run gets a pane), then a bell
+# marks the pane and Tern's inbox clears it: the window answers `pane_alert_changed` with `ack_failed`, and the
+# host publishes the run as seen. The echoes print `''` so `expect` can't match the typed command line.
+tab 1
+carly lua "local f = cx.session:focused() await(tern.fs.write(cx.session:pane(f).cwd .. '/pane-id', tostring(f))) return f"
+carly close
+run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; mkdir -p $D/ledger; P=$(cat pane-id); rm pane-id; T=$(date +%s); echo '{\"run_id\":\"r_seenchk1_'$T'_aaaa\",\"job_id\":\"j_seenchk1\",\"job_name\":\"Seen check\",\"state\":\"failed\",\"reason_code\":\"exit_nonzero\",\"created\":'$((T-120))',\"ended\":'$((T-60))',\"block\":\"'$P'\"}' > $D/ledger/j_seenchk1.jsonl" done
+# The host reads the ledger on load; the window's next refresh then caches the run.
+plugins load {{REPO}}
+run "F=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler/snapshot.json; for i in $(seq 50); do grep -qs r_seenchk1 $F && echo SNAP-''HAS && break; sleep 0.2; done" done
+expect "SNAP-HAS"
+wait 6000
+window-focus off
+alert bell
+window-focus on
+inbox clear
+# A host pump publishes it within this wait; a shell loop waiting in real time instead doesn't see it.
+wait 3000
+run "grep -qs 'acked.:true' $HOME/tmp/tern-plugins-load/data/tern-agent-scheduler/snapshot.json && echo ACKED-''YES" done
+expect "ACKED-YES"

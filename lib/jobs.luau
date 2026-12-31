@@ -699,12 +699,6 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 	if not ok or norm == nil then
 		return nil, errs
 	end
-	if prompt ~= nil then
-		local wok = store.write_text(prompt_rel(id), prompt)
-		if not wok then
-			return nil, { prompt = "Couldn't save the prompt. Check the data folder." }
-		end
-	end
 	local st = jobs.state(id)
 	local before_job = copy_table(job)
 	local before_state = copy_table(st)
@@ -802,7 +796,18 @@ function jobs.delete(id: string, now: number): boolean
 	local prompt = jobs.prompt(id) or ""
 	-- The deletion time is in the name (tern.fs has no mtime) so housekeeping can age it out.
 	local trash = string.format("trash/%d-%s.md", now, id)
-	store.write_text(trash, prompt)
+	-- the prompt file goes once its copy in trash/ is on disk, unless the delete was undone meanwhile
+	store.write_text(trash, prompt, function(ok)
+		local d = deleted
+		if d == nil or d.trash ~= trash then
+			return
+		end
+		if ok then
+			store.remove(prompt_rel(id))
+		else
+			pcall((tern :: any).log.warn, "jobs: couldn't keep the deleted prompt in trash/; its prompt file stays", id)
+		end
+	end)
 	table.remove(job_list, i)
 	if not save_jobs() then
 		table.insert(job_list, i, job)
@@ -818,7 +823,6 @@ function jobs.delete(id: string, now: number): boolean
 		end
 	end
 	ledger.hide_job(id)
-	store.remove(prompt_rel(id))
 	jobs.save_state()
 	pcall(function()
 		(tern :: any).timer((const.UNDO_DELETE_S + 1) * 1000, function()
@@ -851,7 +855,12 @@ function jobs.undo_delete(now: number): Job?
 	if find_index(job.id) ~= nil then
 		return nil
 	end
-	store.write_text(prompt_rel(job.id), d.prompt)
+	-- trash/ keeps the text until the prompt file is back on disk
+	store.write_text(prompt_rel(job.id), d.prompt, function(ok)
+		if ok and find_index(job.id) ~= nil then
+			store.remove(d.trash)
+		end
+	end)
 	table.insert(job_list, job)
 	if not save_jobs() then
 		table.remove(job_list)
@@ -860,7 +869,6 @@ function jobs.undo_delete(now: number): Job?
 		return nil
 	end
 	deleted = nil
-	store.remove(d.trash)
 	state_tbl[job.id] = d.state or fresh_state(now)
 	arm(job, now)
 	ledger.restore_job(job.id)
@@ -935,22 +943,29 @@ function jobs.delete_invalid(id: string): boolean
 end
 
 -- Fresh start after damaged data (EN §2.2.4): the damaged files move to a new backups/ folder, then everything
--- reloads. Data saved by a newer Agent Scheduler is never touched. False when a file couldn't be moved.
-function jobs.start_fresh(now: number): boolean
+-- reloads. Data saved by a newer Agent Scheduler is never touched. done(false) when there was nothing to move or a
+-- file couldn't be moved; it runs once the copies are on disk and the data reloaded.
+function jobs.start_fresh(now: number, done: (boolean) -> ())
 	local names = store.blocked_names("damaged")
 	if #names == 0 or store.health() == "newer" then
-		return false
+		return done(false)
 	end
 	local dir = meta.new_backup(meta.running().version, now)
-	local moved = true
+	local moved, left = true, #names
 	for _, name in ipairs(names) do
-		moved = store.start_fresh(name, dir) and moved
+		store.start_fresh(name, dir, function(ok)
+			moved = ok and moved
+			left -= 1
+			if left > 0 then
+				return
+			end
+			if moved then
+				meta.prune(dir)
+			end
+			jobs.load(now)
+			done(moved)
+		end)
 	end
-	if moved then
-		meta.prune(dir)
-	end
-	jobs.load(now)
-	return moved
 end
 
 return jobs

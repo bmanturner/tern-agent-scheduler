@@ -173,21 +173,23 @@ local function data_files(): { string }
 end
 
 -- Copies data file `rel` into backup folder `dir`. tern.fs reads only regular files up to a size; any other file is
--- copied by /bin/cp (argv only, no shell). cb(ok), now or later.
+-- copied by /bin/cp (argv only, no shell). cb(ok) once the copy is on disk.
 local function copy_file(rel: string, dir: string, cb: (boolean) -> ())
 	local to = dir .. "/" .. rel
-	if store.copy(rel, to, const.BACKUP_FILE_MAX) then
-		return cb(true)
-	end
-	store.mkdirs(to:match("^(.*)/[^/]*$") or dir)
-	local started = pcall(function()
-		T().process.run({ "/bin/cp", store.path(rel), store.path(to) }, { timeout_ms = 30000 }, function(r: any)
-			cb(r.status == 0 and r.timed_out ~= true)
+	store.copy(rel, to, const.BACKUP_FILE_MAX, function(copied)
+		if copied then
+			return cb(true)
+		end
+		store.mkdirs(to:match("^(.*)/[^/]*$") or dir)
+		local started = pcall(function()
+			T().process.run({ "/bin/cp", store.path(rel), store.path(to) }, { timeout_ms = 30000 }, function(r: any)
+				cb(r.status == 0 and r.timed_out ~= true)
+			end)
 		end)
+		if not started then
+			cb(false)
+		end
 	end)
-	if not started then
-		cb(false)
-	end
 end
 
 -- Copies `files` into a new backups/<label>-<unix>/, a few per timer tick so no host call runs long, then keeps the

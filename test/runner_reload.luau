@@ -49,6 +49,7 @@ jobs.save_state()
 print("PASS phase 1 set up: 2 running, 1 lost launch, 1 stale slot")
 
 -- the daemon restarts after 5 minutes: timers are gone, the restarted pane is a bare login shell
+fake.settle() -- writes already started land
 fake.events = {}
 fake.jump_wall(300)
 local lost_block_id

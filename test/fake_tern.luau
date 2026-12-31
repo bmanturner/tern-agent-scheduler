@@ -33,7 +33,7 @@ fake.live_panes = {} -- pane ids (strings) reported by tern.pane.list()
 -- Open windows' keys; the first is the "first window" commands without --window act on. Sessions carry `window`.
 fake.windows = { "" }
 fake.installed = {
-	[fake.tern_bin] = "tern 1.0.7 (test)\n",
+	[fake.tern_bin] = "tern 1.0.8 (test)\n",
 	[fake.omp_bin] = "omp/18.9.1\n",
 }
 fake.children = {} -- every child tern.process.spawn returned, oldest first
@@ -331,7 +331,50 @@ function json.decode(text)
 	return v
 end
 
+-- ---------- awaitables ----------
+local awaitable_seq = 0
+-- An Awaitable and its resolve(result, err); callbacks run on a later fake event with `cx`. Like Tern's, it is a
+-- userdata (type(aw) == "userdata"), so code may only call its methods.
+local function awaitable(kind, cx)
+	awaitable_seq += 1
+	local aw = { kind = kind, id = awaitable_seq }
+	local ud = newproxy(true)
+	getmetatable(ud).__index = aw
+	local settled, res, er = false, nil, nil
+	local waiting = {}
+	local function deliver(fn)
+		fake.at(0, function()
+			fn(res, er, cx)
+		end)
+	end
+	function aw.next(_self, fn)
+		if settled then
+			deliver(fn)
+		else
+			table.insert(waiting, fn)
+		end
+	end
+	local function resolve(r, e)
+		if settled then
+			return
+		end
+		settled, res, er = true, r, e
+		for _, fn in ipairs(waiting) do
+			deliver(fn)
+		end
+		waiting = {}
+	end
+	return ud, resolve
+end
+
 -- ---------- fs ----------
+-- tern.fs.write and tern.fs.remove are off-thread in Tern: they return an Awaitable and change the files only when
+-- it settles, on a later fake event (fake.fs_delay[path] ms later, else fake.fs_latency ms), so a reader that relies
+-- on an unsettled write sees the old file. fake.fs_fail[path] = "<reason>" fails that path's writes and removes.
+fake.fs_delay = {}
+fake.fs_latency = 0
+fake.fs_fail = {}
+fake.fs_inflight = 0 -- writes and removes not settled yet
 local function dirname(p)
 	return p:match("^(.*)/[^/]*$") or ""
 end
@@ -353,12 +396,32 @@ function fs.read(path, max)
 	end
 	return t
 end
+local function off_thread(kind, path, apply)
+	local aw, resolve = awaitable(kind, nil)
+	fake.fs_inflight += 1
+	fake.at(fake.fs_delay[path] or fake.fs_latency, function()
+		fake.fs_inflight -= 1
+		local why = fake.fs_fail[path] or apply()
+		if why ~= nil then
+			resolve(nil, string.format("%s %s: %s", kind, path, why))
+		else
+			resolve(nil, nil)
+		end
+	end)
+	return aw
+end
 function fs.write(path, text)
-	local d = dirname(path)
-	if d ~= "" and not fake.dirs[d] then
-		error("tern.fs.write " .. path .. ": No such file or directory")
-	end
-	fake.files[path] = text
+	return off_thread("tern.fs.write", path, function()
+		local d = dirname(path)
+		if d ~= "" and not fake.dirs[d] then
+			return "No such file or directory (os error 2)"
+		end
+		if fake.dirs[path] then
+			return "Is a directory (os error 21)"
+		end
+		fake.files[path] = text
+		return nil
+	end)
 end
 function fs.list(path)
 	if not fake.dirs[path] then
@@ -390,7 +453,7 @@ end
 function fs.mkdir(path)
 	mkdirs(path)
 end
-function fs.remove(path)
+local function remove_now(path)
 	fake.files[path] = nil
 	fake.dirs[path] = nil
 	local prefix = path .. "/"
@@ -402,6 +465,24 @@ function fs.remove(path)
 	for p in pairs(fake.dirs) do
 		if p:sub(1, #prefix) == prefix then
 			fake.dirs[p] = nil
+		end
+	end
+end
+function fs.remove(path)
+	return off_thread("tern.fs.remove", path, function()
+		if fake.files[path] == nil and not fake.dirs[path] then
+			return "No such file or directory (os error 2)"
+		end
+		remove_now(path)
+		return nil
+	end)
+end
+-- Settles every write and remove in flight (and what their callbacks start), with no clock movement.
+function fake.settle()
+	for _ = 1, 50 do
+		fake.advance(0)
+		if fake.fs_inflight == 0 then
+			return
 		end
 	end
 end
@@ -842,6 +923,15 @@ local function respond(argv, opts)
 		return ok(fake.roles_json)
 	elseif key == "test" then
 		return { status = fake.dirs[argv[3]] and 0 or 1, stdout = "", stderr = "", timed_out = false }
+	elseif key == "mv" then
+		-- `/bin/mv -f FROM TO`: a rename
+		local from, to = argv[#argv - 1], argv[#argv]
+		local t = fake.files[from]
+		if t == nil or not fake.dirs[dirname(to)] then
+			return { status = 1, stdout = "", stderr = "mv: No such file or directory", timed_out = false }
+		end
+		fake.files[from], fake.files[to] = nil, t
+		return ok("")
 	elseif key == "tail" then
 		local f = fake.files[argv[4]]
 		if f == nil then
@@ -1309,40 +1399,6 @@ fake.send_errors = {
 	unreachable = "the host isn't connected",
 	timeout = "send timed out",
 }
-local awaitable_seq = 0
--- An Awaitable and its resolve(result, err); callbacks run on a later fake event with `cx`. Like Tern's, it is a
--- userdata (type(aw) == "userdata"), so code may only call its methods.
-local function awaitable(kind, cx)
-	awaitable_seq += 1
-	local aw = { kind = kind, id = awaitable_seq }
-	local ud = newproxy(true)
-	getmetatable(ud).__index = aw
-	local settled, res, er = false, nil, nil
-	local waiting = {}
-	local function deliver(fn)
-		fake.at(0, function()
-			fn(res, er, cx)
-		end)
-	end
-	function aw.next(_self, fn)
-		if settled then
-			deliver(fn)
-		else
-			table.insert(waiting, fn)
-		end
-	end
-	local function resolve(r, e)
-		if settled then
-			return
-		end
-		settled, res, er = true, r, e
-		for _, fn in ipairs(waiting) do
-			deliver(fn)
-		end
-		waiting = {}
-	end
-	return ud, resolve
-end
 local function json_copy(v)
 	if v == nil then
 		return nil
@@ -1496,6 +1552,16 @@ function fake.message(data, opts)
 	end
 	during = false
 	return value
+end
+
+-- ---------- ManagerInput: native-editing events as Tern sends them to a block ----------
+-- Recorded from a headless Tern typing into the manager's field card: an `edit` carries id, from, to, text, cursor,
+-- len (UTF-16) and the region tag `sf`; an `undo` only id and `sf`. Typing, Enter, Tab and Esc arrive as keys.
+function fake.edit_event(id, from, to, text, cursor, len)
+	return { ev = "edit", id = id, from = from, to = to, text = text, cursor = cursor, len = len, sf = "p" }
+end
+function fake.undo_event(id)
+	return { ev = "undo", id = id, sf = "p" }
 end
 
 function fake.calls_of(key)

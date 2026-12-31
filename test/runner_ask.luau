@@ -245,6 +245,7 @@ print("PASS Limits count AI check spend")
 -- 7. the dry run calls the model and records nothing
 local dj = jobs.create({ name = "dry", prompt = "x", when = "manual", cwd = "/home/u/proj", only_when = { ask = { prompt = QUESTION } } }, "do it", "user", os.time())
 jobs.save_state()
+fake.settle()
 local state7 = fake.read("/d/state.json")
 local rows7 = #rows(dj)
 local before7 = omp_calls()

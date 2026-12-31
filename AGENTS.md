@@ -2,10 +2,11 @@
 
 ## Tern version
 
-The plugin states one Tern version: the one it was most recently built and tested on. There is no separate minimum version, and code and docs carry no notes about how older Tern versions behaved. When you build and test against a newer Tern, update all of these to that version together:
+The plugin states one Tern version: the one it was most recently built and tested on. It is also the minimum: Tern refuses to load the plugin on an older release. Code and docs carry no notes about how older Tern versions behaved. When you build and test against a newer Tern, update all of these to that version together:
 
+- `plugin.toml`, `min_tern_version`.
 - `README.md`, the "Built and tested on Tern X" line under Install.
-- `lib/runner.luau`, `setup_rows`: the `version_at_least` check on the Tern row and its "built and tested on" message. Settings › Setup flags any older Tern.
+- `lib/runner.luau`, `setup_rows`: the `version_at_least` check on the Tern row and its "built and tested on" message. Settings › Setup flags an older `tern` command-line tool than the one running the plugin.
 - `test/fake_tern.luau` and `test/runner_io.luau`: the fake `tern --version` output, so the tests run as the tested version.
 - `tern.d.luau`: regenerate with `tern plugin types .`.
 
@@ -23,7 +24,7 @@ Then run `bun run test`, and name the version in the next `CHANGELOG.md` entry.
 
 ## Public contracts
 
-The `script_create` intent and its reply ([docs/script-api.md](docs/script-api.md), summarised in the README's "From a script") are a public API that scripts and other agents depend on. Add fields only as optional ones, never rename or remove a field or change what one means, and bump `format` only for a breaking change. `carly_create` and the other intent kinds are internal and may change freely.
+The `script_create` intent and its reply ([docs/script-api.md](docs/script-api.md), summarised in the README's "From a script") are a public API that scripts and other agents depend on. Add fields only as optional ones, never rename or remove a field or change what one means, and bump `format` only for a breaking change. It is the only kind the file channel accepts. Windows talk to the host half with plugin messages (`lib/ops.luau`); those ops, Carly's internals and saved manager state are internal and may change, but keep saved state and manager args readable by the previous release.
 
 ## Window budget
 

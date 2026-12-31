@@ -36,6 +36,14 @@ if not okb then
 	tern.log.debug("tern-agent-scheduler: no budget event")
 end
 
+-- A pane lost its unread mark: looking at a run's pane in Tern marks the run seen.
+tern.on("pane_alert_changed", function(ev: PaneAlertChangedEvent, cx: WindowCx)
+	local ok, err = pcall(status.alert_changed, ev, cx)
+	if not ok then
+		tern.log.warn("tern-agent-scheduler: pane alert", err)
+	end
+end)
+
 commands.register()
 status.register()
 if tern.carly then

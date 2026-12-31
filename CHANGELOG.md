@@ -2,6 +2,33 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.15.0 (2026-12-31)
+
+Built and tested on Tern 1.0.8. **Requires Tern 1.0.8 or later: update Tern first.** Tern 1.0.8 and later refuse to load this version on an older Tern and keep the copy you have. Tern 1.0.7 and older can't read that requirement and fail to load Agent Scheduler, so no jobs run until you update Tern.
+
+### Added
+
+- **Text fields edit like the rest of Tern:** click to place the caret, select, copy and cut, delete by word, move across wrapped lines, and undo. On phones, autocorrect and dictation work. With Tern's native composer editing turned off, the keys work as before.
+- A field being edited has **Done** and **Revert** buttons, so you can finish or undo an edit without a keyboard.
+- **Right-click a job, result or run** (or long-press on a touch screen) for its actions: Run now, Edit, Pause, Open run, Stop run and the rest.
+- **The widget card** groups runs under Needs you, Running, Next up and Recent. Each running run shows how much of its time limit it has used, each recent job shows its last results as a strip, and clicking a row opens the job or run.
+- A run due within the hour counts down live, and the manager's other times stay current.
+- Looking at a run's tab in Tern, which clears its unread mark, marks the run seen in Agent Scheduler and takes back its notification. A run that still needs you keeps needing you. This covers runs on this computer; runs on other attached hosts are marked seen on their own computer.
+
+### Changed
+
+- **Settings is a full page** in the manager, with the same settings in the same order. `esc` or **Close** goes back.
+- The manager fits narrow windows, phones and the web tab, and follows Tern's colours and **Increase Contrast** setting.
+- Request files in Agent Scheduler's data folder are only for scripts (`script_create`). Any other kind left by an older version is deleted without being applied.
+
+### Fixed
+
+- A remote host's failures are announced here even when its clock differs from this computer's.
+- Setup problems are listed one per line, and a few labels in the manager no longer run together or get cut off.
+- A script polling for its reply never reads a half-written file.
+- New runs, check scripts and **Open prompt file** wait until their files are on disk before starting.
+- Undoing a prompt change that failed to save restores the previous prompt instead of keeping the new one.
+
 ## 0.14.0 (2026-12-30)
 
 Built and tested on Tern 1.0.7. **Update Agent Scheduler on your other computers too:** windows see and act on a remote host's jobs only when that host runs 0.14 or later; older hosts show as out of date.

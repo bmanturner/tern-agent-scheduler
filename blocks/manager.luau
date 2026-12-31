@@ -2,7 +2,7 @@
 -- The Agent Scheduler manager block (host half): list, detail and form modes plus layer sheets. The views live in
 -- lib/mgr_*.luau; this file owns the lifecycle (init/save/title), mode routing and the runner subscription.
 -- Args: {"list"}, {"settings", <cwd>}, {"new", <cwd or "">, <prompt?>} or {"edit", <cwd>, <job id>, <changes JSON>}: the
--- job's Edit form with a palette or Carly change filled in, unsaved.
+-- job's Edit form with a palette or Carly change filled in, unsaved; {"job", "", <job id>}: that job's details.
 
 local ui = tern.ui
 local C = require("../lib/mgr_common")
@@ -13,33 +13,20 @@ local F = require("../lib/mgr_form")
 local S = require("../lib/mgr_sheets")
 local jobs = require("../lib/jobs")
 local runner = require("../lib/runner")
+local textfield = require("../lib/textfield")
 
 type State = C.State
+
+-- Saved state version `save` writes. 0.14 and earlier wrote none: mode, selected_id, folds and form, which v2 keeps
+-- (0.14 still restores a v2 state); v2 adds the form's editing state (F.snapshot).
+local SAVED_VERSION = 2
 
 local function pane_id(cx: BlockCx): string
 	return string.format("%.0f", cx.pane)
 end
 
-local function pane_alive(pane: number): boolean
-	for _, info in tern.pane.list() do
-		if info.pane == pane then
-			return true
-		end
-	end
-	return false
-end
-
--- Called by the runner after any change: re-render, or unsubscribe when the pane is gone.
+-- Called by the runner after any change; `unmount` unsubscribes it when the pane closes.
 local function on_change(state: State)
-	local ok, live = pcall(pane_alive, state.cx.pane)
-	if ok and not live then
-		if state.token ~= nil then
-			runner.unsubscribe(state.token)
-			state.token = nil
-		end
-		runner.remove_manager(state.pane_id)
-		return
-	end
 	C.sync_status(state)
 	C.render(state)
 end
@@ -65,8 +52,41 @@ local function saved_folds(v: any): { [string]: boolean }
 	return out
 end
 
+local function build_view(state: State): BlockView
+	if state.split_focus and state.cx.cols < C.SPLIT_COLS then
+		state.mode = "detail"
+		state.split_focus = false
+	end
+	-- Settings is a whole page: it takes main and the dock while open.
+	local page, page_dock = S.page(state)
+	if page ~= nil then
+		return { main = page, dock = page_dock }
+	end
+	local main: Node
+	local dock: Node
+	if state.mode == "form" and state.form ~= nil then
+		main, dock = F.view(state)
+	elseif state.mode == "detail" and D.job(state) ~= nil then
+		main, dock = D.view(state)
+	else
+		if state.mode ~= "list" then
+			A.back(state)
+		end
+		main, dock = L.view(state)
+	end
+	local layer = S.layer(state)
+	if layer ~= nil then
+		return { main = main, dock = dock, layer = ui.col({ layer }) }
+	end
+	return { main = main, dock = dock }
+end
+
 local def: BlockDef<State> = {
 	font = "sans",
+	-- Tern's native editing in the text fields (a click places the caret, selection, copy and cut, word deletes,
+	-- wrapped-line ↑/↓, phone autocorrect and dictation) as `edit` events, and ⌃Z/⌘Z as `undo`. With Settings ›
+	-- Terminal › Native composer editing off, a viewer's keys all reach `key` instead, and the key path edits.
+	features = { "edit", "undo" },
 	init = function(cx, args, saved)
 		local s: any = if type(saved) == "table" then saved else {}
 		local state: State = {
@@ -108,6 +128,13 @@ local def: BlockDef<State> = {
 			else
 				C.notice(state, "That job doesn't exist any more.")
 			end
+		elseif saved == nil and args[1] == "job" then
+			local job_id = args[3]
+			if type(job_id) == "string" and jobs.get(job_id) ~= nil then
+				A.open_detail(state, job_id)
+			else
+				C.notice(state, "That job doesn't exist any more.")
+			end
 		elseif s.mode == "detail" and type(s.selected_id) == "string" then
 			A.open_detail(state, s.selected_id)
 		end
@@ -123,6 +150,15 @@ local def: BlockDef<State> = {
 		return state
 	end,
 
+	unmount = function(state, _cx)
+		state.unmounted = true
+		if state.token ~= nil then
+			runner.unsubscribe(state.token)
+			state.token = nil
+		end
+		runner.remove_manager(state.pane_id)
+	end,
+
 	title = function(state)
 		if state.mode == "form" and state.form ~= nil then
 			return "Agent Scheduler › " .. state.form.title
@@ -136,27 +172,10 @@ local def: BlockDef<State> = {
 	end,
 
 	view = function(state, _cx)
-		if state.split_focus and state.cx.cols < C.SPLIT_COLS then
-			state.mode = "detail"
-			state.split_focus = false
-		end
-		local main: Node
-		local dock: Node
-		if state.mode == "form" and state.form ~= nil then
-			main, dock = F.view(state)
-		elseif state.mode == "detail" and D.job(state) ~= nil then
-			main, dock = D.view(state)
-		else
-			if state.mode ~= "list" then
-				A.back(state)
-			end
-			main, dock = L.view(state)
-		end
-		local layer = S.layer(state)
-		if layer ~= nil then
-			return { main = main, dock = dock, layer = ui.col({ layer }) }
-		end
-		return { main = main, dock = dock }
+		state.field_kind = nil
+		local v = build_view(state)
+		C.follow_field(state)
+		return v
 	end,
 
 	key = function(state, k, _cx)
@@ -185,6 +204,18 @@ local def: BlockDef<State> = {
 		if type(ev.window) == "string" then
 			state.window = ev.window
 		end
+		if ev.ev == "edit" or ev.ev == "undo" then
+			-- Native editing in the text field shown (C.field_card): a Settings row's or the form's.
+			local sheet = state.sheet
+			if sheet ~= nil then
+				if sheet.editing ~= nil and sheet.field ~= nil then
+					textfield.event(sheet.field, ev, false)
+				end
+			elseif state.mode == "form" and state.form ~= nil then
+				F.edit_event(state, ev)
+			end
+			return
+		end
 		if state.sheet ~= nil then
 			S.event(state, ev)
 		elseif state.mode == "form" and state.form ~= nil then
@@ -209,6 +240,7 @@ local def: BlockDef<State> = {
 			selected = state.sel.key
 		end
 		return {
+			sv = SAVED_VERSION,
 			mode = if state.mode == "detail" then "detail" else "list",
 			selected_id = selected,
 			folds = state.folds,

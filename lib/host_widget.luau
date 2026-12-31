@@ -27,10 +27,15 @@ local function warn(...: any)
 	end)
 end
 
+-- The card's ticking part (texts and meters, to the percent), refreshed at the throttled pace; status.card_key is
+-- the rest.
 local function card_text(card: { WidgetCardRow }?): string
 	local parts: { string } = {}
 	for _, row in card or {} do
-		table.insert(parts, row.text)
+		table.insert(parts, row.text or "")
+		if row.meter ~= nil then
+			table.insert(parts, tostring(math.floor(row.meter * 100)))
+		end
 	end
 	return table.concat(parts, "\1")
 end

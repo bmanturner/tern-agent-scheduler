@@ -148,9 +148,7 @@ function T.result(state: any, row: any): Node
 		tern.timer(3000, function()
 			state.seen_pending[stamp] = nil
 			if state.mode ~= "list" or state.sheet ~= nil or jobs.settings().manager_results == "stay" then return end
-			local alive = false
-			for _, p in tern.pane.list() do if p.pane == state.cx.pane then alive = true end end
-			if not alive then return end
+			if state.unmounted then return end
 			seen[stamp] = true
 			-- Keep this visit's rows in place; the next visit starts from this checkpoint.
 			H.clear(checkpoint)

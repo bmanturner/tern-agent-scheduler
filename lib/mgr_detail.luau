@@ -13,6 +13,7 @@ local ledger = require("./ledger")
 local conditions = require("./conditions")
 
 local H = require("./mgr_history")
+local Live = require("./mgr_live")
 local D = {}
 
 type State = C.State
@@ -174,16 +175,15 @@ local function run_item(run: any, now: number, tier: number): Node
 			detail ..= " · " .. not_attached
 		end
 	else
-		detail = run.state
-		if not_attached ~= "" then
-			detail ..= " · " .. not_attached
-		end
+		-- Nothing but the state, which the label already says.
+		detail = not_attached
 	end
 	if run.cond_bypass ~= nil then
-		detail ..= " · ran without checking conditions"
+		detail ..= (if detail ~= "" then " · " else "") .. "ran without checking conditions"
 	end
-	if tier >= 2 and detail ~= "" then
-		table.insert(props.label, ui.span("  " .. string.gsub(run.state, "_", " ") .. " · " .. detail, "muted"))
+	if tier >= 2 then
+		local words = string.gsub(run.state, "_", " ")
+		table.insert(props.label, ui.span("  " .. words .. (if detail ~= "" then " · " .. detail else ""), "muted"))
 	end
 	local value = ""
 	if type(run.started) == "number" and type(run.ended) == "number" then
@@ -191,8 +191,9 @@ local function run_item(run: any, now: number, tier: number): Node
 		if tier >= 3 and (run.state == "finished" or run.state == "failed" or run.state == "timed_out") then
 			value ..= " · " .. C.cost_text(run.cost)
 		end
-	elseif run.state == "needs_input" or run.state == "running" or run.state == "launching" then
-		value = run.state
+	elseif (run.state == "running" or run.state == "needs_input") and type(run.started) == "number" then
+		-- How long it has been going, like a finished run's duration; the label says it's still going.
+		value = C.duration_text(now - run.started)
 	end
 	props.value = { ui.span(value, "num") }
 	return ui.node("item", props)
@@ -336,6 +337,7 @@ function D.hints_text(cols: number): Node
 end
 
 function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, Node)
+	Live.keep_fresh(state)
 	local d = state.detail :: { job_id: string, sel: string?, expanded: string? }
 	local job: any = jobs.get(d.job_id)
 	local js: any = jobs.state(d.job_id)
@@ -367,7 +369,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		local summary = latest.summary or latest.reason or "No summary recorded."
 		if bad then table.insert(children, C.with(ui.badge("Last run failed", "error"), { key = "failed-badge", role = "tas.failure-badge" })) end
 		table.insert(children, ui.node("col", { key = "latest", role = if bad then "tas.latest-failed" else "tas.latest", gap = "xs" }, {
-			ui.text({ ui.span((GLYPH[latest.state] or "·") .. " Latest result · " .. outcome .. " · " .. C.when_text(latest.started or latest.created or latest.slot or now, now), if bad then "error" else "strong") }),
+			ui.text({ ui.span((if GLYPH[latest.state] then GLYPH[latest.state] .. " " else "") .. "Latest result · " .. outcome .. " · " .. C.when_text(latest.started or latest.created or latest.slot or now, now), if bad then "error" else "strong") }),
 			ui.text({ ui.span(summary, if bad then "error" else "muted") }),
 		}))
 	end
@@ -387,7 +389,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	table.insert(children, C.with(ui.rule({ ui.span(label, "muted") }), { key = "run-heading", role = "tas.run-heading" }))
 	local items: { Node } = {}
 	for _, r in runs do
-		local node = run_item(r, now, tier)
+		local node = A.with_menu(run_item(r, now, tier), A.run_menu(state, r))
 		if sel and r.run_id == sel.run_id then node.p.mark = "pick" end
 		table.insert(items, node)
 	end
@@ -579,23 +581,24 @@ function D.event(state: State, ev: UiEvent)
 	elseif kind == "action" then
 		local act = ev.act
 		local value: any = ev.value
+		-- An entry of a run's menu arrives from that run's row: select it first (Tern sends nothing when a menu opens).
+		local sec, key = C.parse_item(ev.id)
+		if sec == "runs" and key ~= nil and d.sel ~= key then
+			d.sel = key
+			d.expanded = nil
+		end
 		if act == "back" then
 			A.back(state)
-		elseif type(value) == "string" then
-			if act == "prompt" then
-				A.edit_prompt(state, value)
-			elseif act == "run" then
-				A.run_now(state, value)
-			elseif act == "check_conditions" then
-				S.check_conditions(state, value)
-			elseif act == "edit" then
-				A.edit(state, value)
-			elseif act == "pause" then
-				A.toggle_pause(state, value)
-			elseif act == "delete" then
-				A.delete(state, value)
-			elseif act == "open_run" then
-				A.open_run(state, value)
+		elseif type(act) == "string" and type(value) == "string" then
+			-- A run's menu: Enter (open it, or show why it never started) and m (its last message) on that run.
+			if act == "run_open" then
+				d.sel = value
+				open_selected(state)
+			elseif act == "run_message" then
+				d.sel = value
+				d.expanded = if d.expanded == value then nil else value
+			else
+				A.row_act(state, act, value)
 			end
 		end
 	end

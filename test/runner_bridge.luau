@@ -77,6 +77,7 @@ local function job(id, name, extra)
 	return j
 end
 local function stored_job(id)
+	fake.settle()
 	for _, j in ipairs(tern.json.decode(fake.files["/d/jobs.json"]).jobs) do
 		if j.id == id then return j end
 	end
@@ -104,7 +105,11 @@ assert(button(dock, "open_data") ~= nil, "Open data folder stays")
 local newer_row = setup_row("data_newer")
 assert(newer_row ~= nil and newer_row.ok == false and newer_row.text == NEWER_COPY, "Setup copy matches the banner")
 assert(setup_row("data").ok ~= false, "the folder itself is fine")
-assert(jobs.start_fresh(os.time()) == false, "start fresh refuses newer data")
+local refused
+jobs.start_fresh(os.time(), function(moved)
+	refused = moved == false
+end)
+assert(refused, "start fresh refuses newer data")
 local saved, why = jobs.set_settings({ max_concurrent = 3 })
 assert(saved == false and why == SAVE_FAILED_COPY, "settings refused: " .. tostring(why))
 assert(jobs.save_state() == false, "state refused")
@@ -192,6 +197,8 @@ local toasts = {}
 state.cx.toast = function(_, level, text, sub) table.insert(toasts, { level = level, text = text, sub = sub }) end
 local t_fresh = os.time()
 A.start_fresh(state)
+assert(#toasts == 0, "no toast before the copies are on disk")
+fake.settle()
 local moved = "/d/backups/0.12.4-" .. t_fresh .. "/"
 assert(files_under(moved) == "jobs.json,jobs.json.bak", "moved: " .. files_under(moved))
 assert(fake.files[moved .. "jobs.json"] == "not json" and fake.files[moved .. "jobs.json.bak"] == "not json either", "bytes kept")
@@ -278,11 +285,11 @@ local function tern_row(version)
 	assert(fake.run_until(function() return rows ~= nil end, 30000, 500), "setup checked")
 	return setup_row("tern", rows)
 end
-local old = tern_row("tern 1.0.6 (test)")
-assert(old.ok == false and old.text == "Agent Scheduler is built and tested on Tern 1.0.7. Update Tern.", "1.0.6: " .. old.text)
-local current = tern_row("tern 1.0.7 (test)")
-assert(current.ok == true and current.text == "tern 1.0.7 (test)", "1.0.7: " .. current.text)
-print("PASS Setup flags Tern 1.0.6 and passes Tern 1.0.7")
+local old = tern_row("tern 1.0.7 (test)")
+assert(old.ok == false and old.text == "Agent Scheduler is built and tested on Tern 1.0.8. Update Tern.", "1.0.7: " .. old.text)
+local current = tern_row("tern 1.0.8 (test)")
+assert(current.ok == true and current.text == "tern 1.0.8 (test)", "1.0.8: " .. current.text)
+print("PASS Setup flags Tern 1.0.7 and passes Tern 1.0.8")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

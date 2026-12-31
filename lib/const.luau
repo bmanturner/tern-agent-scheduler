@@ -79,22 +79,10 @@ local const = {
 	BACKUP_STEP_MS = 20,
 }
 
+-- The kinds an intent file may carry (lib/intents.luau): only scripts use files (docs/script-api.md). Windows send
+-- plugin messages (lib/ops.luau), which never take these kinds.
 const.INTENT_KINDS = {
-	run_now = true,
-	pause = true,
-	resume = true,
-	pause_all = true,
-	resume_all = true,
-	stop_run = true,
-	focus_run = true,
-	open_run = true,
-	roles_request = true,
-	ack_failed = true,
-	notice_ack = true,
-	focus_manager = true,
-	carly_create = true,
 	script_create = true,
-	check_conditions = true,
 } :: { [string]: boolean }
 
 -- Run states (EN §7.2)

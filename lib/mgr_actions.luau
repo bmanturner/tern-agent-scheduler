@@ -8,6 +8,7 @@ local R = require("./mgr_run")
 local const = require("./const")
 local jobs = require("./jobs")
 local runner = require("./runner")
+local store = require("./store")
 local conditions = require("./conditions")
 
 local A = {}
@@ -169,12 +170,15 @@ end
 
 -- "Start fresh" after damaged data: moves the damaged files to the backups folder and reloads (EN §2.2.4).
 function A.start_fresh(state: State)
-	if jobs.start_fresh(C.now()) then
-		runner.changed()
-		C.toast(state, "success", "Started fresh", "The damaged files were moved to the backups folder.")
-	else
-		C.notice(state, "Couldn't start fresh. Open the data folder to check it.")
-	end
+	jobs.start_fresh(C.now(), function(moved)
+		if moved then
+			runner.changed()
+			C.toast(state, "success", "Started fresh", "The damaged files were moved to the backups folder.")
+		else
+			C.notice(state, "Couldn't start fresh. Open the data folder to check it.")
+		end
+		C.render(state)
+	end)
 end
 
 -- Opens a run's terminal: focus when its pane lives, else resume its session in a new tab of this window.
@@ -225,13 +229,22 @@ function A.edit_prompt(state: State, job_id: string)
 	if job_of(job_id) == nil then
 		return
 	end
-	local path = tern.plugin.data .. "/prompts/" .. job_id .. ".md"
-	local ok = pcall(function()
-		state.cx:open(path)
+	local rel = "prompts/" .. job_id .. ".md"
+	-- A save just now may still be writing it. Opened later, it names the window that asked: otherwise it would open
+	-- in every window showing the pane.
+	local later = false
+	store.settled(rel, function()
+		local ok = pcall(function()
+			state.cx:open(store.path(rel), if later and state.window ~= nil then { window = state.window } else nil)
+		end)
+		if not ok then
+			C.notice(state, "Couldn't open the prompt file.")
+			if later then
+				C.render(state)
+			end
+		end
 	end)
-	if not ok then
-		C.notice(state, "Couldn't open the prompt file.")
-	end
+	later = true
 end
 
 function A.open_detail(state: State, job_id: string)
@@ -247,6 +260,136 @@ function A.back(state: State)
 	state.mode = "list"
 	state.detail = nil
 	state.armed = nil
+end
+
+-- Row menus ---------------------------------------------------------------------------------------------------
+-- A row's right-click (`actions.menu`) and long-press (`actions.hold`) menu offers the actions its keys and dock
+-- buttons already have, with the same labels and keycaps. Each entry's id is `act=value`, which Tern sends as an
+-- `action` event; the views route the act to A.row_act (or their own row acts). Tern adds Copy after the entries.
+
+local function entry(act: string, value: string, label: string, keys: { string }?, danger: boolean?): { [string]: any }
+	return { id = act .. "=" .. value, label = label, keys = keys, danger = if danger then true else nil }
+end
+
+local function in_flight(run: any): boolean
+	local s = run.state
+	return s == "running" or s == "needs_input" or s == "launching" or s == "scheduled"
+end
+
+-- The job's own actions, after a separator: Run now, Edit, Pause/Resume, Duplicate, Check conditions (when it has
+-- any), Open prompt file, then Delete (Confirm delete once armed). Nothing for a job that no longer exists.
+local function job_entries(state: State, out: { any }, job_id: string)
+	local job = job_of(job_id)
+	if job == nil then
+		return
+	end
+	if #out > 0 then
+		table.insert(out, "-")
+	end
+	table.insert(out, entry("run", job_id, "Run now", { "r" }))
+	table.insert(out, entry("edit", job_id, "Edit", { "e" }))
+	table.insert(out, entry("pause", job_id, if job.enabled == false then "Resume" else "Pause", { "space" }))
+	table.insert(out, entry("duplicate", job_id, "Duplicate", { "c" }))
+	if type(job.conditions) == "table" and #job.conditions > 0 then
+		table.insert(out, entry("check_conditions", job_id, "Check conditions", { "i" }))
+	end
+	table.insert(out, entry("prompt", job_id, "Open prompt file", { "p" }))
+	table.insert(out, "-")
+	table.insert(out, entry("delete", job_id, if state.armed == job_id then "Confirm delete" else "Delete", { "d", "d" }, true))
+end
+
+-- The menu of a list or timeline row: a job, a result, a run in flight (needs you, running) or a job that can't be
+-- read. `row_open` is Enter on that row; a run's Open run and Stop run act on that run, the rest on its job.
+function A.row_menu(state: State, row: C.Row): { any }
+	local out: { any } = {}
+	if row.kind == "invalid" then
+		table.insert(out, entry("delete", row.key, if state.armed == row.key then "Confirm delete" else "Delete", { "d", "d" }, true))
+		return out
+	end
+	local run: any = row.run
+	local run_id: string? = if type(run) == "table" and type(run.run_id) == "string" then run.run_id else nil
+	local job_id: string = if row.kind == "run" and run_id ~= nil then run.job_id else (row.job :: any).id
+	if row.kind == "run" and run_id ~= nil then
+		if row.sec == "needs" then
+			table.insert(out, entry("open_run", run_id, "Open run", { "enter" }))
+		else
+			table.insert(out, entry("row_open", row.id, "Open", { "enter" }))
+			table.insert(out, entry("open_run", run_id, "Open run", { "o" }))
+		end
+		table.insert(out, entry("stop_run", run_id, "Stop run", { "x" }, true))
+	else
+		table.insert(out, entry("row_open", row.id, "Open", { "enter" }))
+		if row.kind == "result" and run_id ~= nil then
+			table.insert(out, entry("open_run", run_id, "Open run", { "o" }))
+		else
+			local js: any = row.js
+			local last: any = if type(js) == "table" then js.last_run else nil
+			if type(last) == "table" and type(last.run_id) == "string" then
+				table.insert(out, entry("open_job", job_id, "Open run", { "o" }))
+			end
+		end
+	end
+	job_entries(state, out, job_id)
+	return out
+end
+
+-- The menu of a run in a job's details: open it (or resume its session), show or hide its last message, and stop it
+-- while it is in flight. `run_open` and `run_message` are Enter and m on that run (mgr_detail routes them).
+function A.run_menu(state: State, run: any): { any }
+	local out: { any } = {}
+	local id: string = run.run_id
+	local d = state.detail
+	if run.block ~= nil or run.session_file ~= nil then
+		local closed = run.session_file ~= nil and not (run.block ~= nil and run.pane_closed_at == nil)
+		table.insert(out, entry("run_open", id, if closed then "Resume run" else "Open run", { "enter" }))
+	end
+	local shown = d ~= nil and d.expanded == id
+	table.insert(out, entry("run_message", id, if shown then "Hide last message" else "Show last message", { "m" }))
+	if in_flight(run) then
+		table.insert(out, entry("stop_run", id, "Stop run", { "x" }, true))
+	end
+	return out
+end
+
+-- `node` with `entries` as its right-click and long-press menu, keeping its click actions.
+function A.with_menu(node: Node, entries: { any }): Node
+	local p: { [string]: any } = node.p or {}
+	local acts: { [string]: any } = p.actions or {}
+	acts.menu = entries
+	acts.hold = entries
+	p.actions = acts
+	node.p = p
+	return node
+end
+
+-- Runs a job or run action sent by a dock button or a row menu (`act=value`); false when `act` isn't one.
+function A.row_act(state: State, act: string, value: string): boolean
+	if act == "run" then
+		A.run_now(state, value)
+	elseif act == "edit" then
+		A.edit(state, value)
+	elseif act == "duplicate" then
+		A.duplicate(state, value)
+	elseif act == "pause" then
+		A.toggle_pause(state, value)
+	elseif act == "history" then
+		A.open_detail(state, value)
+	elseif act == "delete" then
+		A.delete(state, value)
+	elseif act == "open_run" then
+		A.open_run(state, value)
+	elseif act == "open_job" then
+		A.open_job_run(state, value)
+	elseif act == "stop_run" then
+		A.stop_run(state, value)
+	elseif act == "prompt" then
+		A.edit_prompt(state, value)
+	elseif act == "check_conditions" then
+		S.check_conditions(state, value)
+	else
+		return false
+	end
+	return true
 end
 
 return A

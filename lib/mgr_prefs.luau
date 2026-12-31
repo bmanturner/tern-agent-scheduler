@@ -1,5 +1,5 @@
 --!strict
--- Helpers shared by the job form and the Settings sheet, both `prefs` nodes driven by block keys.
+-- Helpers shared by the job form and the Settings page, both full-page `prefs` nodes driven by block keys.
 
 local P = {}
 
@@ -11,6 +11,8 @@ export type Row = {
 	disabled: string?,
 	changed: boolean?,
 	defaultLabel: string?,
+	-- A row with nothing to set (a failed setup check): row focus passes over it.
+	skip: boolean?,
 	control: { [string]: any },
 }
 
@@ -75,7 +77,7 @@ function P.find(sections: { Section }, id: string?): Row?
 	return nil
 end
 
--- The id of the row `delta` away from `focus`, skipping disabled rows; nil at an end.
+-- The id of the row `delta` away from `focus`, skipping disabled and skip rows; nil at an end.
 function P.move(sections: { Section }, focus: string?, delta: number): string?
 	local rows = P.flat(sections)
 	if #rows == 0 then
@@ -94,7 +96,7 @@ function P.move(sections: { Section }, focus: string?, delta: number): string?
 		if j < 1 or j > #rows then
 			return nil
 		end
-		if rows[j].disabled == nil then
+		if rows[j].disabled == nil and not rows[j].skip then
 			return rows[j].id
 		end
 	end

@@ -150,6 +150,12 @@ export type State = {
 	-- Failure label last sent with cx:status, and whether one was sent at all (C.sync_status).
 	status_label: string?,
 	status_synced: boolean?,
+	-- The kind of text field ("input" | "editor") the view being built draws (C.field_card), and the one the last
+	-- render focused (C.follow_field).
+	field_kind: string?,
+	field_focused: string?,
+	-- Set by the block's `unmount` (pane closed, exited or reloaded): timers holding the state stop on it.
+	unmounted: boolean?,
 }
 
 C.SPLIT_COLS = 150
@@ -420,6 +426,52 @@ end
 
 function C.arr<T>(t: T): T
 	return tern.json.array(t)
+end
+
+-- The id of the text field a prefs page (keyed "prefs" in main) shows in its editor card while a text row is edited.
+C.FIELD_ID = "main.prefs.pe.text"
+
+-- The foot of a field card: the label and keycaps of its commit button (`field_done`, Enter or ⌃Enter) and of its Esc
+-- button (`field_revert`), the field's other keys ("⇥ next") if any, and `low` to draw the card at the page's foot,
+-- for a row near the top that a card at the top would cover.
+export type FieldFoot = { done: string, done_keys: { string }, revert: string, keys: string?, low: boolean? }
+
+-- The glass card over a prefs page (the prefs node's child, in its editor slot) for editing one text row: `title` over
+-- the field, then Done and Revert buttons (so a pointer or a touch can finish or undo the edit) and the other keys.
+-- The field is an `editor` (multi-line) or an `input`, keyed so it is C.FIELD_ID, with Tern's native editing when it's
+-- on, in the row's own face (mono only for a mono row); `props` adds the field's own (placeholder, mono, maxLines).
+-- Marks it for C.follow_field.
+function C.field_card(state: State, kind: "editor" | "input", title: Spans, f: textfield.Field, props: { [string]: any }, foot: FieldFoot): Node
+	local p = table.clone(props)
+	p.key = "text"
+	p.text = f.text
+	p.cursor = textfield.utf16(f)
+	-- A `field` takes the region's sans face unless it is `mono`; the default `well` would stay mono.
+	p.variant = "field"
+	p.mono = props.mono == true
+	state.field_kind = kind
+	local acts: { Node } = {
+		C.action_button(foot.done, foot.done_keys, "primary", "field_done", "done", nil, "sm"),
+		C.action_button(foot.revert, { "esc" }, "quiet", "field_revert", "revert", nil, "sm"),
+	}
+	if foot.keys ~= nil then
+		table.insert(acts, C.text({ ui.span(foot.keys, "muted") }, "keys"))
+	end
+	return C.with(ui.col({
+		C.text(title, "title"),
+		ui.node(kind, p),
+		ui.node("row", { key = "foot", gap = "sm", wrap = true }, acts),
+	}), { key = "pe", slot = "editor", role = if foot.low then "tas.field-card-low" else "tas.field-card" })
+end
+
+-- After a view: focuses the text field it shows, or clears the focus once none shows. Sent from the render, the focus
+-- names the field this render adds. A field of another kind under the same id is a new node, so it's focused again.
+function C.follow_field(state: State)
+	local kind = state.field_kind
+	if kind ~= state.field_focused then
+		state.field_focused = kind
+		C.focus(state.cx, if kind ~= nil then C.FIELD_ID else nil)
+	end
 end
 
 -- Re-renders after an async callback; the pane may be gone by then.

@@ -1,0 +1,24 @@
+# Going back to the last release: its manager restores an open form this version saved, and its list reads this version's data.
+ready
+run "sleep 1" done
+run "D=$HOME/tmp/tern-plugins-load/data/tern-agent-scheduler; rm -rf $D && mkdir -p $D && cp -R {{FIXTURES}}/data-0.12.3/. $D/" done
+plugins load {{REPO}}
+plugins run plugin.tern-agent-scheduler.open-manager
+plugins expect "Nightly tests"
+key n
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='name']"
+# A New job opens with its Name field already taking typing.
+expect-node ".pf-editor.on .sf-input.focused"
+type "typed-before-downgrade"
+key Enter
+wait 500
+shot form-before-downgrade
+plugins load {{OLD}}
+expect-node "[data-role='tas.job-form'] .pf-row[data-row='name'] .pf-in .v"
+shot form-after-downgrade
+key Escape
+wait 500
+key Escape
+plugins expect "Nightly tests"
+plugins expect "Weekly audit"
+shot list-after-downgrade

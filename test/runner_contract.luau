@@ -127,7 +127,7 @@ local function shape(args)
 	end
 	return "{" .. table.concat(out, ", ") .. "}"
 end
-for _, s in { '{"list"}', '{"list", cwd}', '{"settings", cwd}', '{"new", cwd, prompt}', '{"edit", cwd, job_id, changes_json}' } do
+for _, s in { '{"list"}', '{"list", cwd}', '{"settings", cwd}', '{"new", cwd, prompt}', '{"edit", cwd, job_id, changes_json}', '{"job", cwd, job_id}' } do
 	print("manager args " .. s)
 end
 local function opens(label, fn)
@@ -396,6 +396,36 @@ fake.override["gate.sh"] = nil
 tern.plugin.data = "/d"
 runner.load()
 fake.advance(1000)
+
+-- intent files a 0.12.3 window left behind: only script_create files apply now, so each is removed unapplied and
+-- every kind is logged once
+local FX_INTENTS = "intents-0.12.3/"
+local fx_intents = {}
+for _, path in sorted_keys(__fixtures) do
+	if path:sub(1, #FX_INTENTS) == FX_INTENTS then
+		table.insert(fx_intents, path:sub(#FX_INTENTS + 1))
+		fake.write("/d/intents/" .. path:sub(#FX_INTENTS + 1), __fixtures[path])
+	end
+end
+local jobs_before, warns_before = #jobs.list(), #fake.warns
+local new_before, focus_before = #fake.calls_of("new"), #fake.calls_of("focus")
+fake.advance(2500)
+assert(#tern.fs.list("/d/intents") == 0, "0.12.3 intent files removed")
+assert(#jobs.list() == jobs_before and jobs.settings().paused_all ~= true, "0.12.3 intents changed nothing")
+assert(fake.reply("oldcarly0001") == nil and fake.reply("oldcheck0001") == nil, "no replies for them")
+assert(#fake.calls_of("new") == new_before and #fake.calls_of("focus") == focus_before, "no run launched, nothing focused")
+local dropped = {}
+for i = warns_before + 1, #fake.warns do
+	if fake.warns[i]:match("^intents: dropping .+ request files; only script_create is accepted$") then
+		assert(dropped[fake.warns[i]] == nil, "logged once: " .. fake.warns[i])
+		dropped[fake.warns[i]] = true
+	end
+end
+print("0.12.3 intent files dropped " .. #fx_intents)
+for _, line in sorted_keys(dropped) do
+	print("0.12.3 intent log " .. line)
+end
+
 local function request(n, payload)
 	fake.intent(string.format("%d000-contract-%d", os.time(), n), payload)
 	fake.advance(2500)
@@ -415,7 +445,7 @@ print("script_create error reply " .. table.concat(sorted_keys(bad_reply), " ") 
 
 local mine = jobs.create({ name = "contract-run", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "Say hello.", "user", os.time())
 assert(mine, "job created")
-request(3, { format = 1, kind = "run_now", job_id = mine.id, expires = os.time() + 60 })
+assert(runner.handlers().run_now(mine.id, nil), "run_now accepted")
 assert(fake.run_until(function() return #fake.calls_of("new") >= 1 end, 60000, 1000), "run launched")
 fake.advance(3000)
 local run = runner.inflight()[1]

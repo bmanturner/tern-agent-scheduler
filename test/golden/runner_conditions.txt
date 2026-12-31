@@ -14,5 +14,5 @@ PASS Run now asks the conditions; Run anyway bypasses them
 PASS check_conditions is a dry run
 PASS jobs without conditions are unchanged
 PASS RESULT: [quiet] => finished, quiet
-PASS check_conditions intent replies
+PASS check_conditions message answers
 PASS no errors

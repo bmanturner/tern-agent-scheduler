@@ -7,6 +7,25 @@ fake.dirs["/home/u/proj"] = true
 fake.dirs["/home/u/proj2"] = true
 fake.set_wall(fake.chicago(2026, 10, 12, 8, 59, 30)) -- Monday
 
+-- omp reads its prompt, preamble and config as it starts: every file a `tern new` names is already on disk, even
+-- with writes slower than the `tern ls` before it.
+fake.fs_latency = 300
+local missing_at_launch = {}
+local real_run = tern.process.run
+tern.process.run = function(argv, ...)
+	if argv[2] == "new" then
+		for i, arg in ipairs(argv) do
+			local path = if arg:sub(1, 1) == "@" and arg:find("^@/d/") then arg:sub(2)
+				elseif argv[i - 1] == "--append-system-prompt" or argv[i - 1] == "--config" then arg
+				else nil
+			if path ~= nil and fake.files[path] == nil then
+				table.insert(missing_at_launch, path)
+			end
+		end
+	end
+	return real_run(argv, ...)
+end
+
 runner.load()
 fake.advance(1000)
 local a = jobs.create({ name = "job-a", prompt = "x", when = "0 9 * * *", cwd = "/home/u/proj" }, "Do thing A\nwith 'quotes' and $vars", "user", os.time())
@@ -226,4 +245,5 @@ fake.override.new = nil
 assert(f2.reason == "Couldn't start: Tern said “tern new: the session daemon is shutting down”.", "reason: " .. tostring(f2.reason))
 assert(#fake.calls_of("new") - before == 6, "three attempts, each tried once more at once: " .. (#fake.calls_of("new") - before))
 print("PASS a failed launch's cause reaches its reason")
+assert(#missing_at_launch == 0, "tern new before its files were on disk: " .. table.concat(missing_at_launch, ", "))
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))

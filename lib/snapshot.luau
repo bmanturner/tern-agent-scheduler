@@ -202,6 +202,10 @@ function snapshot.publish(view: View, now: number)
 			state = state,
 			started = r.started,
 			since = r.state_since or r.started or r.created,
+			-- 0.15 (WidgetCard): the time limit and the time asleep so far, for the widget card's meter; they rarely
+			-- change, so they don't rewrite the file on every tick.
+			limit = tonumber(r.max_runtime_s) or const.MAXRUN_DEFAULT_S,
+			slept = tonumber(r.slept_s),
 		})
 	end
 

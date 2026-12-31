@@ -35,7 +35,13 @@ print("PASS F20 create fails cleanly when jobs.json is blocked")
 
 -- F22: start fresh moves the bad files into backups/ and writes work again.
 assert(table.concat(store.blocked_names(), ",") == "jobs", "jobs is the blocked name")
-assert(jobs.start_fresh(os.time()) == true, "start fresh")
+local fresh
+jobs.start_fresh(os.time(), function(moved)
+	fresh = moved
+end)
+assert(fresh == nil, "start fresh waits for the copies")
+fake.settle()
+assert(fresh == true, "start fresh")
 assert(store.health() == "ok" and #store.blocked_names() == 0, "healthy after start fresh")
 local moved = "/d/backups/unknown-" .. os.time() -- no plugin.toml in the fake: the version is unknown
 assert(fake.files[moved .. "/jobs.json"] == "not json", "bad bytes moved to " .. moved)
@@ -63,6 +69,7 @@ assert(#ledger.recent(keep.id, 10) == 1, "one record before delete")
 
 assert(jobs.delete(keep.id, os.time()))
 assert(jobs.get(keep.id) == nil, "job gone")
+fake.settle()
 assert(fake.files["/d/ledger/" .. keep.id .. ".jsonl"] ~= nil and fake.files[run_file] ~= nil, "history kept for undo")
 for _, r in ipairs(ledger.recent(nil, 50)) do
 	assert(r.job_id ~= keep.id, "deleted job's runs are hidden")
@@ -88,6 +95,78 @@ assert(fake.files["/d/ledger/" .. keep.id .. ".jsonl"] == nil and fake.files[run
 assert(jobs.undo_delete(os.time()) == nil, "no undo after the window")
 assert(ledger.save(run) == true and fake.files["/d/ledger/" .. keep.id .. ".jsonl"] == nil, "late save doesn't recreate the ledger")
 print("PASS F54 purge after the undo window")
+
+-- Writes are off-thread: one in flight per file, the newest waiting text wins, the backup lands before the main file
+-- is touched, and reads answer with the text on its way.
+fake.settle()
+local issued = {}
+local real_write = tern.fs.write
+tern.fs.write = function(path, text)
+	table.insert(issued, path .. "=" .. text)
+	return real_write(path, text)
+end
+local LANE = "/d/lane.txt"
+fake.fs_delay[LANE], fake.fs_delay[LANE .. ".bak"] = 500, 500
+assert(store.safe_write("lane.txt", "one", 1000) and store.safe_write("lane.txt", "two", 1000), "queued")
+local landed3
+assert(store.safe_write("lane.txt", "three", 1000, function(ok)
+	landed3 = ok
+end), "queued")
+assert(store.read_text("lane.txt", 1000) == "three" and fake.files[LANE] == nil, "reads see the newest text before it lands")
+fake.advance(600)
+assert(table.concat(issued, " ") == "/d/lane.txt=one /d/lane.txt.bak=one", "the backup goes before the next write: " .. table.concat(issued, " "))
+assert(fake.files[LANE] == "one" and landed3 == nil, "the first write landed alone")
+fake.advance(1000)
+assert(table.concat(issued, " ") == "/d/lane.txt=one /d/lane.txt.bak=one /d/lane.txt=three", "two never written: " .. table.concat(issued, " "))
+assert(fake.files[LANE] == "three" and fake.files[LANE .. ".bak"] == "one" and landed3 == true, "the newest text landed last")
+tern.fs.write = real_write
+fake.fs_delay[LANE], fake.fs_delay[LANE .. ".bak"] = nil, nil
+store.write_text("lanes/a.txt", "a")
+fake.settle()
+store.remove("lanes/a.txt")
+store.write_text("lanes/b.txt", "b")
+assert(not store.exists("lanes/a.txt") and store.exists("lanes/b.txt") and table.concat(store.list("lanes"), ",") == "b.txt", "a remove or write on its way already shows")
+assert(fake.files["/d/lanes/a.txt"] == "a" and fake.files["/d/lanes/b.txt"] == nil, "the disk hasn't caught up yet")
+fake.settle()
+assert(fake.files["/d/lanes/a.txt"] == nil and fake.files["/d/lanes/b.txt"] == "b", "then it has")
+print("PASS writes keep their order, the newest wins, the backup lands first, reads see what's on its way")
+
+-- Unloading: writes still land but the VM's callbacks never run, so drain reads each file back and starts what waits.
+tern.fs.write = function(path, text)
+	fake.files[path] = text
+	return { next = function() end }
+end
+store.safe_write("lane.txt", "four", 1000)
+store.safe_write("lane.txt", "five", 1000)
+assert(fake.files[LANE] == "three" and fake.files[LANE .. ".bak"] == "three", "only the backup started")
+assert(store.drain(1000) == true and not store.busy(), "drained")
+assert(fake.files[LANE] == "five" and fake.files[LANE .. ".bak"] == "four", "the newest text landed, its backup first")
+tern.fs.write = real_write
+print("PASS unload drains what waits behind a write in flight")
+
+-- A write that fails is data_unwritable and retried every tick until it lands; once it's known to fail, saves say so.
+assert(store.health() == "ok", "healthy before: " .. store.health())
+fake.fs_fail["/d/state.json"] = "Permission denied (os error 13)"
+assert(jobs.save_state(), "the first failure isn't known yet")
+fake.settle()
+assert(store.health() == "data_unwritable", "unwritable: " .. store.health())
+assert(jobs.save_state() == false, "a save while it fails is refused (and kept for the retry)")
+fake.settle()
+store.retry_dirty()
+fake.settle()
+assert(store.health() == "data_unwritable", "still failing")
+fake.fs_fail["/d/state.json"] = nil
+store.retry_dirty()
+fake.settle()
+assert(store.health() == "ok" and tern.json.decode(fake.files["/d/state.json"]).format == 1, "landed on retry")
+local warned = 0
+for _, w in ipairs(fake.warns) do
+	if w:find("store: write failed /d/state.json", 1, true) then
+		warned += 1
+	end
+end
+assert(warned == 3, "each failed attempt logged: " .. warned)
+print("PASS a failed write is data_unwritable and retried until it lands")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

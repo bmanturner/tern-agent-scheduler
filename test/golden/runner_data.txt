@@ -4,4 +4,7 @@ PASS F22 start fresh recovers
 PASS F21 editing a one-shot without changing When keeps run_at
 PASS F54 undo restores run history
 PASS F54 purge after the undo window
+PASS writes keep their order, the newest wins, the backup lands first, reads see what's on its way
+PASS unload drains what waits behind a write in flight
+PASS a failed write is data_unwritable and retried until it lands
 PASS no errors

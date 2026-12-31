@@ -1,6 +1,7 @@
--- The single Settings page: layer shape, keys, editing errors, reset, segments, number typing and entry points.
+-- The single Settings page: page shape, keys, editing errors, reset, segments, number typing and entry points.
 tern.ui = {
  span = function(t, s) return { t = t, s = s } end,
+ col = function(c, p) return { k = "col", p = p or {}, c = c } end,
  node = function(k, p, c) return { k = k, p = p, c = c } end,
  el = function(k, p, c) return { k = k, p = p, c = c } end,
  text = function(spans) return { k = "text", p = {}, spans = spans } end,
@@ -25,12 +26,16 @@ local function fresh()
  return state
 end
 local function node(state)
- local n = S.layer(state)
- assert(n ~= nil and n.k == "prefs", "layer is a prefs node")
+ local main = S.page(state)
+ assert(main ~= nil and main.k == "col", "Settings is a page in main")
+ local n = main.c[1]
+ assert(n ~= nil and n.k == "prefs", "main holds a prefs node")
  return n
 end
 local function legend(state)
- for _, c in node(state).c or {} do
+ local _, dock = S.page(state)
+ assert(dock ~= nil and dock.p.role == "tas.settings-dock", "Settings has a dock")
+ for _, c in dock.c or {} do
   if c.p and c.p.role == "tas.settings-keys" then
    local out = ""
    for _, sp in c.spans do out ..= sp.t end
@@ -59,8 +64,10 @@ do
  local state = fresh()
  local n = node(state)
  local p = n.p
+ assert(S.layer(state) == nil, "Settings draws nothing in the layer")
  assert(p.role == "tas.settings", "role")
  assert(p.lead == nil, "no lead: the brand row carries the title")
+ assert(#p.pages == 1 and p.pages[1].id == p.page, "one page, and it is the current one")
  assert(p.focus == "status", "opens on status")
  local want = { "health", "display", "runs", "limits", "setup" }
  assert(#p.sections == #want, "five sections")
@@ -84,7 +91,46 @@ do
    end
   end
  end
- print("PASS settings layer: no lead, five sections, segmented controls, key legend")
+ print("PASS settings page: a prefs page in main, nothing in the layer, five sections, segmented controls, key legend in the dock")
+end
+
+-- a2. every Settings row of 0.14 is still there, in its section, in order, with its label
+do
+ local state = fresh()
+ local want = {
+  { "health", "status", nil },
+  { "display", "time_format", "Time format" },
+  { "display", "manager_layout", "Layout" },
+  { "display", "manager_results", "New results" },
+  { "runs", "placement", "Session" },
+  { "runs", "session_name", "Session name" },
+  { "runs", "focus", "Bring to front when it starts" },
+  { "limits", "max_concurrent", "Jobs running at once" },
+  { "limits", "max_finished_panes", "Finished run tabs to keep" },
+  { "limits", "catchup_window_s", "If your Mac was asleep" },
+  { "limits", "keep_awake", "Keep awake during runs" },
+  { "setup", "omp_path", "omp" },
+  { "setup", "data", "Data folder" },
+  { "setup", "version", "Version" },
+ }
+ local got = {}
+ for _, s in node(state).p.sections do
+  for _, r in s.rows do
+   -- A failed setup check is its own row under Status, after the status row, with its problem as the warning.
+   if string.sub(r.id, 1, 8) == "problem_" then
+    assert(s.id == "health" and type(r.warning) == "string" and r.warning ~= "", "problem row " .. r.id)
+   else
+    table.insert(got, { s.id, r.id, r.label })
+   end
+  end
+ end
+ assert(#got == #want, "row count " .. #got)
+ for i, w in want do
+  local g = got[i]
+  assert(g[1] == w[1] and g[2] == w[2], "row " .. i .. " is " .. w[1] .. "/" .. w[2] .. ", got " .. g[1] .. "/" .. g[2])
+  assert(w[3] == nil or g[3] == w[3], w[2] .. " label: " .. tostring(g[3]))
+ end
+ print("PASS every 0.14 Settings row keeps its id, section, order and label")
 end
 
 -- b. rejected text keeps the editor open with the error on the row
@@ -189,7 +235,7 @@ do
  assert(r.label == "Version" and r.hint == "Agent Scheduler 0.12.4 (abc1234)" and r.warning == nil, tostring(r.hint))
  assert(r.control.k == "action" and r.control.act == "copy_version" and r.control.label == "Copy", "a Copy action")
  S.event(state, { ev = "action", act = "copy_version" })
- local want = "Agent Scheduler 0.12.4 (abc1234) · tern 1.0.7 (test) · omp/18.9.1"
+ local want = "Agent Scheduler 0.12.4 (abc1234) · tern 1.0.8 (test) · omp/18.9.1"
  assert(copied == want, tostring(copied))
  assert(#toasts == 1 and toasts[1].level == "success" and toasts[1].text == "Copied" and toasts[1].sub == want, "toast")
  print("PASS Setup shows the version and commit; Copy puts them on the clipboard with Tern's and omp's")

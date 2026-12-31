@@ -352,6 +352,67 @@ fake.advance(100)
 assert(#devbox2.got == 2 and devbox2.got[2].run_id == "r_same_1" and #devbox.got == 1, "on the host it came from")
 print("PASS notification ids are unique per host, and each is answered and opened on its own host")
 
+-- ---------- a remote host's clock ahead or behind: its runs' ages are measured on its own clock ----------
+-- Per skew: run a failed 3 s ago with a notice, run b failed 5 s ago without one, run c failed 12 min ago and its
+-- notice is a minute old, all by skewbox's clock. a is posted once and b toasts once; c neither (too old).
+here.rev += 1
+here.snap = { format = 1, jobs = {}, inflight = {}, recent = {}, notices = {} }
+here.hot = { rev = here.rev, hb = os.time() }
+for _, skew in { -900, 900 } do
+	local skewbox = scripted("skewbox", 13)
+	fake.remote_hosts = { skewbox }
+	wsnap.reset()
+	status.reset()
+	cx = make_cx()
+	local function at_host(snap)
+		local host_now = os.time() + skew
+		skewbox.rev += 1
+		snap.format = 1
+		snap.hb = host_now
+		skewbox.snap = snap
+		skewbox.hot = { rev = skewbox.rev, hb = host_now }
+		return host_now
+	end
+	local function refresh()
+		local fin = false
+		wsnap.sync_all(cx, function()
+			fin = true
+		end)
+		fake.run_until(function()
+			return fin
+		end, 10000, 100)
+		status.update(cx, os.time())
+	end
+	at_host({ jobs = {}, inflight = {}, recent = {}, notices = {} })
+	refresh() -- baseline
+	fake.advance(30000)
+	local host_now = at_host({ jobs = {}, inflight = {}, recent = {}, notices = {} })
+	local function failed(run, ago)
+		return { run_id = run, job_id = "j_" .. run, job_name = run, state = "failed", reason = "exit 1", ended = host_now - ago }
+	end
+	local function notice(run, ago)
+		return { id = run .. ":failed", run_id = run, key = "failed", kind = "failed", state = "new", title = run .. " failed", body = "exit 1", level = "error", at = host_now - ago }
+	end
+	skewbox.snap.recent = { failed("r_a", 3), failed("r_b", 5), failed("r_c", 720) }
+	skewbox.snap.notices = { notice("r_a", 3), notice("r_c", 60) }
+	refresh()
+	fake.advance(5000)
+	refresh()
+	local toasts, posted = {}, {}
+	for _, t in cx.toasts do
+		toasts[t.text] = (toasts[t.text] or 0) + 1
+	end
+	for _, n in cx.notified do
+		posted[n.id] = (posted[n.id] or 0) + 1
+	end
+	local label = if skew < 0 then "15 min behind" else "15 min ahead"
+	assert(posted["@skewbox/r_a:failed"] == 1 and toasts["r_a on skewbox failed"] == nil, label .. ": a posted once, not toasted too")
+	assert(toasts["r_b on skewbox failed"] == 1, label .. ": b toasts once")
+	assert(posted["@skewbox/r_c:failed"] == nil and toasts["r_c on skewbox failed"] == nil, label .. ": old c stays quiet")
+	print(string.format("clock %s: posted @skewbox/r_a:failed · toast r_b on skewbox failed · r_c quiet", label))
+end
+print("PASS a remote host's runs and notices are aged on its own clock, ahead or behind")
+
 fake.message = saved_message
 fake.remote_hosts = {}
 wsnap.reset()

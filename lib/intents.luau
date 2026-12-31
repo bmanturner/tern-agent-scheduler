@@ -1,11 +1,10 @@
 --!strict
--- lib/intents.luau : the file channel from a window (or a script) to the host (EN §2.3 + plan overrides 8-9).
+-- lib/intents.luau : the file channel from a script to the host (EN §2.3 + plan overrides 8-9).
 -- Files `intents/<t_ms13>-<win8>-<seq4>.json`, applied in name order inside a time budget and removed
--- after applying. Allowlisted kinds only (const.INTENT_KINDS); everything else (create/update/delete/
--- settings included) is dropped at once. Each kind is an op of lib/ops.luau, the same one a window's message
--- runs. `carly_create`, `script_create` and `check_conditions` answer through `replies/<reply>.json`; the
--- other kinds' answers are only logged when they matter. `script_create` is a public contract
--- (docs/script-api.md): add fields only as optional, never rename or remove one.
+-- after applying. Only `script_create` (const.INTENT_KINDS) is applied: it runs lib/ops.luau's op and answers
+-- through `replies/<reply>.json`. It is a public contract (docs/script-api.md): add fields only as optional,
+-- never rename or remove one. Windows reach the host by plugin messages (lib/ops.luau); files of any other
+-- kind come from a window on an older version (0.13 and before) or are stale, and are dropped.
 local const = require("./const")
 local ops = require("./ops")
 local store = require("./store")
@@ -18,24 +17,12 @@ local intents = {}
 -- name -> os.time() of the first undecodable read (EN §2.3: retried for INTENT_RETRY_S, then dropped)
 local first_failed: { [string]: number } = {}
 
--- Kinds 0.12.x windows sent (the window observer's `obs` samples and `session_ended`): the host now hears the daemon
--- itself. A window still on old code for a few seconds after an update may leave some; they are dropped, logged once.
-local RETIRED: { [string]: boolean } = { obs = true, session_ended = true }
-local retired_logged: { [string]: boolean } = {}
-
 local function log_warn(...: any)
 	local args = table.pack(...)
 	pcall(function()
 		(tern :: any).log.warn(table.unpack(args, 1, args.n))
 	end)
 end
-
--- Kinds with an `expires` stamp (unix seconds) are dropped once it has passed: the window told its
--- caller they failed, so applying them later would duplicate or surprise.
-local EXPIRING: { [string]: boolean } = { carly_create = true, script_create = true, run_now = true, check_conditions = true }
-
--- Kinds that answer in `replies/<reply>.json`; without a valid reply id they are dropped.
-local REPLY_KINDS: { [string]: boolean } = { carly_create = true, script_create = true, check_conditions = true }
 
 local function reply_id(v: any): string?
 	if type(v) == "string" and #v == 12 and v:match("^[a-z0-9]+$") then
@@ -46,9 +33,36 @@ end
 
 -- ---------- replies ----------
 
+-- A script polls for replies/<id>.json and reads it as soon as it exists (docs/script-api.md), and tern.fs.write
+-- truncates then writes, off the thread: so the reply is written under tmp/ and, once that settled, renamed into
+-- replies/ by /bin/mv (rename(2) is atomic on one file system, and tern.fs has no rename). A script sees no file or
+-- the whole reply. Only if the rename can't run is the reply written in place.
 local function write_reply(id: string, tbl: { [string]: any })
 	tbl.format = 1
-	store.write_text("replies/" .. id .. ".json", (tern :: any).json.encode(tbl))
+	local text = (tern :: any).json.encode(tbl)
+	local rel = "replies/" .. id .. ".json"
+	local tmp = "tmp/reply-" .. id .. ".json"
+	local function in_place()
+		store.remove(tmp)
+		store.write_text(rel, text)
+	end
+	store.write_text(tmp, text, function(ok)
+		if not ok then
+			return in_place()
+		end
+		store.mkdirs("replies")
+		local started = pcall(function()
+			(tern :: any).process.run({ "/bin/mv", "-f", store.path(tmp), store.path(rel) }, { timeout_ms = 10000 }, function(r: any)
+				if type(r) ~= "table" or r.status ~= 0 then
+					log_warn("intents: couldn't move the reply into place", id, tostring(type(r) == "table" and r.stderr or ""))
+					in_place()
+				end
+			end)
+		end)
+		if not started then
+			in_place()
+		end
+	end)
 end
 
 local function reply_error(id: string, text: string)
@@ -92,46 +106,35 @@ end
 
 -- ---------- applying ----------
 
--- The sending window's key (`""` is the first window's).
-local function window_of(p: { [string]: any }): string?
-	local w = p.window
-	if type(w) == "string" and #w <= 64 and w:match("^[%w%-_%.:]*$") then
-		return w
+-- One script_create request: without a valid reply id it is dropped; a refused field answers in the reply.
+local function apply(p: { [string]: any }, h: Handlers)
+	local rid = reply_id(p.reply)
+	if rid == nil then
+		log_warn("intents: script_create without a valid reply id")
+		return
 	end
-	return nil
+	local reply: string = rid
+	local ok, problem = pcall(script_problem, p)
+	if not ok then
+		log_warn("intents: script_create failed", tostring(problem))
+		pcall(reply_error, reply, "Agent Scheduler couldn't create the job.")
+		return
+	elseif problem ~= nil then
+		pcall(reply_error, reply, problem)
+		return
+	end
+	ops.run("script_create", p, { window = nil, via = "file" }, function(r: ops.Reply)
+		-- the reply file's fields: no code or rev
+		local out = table.clone(r)
+		out.code = nil
+		out.rev = nil
+		write_reply(reply, out)
+	end, h)
 end
 
-local function apply(kind: string, p: { [string]: any }, h: Handlers)
-	local reply: string? = nil
-	if REPLY_KINDS[kind] then
-		reply = reply_id(p.reply)
-		if reply == nil then
-			log_warn("intents: " .. kind .. " without a valid reply id")
-			return
-		end
-	end
-	if kind == "script_create" and reply ~= nil then
-		local ok, problem = pcall(script_problem, p)
-		if not ok then
-			log_warn("intents: script_create failed", tostring(problem))
-			pcall(reply_error, reply, "Agent Scheduler couldn't create the job.")
-			return
-		elseif problem ~= nil then
-			pcall(reply_error, reply, problem)
-			return
-		end
-	end
-	ops.run(kind, p, { window = window_of(p), via = "file" }, function(r: ops.Reply)
-		if reply ~= nil then
-			-- the reply file's fields, as before messages: no code or rev
-			local out = table.clone(r)
-			out.code = nil
-			out.rev = nil
-			write_reply(reply, out)
-		elseif r.ok ~= true and kind == "run_now" then
-			log_warn("intents: run_now refused", tostring(r.error))
-		end
-	end, h)
+-- How a dropped file's kind is logged: its name, cut short.
+local function kind_label(kind: any): string
+	return if type(kind) == "string" then kind:sub(1, 40) else "(no kind)"
 end
 
 -- Applies pending intent files in name order until `deadline_ms` (a tern.now() value). Returns how many
@@ -139,6 +142,7 @@ end
 function intents.drain(deadline_ms: number, h: Handlers): number
 	local names = store.list("intents")
 	local consumed = 0
+	local dropped_logged: { [string]: boolean } = {} -- kinds dropped this drain, logged once each
 	for _, name in ipairs(names) do
 		if (tern :: any).now() >= deadline_ms then
 			break
@@ -171,21 +175,22 @@ function intents.drain(deadline_ms: number, h: Handlers): number
 				else
 					first_failed[name] = nil
 					local kind = p.kind
-					if type(kind) == "string" and RETIRED[kind] then
-						if not retired_logged[kind] then
-							retired_logged[kind] = true
-							log_warn("intents: dropping", kind, "intents from a window on an older version")
+					if type(kind) ~= "string" or const.INTENT_KINDS[kind] ~= true then
+						local label = kind_label(kind)
+						if not dropped_logged[label] then
+							dropped_logged[label] = true
+							log_warn("intents: dropping " .. label .. " request files; only script_create is accepted")
 						end
-					elseif p.format ~= 1 or type(kind) ~= "string" or const.INTENT_KINDS[kind] ~= true then
-						log_warn("intents: dropping intent", name, tostring(kind))
-					elseif EXPIRING[kind] and type(p.expires) == "number" and p.expires < os.time() then
+					elseif p.format ~= 1 then
+						log_warn("intents: dropping intent", name, kind)
+					elseif type(p.expires) == "number" and p.expires < os.time() then
 						log_warn("intents: dropping expired intent", name, kind)
 						local reply = reply_id(p.reply)
-						if (kind == "carly_create" or kind == "script_create") and reply ~= nil then
+						if reply ~= nil then
 							pcall(reply_error, reply, "Timed out before Agent Scheduler could create it.")
 						end
 					else
-						local aok, aerr = pcall(apply, kind, p, h)
+						local aok, aerr = pcall(apply, p, h)
 						if not aok then
 							log_warn("intents: apply failed", name, tostring(aerr))
 						end
