@@ -26,7 +26,7 @@ export function ternVersion(): Result {
 	expect("README.md", /Built and tested on Tern (\d+(?:\.\d+)*)/g, '"Built and tested on Tern X" line', true);
 	expect("plugin.toml", /^min_tern_version\s*=\s*"([^"]*)"/gm, "min_tern_version", true);
 	expect("tern.d.luau", /\bTern v?(\d+\.\d+\.\d+)/gi, "a Tern version", false);
-	for (const file of ["lib/runner.luau", "test/fake_tern.luau", "test/runner_io.luau"]) {
+	for (const file of ["lib/runner.luau", "lib/run_setup.luau", "test/fake_tern.luau", "test/runner_io.luau"]) {
 		for (const { line, m } of find(file, /\btern v?\d+\.\d+\.\d+/gi)) {
 			problems.push(`${file}:${line}: "${m[0]}" spells a Tern version; use lib/const.luau TESTED_TERN`);
 		}

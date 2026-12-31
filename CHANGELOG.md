@@ -2,6 +2,10 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.18.2 (2026-12-31)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update, and nothing changes in how it works: the code that runs jobs and the job form were reorganised into smaller modules.
+
 ## 0.18.1 (2026-12-31)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update.

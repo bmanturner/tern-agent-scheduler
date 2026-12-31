@@ -14,7 +14,18 @@ Tern runs a plugin in two Luau VMs, both declared in `plugin.toml`:
 
 Host engine:
 
-- `lib/runner.luau`: the clock. One pump every `PUMP_MS`: intents, then daemon events, then a slow tick (due scan, liveness, housekeeping, heartbeat), then advance runs (admission, timeouts, debounce), then flush dirty state. Also registers the host hooks (`reopen`, `pane_exited`, `widget_action`, `process_exit`, `unload`).
+- `lib/runner.luau`: the clock. One pump every `PUMP_MS`: intents, then daemon events, then a slow tick (due scan, liveness, housekeeping, heartbeat), then advance runs (admission, timeouts, debounce), then flush dirty state. Also registers the host hooks (`reopen`, `pane_exited`, `widget_action`, `process_exit`, `unload`), publishes, and is the API every caller uses (the manager, the ops); the work it orchestrates lives in `lib/run_*.luau`:
+  - `lib/run_state.luau`: the shared state (`S`: runs in flight, their tracking records, the pump's bookkeeping) and small helpers every `run_*` module uses (clock, logging, windows, closing a run's pane).
+  - `lib/run_due.luau`: claims (persisted before anything acts on a run), the due scan and the cached next due time; restores in-flight runs at load.
+  - `lib/run_launch.luau`: preflight, "Only when" conditions, overlap, the concurrency cap, catch-up spacing and the hand-off to the launch queue; relaunches lost launches.
+  - `lib/run_track.luau`: liveness and reconcile against Tern's state, the pane cap, the daemon's event stream, and advancing runs (time limits, needs you, idle finish, no response, the session-tail rule).
+  - `lib/run_finish.luau`: session facts per run (summary, cost, what omp waits for) and how a run ends (turn ended, time limit, spend cap, program exited).
+  - `lib/run_live.luau`: the live view of a run in progress for manager rows and details.
+  - `lib/run_outcome.luau`: `transition`, and what a terminal state sets off: the job's last run, streak, incident and auto-pause, notifications, "after a job" triggers, the after-run pane close.
+  - `lib/run_clock.luau`: gaps, clock steps and sleep (a run's time limit counts time awake only).
+  - `lib/run_house.luau`: hourly housekeeping (retention, trash, drafts, unlinked prompt images).
+  - `lib/run_setup.luau`: the Settings › Setup rows and their re-check.
+  - `lib/run_focus.luau`: showing a run's pane, or resuming its session in a new tab.
 - `lib/jobs.luau`: jobs, per-job state, settings, prompt files and trash; create, update, delete.
 - `lib/store.luau`: every file under the data folder: per-file write lanes, backup-then-write, size caps, format checks.
 - `lib/ledger.luau`: run records per job, the allowed state transitions, reason sentences, retention.
@@ -49,7 +60,9 @@ Manager views (host half):
 - `lib/mgr_common.luau`: shared state type and helpers.
 - `lib/mgr_list.luau`, `lib/mgr_live.luau`, `lib/mgr_timeline.luau`: the list (classic and timeline layouts) with live run rows and countdowns.
 - `lib/mgr_detail.luau`: one job's settings, prompt and recent runs.
-- `lib/mgr_form.luau`, `lib/mgr_prefs.luau`, `lib/textfield.luau`: the New job / Edit form and its text fields.
+- `lib/mgr_form.luau`, `lib/mgr_prefs.luau`, `lib/textfield.luau`: the New job / Edit form and its text fields. `mgr_form` is the form's one entry point; its work lives in `lib/mgr_form_*.luau`:
+  - `rows` (row catalog), `model` (form state, seeds, the dirty snapshot, the ctrl+o draft), `when` (schedule preview and the On event rows), `only` (the Only when page), `folder` (folder, roles and branch checks), `valid` (errors by row);
+  - `sections` (the Job page's rows), `text` (text editing), `choice` (switches, menus, steppers, pickers), `checks` (Check now), `save` (Save and cancel, changed fields only), `open` (New, drafts, Edit), `snapshot` (reload restore), `view`, `keys` and `mouse`.
 - `lib/mgr_sheets.luau`: pickers, confirms, key help and the Settings page.
 - `lib/mgr_actions.luau`, `lib/mgr_run.luau`, `lib/mgr_keys.luau`: job and run actions, Run now with a conditions check, single-key actions as rebindable block commands.
 - `lib/mgr_history.luau`: per-job run counters that outlive ledger retention.

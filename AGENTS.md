@@ -4,7 +4,7 @@
 
 The plugin states one Tern version: the one it was most recently built and tested on. It is also the minimum: Tern refuses to load the plugin on an older release. Code and docs carry no notes about how older Tern versions behaved. When you build and test against a newer Tern, update all of these to that version together:
 
-- `lib/const.luau`, `TESTED_TERN`. Settings › Setup (`setup_rows` in `lib/runner.luau`) flags a `tern` command-line tool older than this, and the fake `tern --version` in `test/fake_tern.luau` prints it, so the tests run as the tested version.
+- `lib/const.luau`, `TESTED_TERN`. Settings › Setup (`setup_rows` in `lib/run_setup.luau`) flags a `tern` command-line tool older than this, and the fake `tern --version` in `test/fake_tern.luau` prints it, so the tests run as the tested version.
 - `plugin.toml`, `min_tern_version`.
 - `README.md`, the "Built and tested on Tern X" line under Install.
 - `tern.d.luau`: regenerate with `tern plugin types .`.
