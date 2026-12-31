@@ -2,6 +2,7 @@
 
 Mode: Operate. Visual authority: Tern itself (user's theme, Tern view nodes); no new world. Code-led.
 Approved by Brendan 2026-10-13 after shape (sketch: .impeccable/mocks/decision/hybrid.png).
+Updated 2026-12-31 to match what shipped (0.18.0): where the build rejected a styling or toolbar claim below, the line says what replaced it. DESIGN.md is the reference for tokens and components.
 
 ## Job and audience
 Tern users checking agent work. First question answered: what happened since I last looked; then what needs me; then what runs next. Typical 3–10 jobs, rarely >20.
@@ -13,25 +14,26 @@ Tern users checking agent work. First question answered: what happened since I l
 - **Width:** at ≥ ~150 cols (cx.cols; tune with screenshots) details sit beside the list and follow selection, in both layouts. Narrower: Enter opens details full-width.
 
 ## New / seen
-- New results highlighted until visible in the open manager briefly, then fade (default). Setting "New results": fade once seen | stay until cleared.
+- New results stay highlighted until the user has selected them and moved on, or leaves the manager after using it, then fade (default; replaced the shipped-then-dropped "fade a few seconds after they're visible"). Setting "New results": fade once seen | stay until cleared.
 - A failure keeps its ✗ on the job until its next success.
 - Last-looked marker advances when leaving the manager.
-- Backlog: ≤ ~8 new results → one row each. More → one row per job ("PR triage · 84 runs since Mon · 70 ✓ · 12 ↷ · 2 ✗ · latest …"); failures and needs-you always get their own rows above. Rows do NOT expand; opening the job shows all its runs. "Mark all seen" key and button appear only when something is unseen. Counts tracked independently of the 50-run retention; run lists say "latest 50 of N" when truncated.
+- Backlog: ≤ ~8 new results → one row each. More → one row per job (shipped in words, not glyph counts: "84 runs since Mon: 70 finished, 12 skipped, 2 failed, shown above · latest “…”"); failures and needs-you always get their own rows above. Rows do NOT expand; opening the job shows all its runs. "Mark all seen" key and its entry in the dock's … menu appear only when something is unseen. Counts tracked independently of the 50-run retention; run lists say "latest 50 of N" when truncated.
 
 ## Toolbar
-Job actions and global actions are two groups of the same buttons, apart by space, with the selected job named above the job group; keys shown inside buttons; Delete and Pause all last in their groups, in muted text; separate hint row removed. Forms and dialogs use the same buttons.
+Job actions and global actions are two groups of the same buttons, apart by space, with the selected job named above the job group; keys shown inside buttons; separate hint row removed. Forms and dialogs use the same buttons.
+Shipped instead of "Delete and Pause all last, in muted text": the job group is Open, Run now, Edit, Pause and More ▾ (Duplicate, Check conditions, Open prompt file, Delete last); the manager group is New job and a … menu (Mark all seen, Settings, Help, Pause all last). Delete shows as a filled danger button only when armed ("Delete nightly-tests?"); the full-width details dock keeps Delete as a `danger` button. Phones: Open, Run now and one More menu.
 
 ## Settings
-Manager Settings sheet gains a "Manager" page: Layout (Timeline default | Classic job list), New results (fade once seen | stay until cleared). Palette command "Agent Scheduler: Settings".
+Settings gains Layout (Timeline default | Classic job list) and New results (fade once seen | stay until cleared). Palette command "Agent Scheduler: Settings". Shipped as a Display group on Settings' single page rather than a separate "Manager" page, so the page has no nav list.
 
 ## Styling (approved 2026-10-13: "B with A's markers"; mocks .impeccable/mocks/style/)
 - UI font (--sans) for names/summaries; mono with tabular digits for times/durations/costs.
 - New results: thin left-edge marker (accent; --bad for failures), not full-row wash; fades once seen.
-- Selection: accent outline + light tint; glides between rows (spring-follow).
+- Selection: accent tint (--accent-tint-strong) + 1px inset --accent-ring, the same at rest and hovered; under Increase Contrast a 2px accent ring and no tint. It moves natively with the kit list: no follower overlay and no spring-follow glide (DESIGN.md rejects a follower overlay for selection). Rows themselves still glide to new positions (layout transition).
 - Now rule: accent rule (no glow) with a filled "now · HH:MM" pill; countdown digits roll (-stencil-text-effect: numeric).
 - Running row on the now rule: --live gradient wash + slow pulsing dot.
-- Details: raised card (--card, --r-card, soft shadow); failure called out in a bordered --bad tint block + "Last run failed" badge; settings in a recessed --l1 block.
-- Dock: one outlined button style everywhere (no tray); the Enter/default action is accent-tinted.
+- Details: one flat card (--bg-4, 1px --l3 hairline, --r-card), no shadow: the manager draws no drop shadows, only hairlines and inset rings (replaced the raised card with a soft shadow). A failure is called out once, in the bordered --bad-tint "Latest result" block (the "Last run failed" badge was dropped as a repeat); settings sit in a recessed --fill-2 block (not --l1).
+- Dock: one button style everywhere (no tray); the Enter/default action is Tern's primary button (filled accent, not just tinted).
 - All motion off under prefers-reduced-motion. Light theme: times use --t2 not --t3; status glyphs slightly larger. Verify against 2+ real omp themes in Tern.
 
 ## Time format
