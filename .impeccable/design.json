@@ -1,0 +1,644 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-31T15:43:49+00:00",
+  "title": "Design System: Agent Scheduler",
+  "extensions": {
+    "colorMeta": {
+      "text-primary": {
+        "role": "neutral",
+        "displayName": "Primary text",
+        "canonical": "var(--t1)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#414246",
+          "#626368",
+          "#84868b",
+          "#a9aaaf",
+          "#cdcdd1",
+          "#eeeef0"
+        ]
+      },
+      "text-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary text (numerals)",
+        "canonical": "var(--t2)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232428",
+          "#404249",
+          "#61636b",
+          "#84868e",
+          "#a8aab2",
+          "#cccdd3",
+          "#edeef2"
+        ]
+      },
+      "text-meta": {
+        "role": "neutral",
+        "displayName": "Meta text",
+        "canonical": "var(--t3)",
+        "tonalRamp": [
+          "#0b0b0d",
+          "#232428",
+          "#404249",
+          "#61636b",
+          "#84868e",
+          "#a8aab2",
+          "#cccdd3",
+          "#edeef1"
+        ]
+      },
+      "hairline": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "var(--l2)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#414246",
+          "#626368",
+          "#84868b",
+          "#a9aaaf",
+          "#cdcdd1",
+          "#eeeef0"
+        ]
+      },
+      "hairline-strong": {
+        "role": "neutral",
+        "displayName": "Strong hairline",
+        "canonical": "var(--l3)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#414246",
+          "#626368",
+          "#84868b",
+          "#a9aaaf",
+          "#cdcdd1",
+          "#eeeef0"
+        ]
+      },
+      "hairline-max": {
+        "role": "neutral",
+        "displayName": "Contrast hairline",
+        "canonical": "var(--l4)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#414246",
+          "#626368",
+          "#84868b",
+          "#a9aaaf",
+          "#cdcdd1",
+          "#eeeef0"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "Details card ground",
+        "canonical": "var(--bg-4)",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#636362",
+          "#868685",
+          "#ababaa",
+          "#cececd",
+          "#eeeeee"
+        ]
+      },
+      "wash": {
+        "role": "neutral",
+        "displayName": "Recess and hover wash",
+        "canonical": "var(--fill-2)",
+        "tonalRamp": [
+          "#0b0b0c",
+          "#232426",
+          "#414246",
+          "#626368",
+          "#84868b",
+          "#a9aaaf",
+          "#cdcdd1",
+          "#eeeef0"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Accent",
+        "canonical": "var(--accent)",
+        "tonalRamp": [
+          "#01052b",
+          "#051665",
+          "#0e2aac",
+          "#2550de",
+          "#4478ff",
+          "#6fa3ff",
+          "#a4ccff",
+          "#d6eeff"
+        ]
+      },
+      "accent-ink": {
+        "role": "primary",
+        "displayName": "Accent ink",
+        "canonical": "var(--accent-ink)",
+        "tonalRamp": [
+          "#01052b",
+          "#051665",
+          "#0e2aac",
+          "#2550de",
+          "#4478ff",
+          "#6fa3ff",
+          "#a4ccff",
+          "#d6eeff"
+        ]
+      },
+      "accent-fill": {
+        "role": "primary",
+        "displayName": "Accent fill",
+        "canonical": "var(--accent-fill)",
+        "tonalRamp": [
+          "#01052b",
+          "#051665",
+          "#0e2aac",
+          "#2550de",
+          "#4478ff",
+          "#6fa3ff",
+          "#a4ccff",
+          "#d6eeff"
+        ]
+      },
+      "accent-tint-strong": {
+        "role": "primary",
+        "displayName": "Selection wash",
+        "canonical": "var(--accent-tint-strong)",
+        "tonalRamp": [
+          "#01052b",
+          "#051665",
+          "#0e2aac",
+          "#2550de",
+          "#4478ff",
+          "#6fa3ff",
+          "#a4ccff",
+          "#d6eeff"
+        ]
+      },
+      "accent-ring": {
+        "role": "primary",
+        "displayName": "Selection ring",
+        "canonical": "var(--accent-ring)",
+        "tonalRamp": [
+          "#01052b",
+          "#051665",
+          "#0e2aac",
+          "#2550de",
+          "#4478ff",
+          "#6fa3ff",
+          "#a4ccff",
+          "#d6eeff"
+        ]
+      },
+      "live": {
+        "role": "secondary",
+        "displayName": "Live",
+        "canonical": "var(--live)",
+        "tonalRamp": [
+          "#110223",
+          "#310755",
+          "#571192",
+          "#7a38c0",
+          "#9e5fe9",
+          "#c08cff",
+          "#dcbbff",
+          "#f7e4ff"
+        ]
+      },
+      "live-tint": {
+        "role": "secondary",
+        "displayName": "Live wash",
+        "canonical": "var(--live-tint)",
+        "tonalRamp": [
+          "#110223",
+          "#310755",
+          "#571192",
+          "#7a38c0",
+          "#9e5fe9",
+          "#c08cff",
+          "#dcbbff",
+          "#f7e4ff"
+        ]
+      },
+      "live-tint-strong": {
+        "role": "secondary",
+        "displayName": "Live wash (contrast)",
+        "canonical": "var(--live-tint-strong)",
+        "tonalRamp": [
+          "#110223",
+          "#310755",
+          "#571192",
+          "#7a38c0",
+          "#9e5fe9",
+          "#c08cff",
+          "#dcbbff",
+          "#f7e4ff"
+        ]
+      },
+      "bad": {
+        "role": "secondary",
+        "displayName": "Bad",
+        "canonical": "var(--bad)",
+        "tonalRamp": [
+          "#210001",
+          "#500003",
+          "#890009",
+          "#b81228",
+          "#e3464b",
+          "#ff7977",
+          "#ffafaa",
+          "#ffded9"
+        ]
+      },
+      "bad-tint": {
+        "role": "secondary",
+        "displayName": "Failure wash",
+        "canonical": "var(--bad-tint)",
+        "tonalRamp": [
+          "#210001",
+          "#500003",
+          "#890009",
+          "#b81228",
+          "#e3464b",
+          "#ff7977",
+          "#ffafaa",
+          "#ffded9"
+        ]
+      },
+      "bad-border": {
+        "role": "secondary",
+        "displayName": "Failure edge",
+        "canonical": "var(--bad-border)",
+        "tonalRamp": [
+          "#210001",
+          "#500003",
+          "#890009",
+          "#b81228",
+          "#e3464b",
+          "#ff7977",
+          "#ffafaa",
+          "#ffded9"
+        ]
+      },
+      "bad-fill": {
+        "role": "secondary",
+        "displayName": "Armed delete fill (both docks)",
+        "canonical": "var(--bad-fill)",
+        "tonalRamp": [
+          "#210001",
+          "#500003",
+          "#890009",
+          "#b81228",
+          "#e3464b",
+          "#ff7977",
+          "#ffafaa",
+          "#ffded9"
+        ]
+      },
+      "bad-fill-hover": {
+        "role": "secondary",
+        "displayName": "Armed delete fill, hovered",
+        "canonical": "var(--bad-fill-hover)",
+        "tonalRamp": [
+          "#210001",
+          "#500003",
+          "#890009",
+          "#b81228",
+          "#e3464b",
+          "#ff7977",
+          "#ffafaa",
+          "#ffded9"
+        ]
+      },
+      "warn": {
+        "role": "secondary",
+        "displayName": "Warn",
+        "canonical": "var(--warn)",
+        "tonalRamp": [
+          "#180600",
+          "#3f1700",
+          "#6f2d00",
+          "#984d00",
+          "#bf7200",
+          "#e09a43",
+          "#f5c48d",
+          "#ffe9c9"
+        ]
+      },
+      "warn-ink": {
+        "role": "secondary",
+        "displayName": "Needs-you ink",
+        "canonical": "var(--warn-ink)",
+        "tonalRamp": [
+          "#180600",
+          "#3f1700",
+          "#6f2d00",
+          "#984d00",
+          "#bf7200",
+          "#e09a43",
+          "#f5c48d",
+          "#ffe9c9"
+        ]
+      },
+      "ok": {
+        "role": "secondary",
+        "displayName": "Ok",
+        "canonical": "var(--ok)",
+        "tonalRamp": [
+          "#001104",
+          "#003013",
+          "#005526",
+          "#007a44",
+          "#139f66",
+          "#5ec28e",
+          "#9fdfba",
+          "#d4f9e3"
+        ]
+      },
+      "on-fill": {
+        "role": "neutral",
+        "displayName": "White on fill",
+        "canonical": "#fff",
+        "tonalRamp": [
+          "#0b0b0b",
+          "#242424",
+          "#424242",
+          "#636363",
+          "#868686",
+          "#ababab",
+          "#cecece",
+          "#eeeeee"
+        ]
+      },
+      "grad-ink": {
+        "role": "neutral",
+        "displayName": "Ink on the brand gradient",
+        "canonical": "var(--grad-ink)",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#222427",
+          "#3f4348",
+          "#60636a",
+          "#82868d",
+          "#a7abb1",
+          "#cbced2",
+          "#edeef1"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "body": {
+        "displayName": "Body",
+        "purpose": "Rows, kv facts, dialog copy and dock text in the sans region face."
+      },
+      "detail-title": {
+        "displayName": "Detail title",
+        "purpose": "The job name atop the details card; the only size above body."
+      },
+      "button-label": {
+        "displayName": "Button label",
+        "purpose": "Kit button labels and menu triggers; keys follow as a quieter suffix."
+      },
+      "group-heading": {
+        "displayName": "Group heading",
+        "purpose": "Help dialog group headings, muted in --t3."
+      },
+      "numeral": {
+        "displayName": "Numeral",
+        "purpose": "Times, durations and costs: mono with tabular figures in --t2."
+      },
+      "now-pill": {
+        "displayName": "Now pill",
+        "purpose": "The \"now · HH:MM\" pill on the now rule."
+      },
+      "keycap": {
+        "displayName": "Keycap",
+        "purpose": "Keycaps in the help dialog and key spans in hints."
+      }
+    },
+    "shadows": [
+      {
+        "name": "pick-ring",
+        "value": "inset 0 0 0 1px var(--accent-ring)",
+        "purpose": "The picked row's ring, at rest and hovered."
+      },
+      {
+        "name": "keycap-ring",
+        "value": "inset 0 0 0 1px var(--l2)",
+        "purpose": "Keycap ring in the help dialog."
+      },
+      {
+        "name": "pick-ring-contrast",
+        "value": "inset 0 0 0 2px var(--accent)",
+        "purpose": "Picked row under Increase Contrast, with no wash."
+      },
+      {
+        "name": "live-edge-contrast",
+        "value": "inset 2px 0 0 var(--live)",
+        "purpose": "Live row's edge under Increase Contrast."
+      },
+      {
+        "name": "settings-ring-contrast",
+        "value": "inset 0 0 0 1px var(--l3)",
+        "purpose": "Settings recess under Increase Contrast."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "var(--out)",
+        "purpose": "Row edge fade (600ms) and row background (180ms)."
+      },
+      {
+        "name": "ease",
+        "value": "var(--ease)",
+        "purpose": "Live dot pulse, 3s, opacity 1 to .4."
+      },
+      {
+        "name": "row-edge-fade",
+        "value": "600ms",
+        "purpose": "Fresh-result marker fading once the result counts as seen (selected and moved past, or the manager left after a key or click)."
+      },
+      {
+        "name": "row-background",
+        "value": "180ms",
+        "purpose": "Row background changes."
+      },
+      {
+        "name": "live-pulse",
+        "value": "3s",
+        "purpose": "Live run dot."
+      },
+      {
+        "name": "numeric-roll",
+        "value": "300ms",
+        "purpose": "-stencil-text-effect: numeric on mono numerals."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "split",
+        "value": "150 columns"
+      },
+      {
+        "name": "run-stats",
+        "value": "560px"
+      },
+      {
+        "name": "stacked-form-and-phone-dock",
+        "value": "480px"
+      },
+      {
+        "name": "phone-row",
+        "value": "420px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Default Button",
+      "kind": "button",
+      "refersTo": "button-default",
+      "description": "Kit default button for most actions, with its key as a quiet suffix.",
+      "html": "<button class=\"ds-btn ds-btn-default\"><span>Run now</span><span class=\"ds-btn-keys\">R</span></button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-ctl, 8px); font: 500 12.5px/1 var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; transition: background-color .15s, color .15s, transform .3s; } .ds-btn:active { transform: scale(.98); transition: none; } .ds-btn:focus-visible { outline: 2px solid var(--accent-ring, rgba(61,111,255,.55)); outline-offset: 1px; } .ds-btn-keys { font-size: 11.5px; opacity: .5; } .ds-btn-default { color: var(--t2, #55575f); background: var(--fill-2, rgba(27,28,32,.06)); box-shadow: inset 0 0 0 1px var(--l2, rgba(27,28,32,.09)); } .ds-btn-default:hover { color: var(--t1, #1b1c20); background: var(--l2, rgba(27,28,32,.09)); }"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one action the view exists for (Open, Save, Use example).",
+      "html": "<button class=\"ds-btn ds-btn-primary\"><span>Open</span><span class=\"ds-btn-keys\">⏎</span></button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-ctl, 8px); font: 500 12.5px/1 var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; transition: filter .15s, transform .3s; } .ds-btn:active { transform: scale(.98); transition: none; } .ds-btn:focus-visible { outline: 2px solid var(--accent-ring, rgba(61,111,255,.55)); outline-offset: 1px; } .ds-btn-keys { font-size: 11.5px; opacity: .65; } .ds-btn-primary { color: var(--grad-ink, #05070b); background: var(--grad, linear-gradient(135deg, #44cfff, #3b6cff)); box-shadow: 0 0 0 1px rgba(61,111,255,.25); } .ds-btn-primary:hover { filter: brightness(1.05); }"
+    },
+    {
+      "name": "Quiet Button",
+      "kind": "button",
+      "refersTo": "button-quiet",
+      "description": "Cancel, Close, Keep, Back and Pause all: no fill, no ring.",
+      "html": "<button class=\"ds-btn ds-btn-quiet\"><span>Cancel</span><span class=\"ds-btn-keys\">esc</span></button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-ctl, 8px); font: 500 12.5px/1 var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; transition: background-color .15s, transform .3s; } .ds-btn:active { transform: scale(.98); transition: none; } .ds-btn:focus-visible { outline: 2px solid var(--accent-ring, rgba(61,111,255,.55)); outline-offset: 1px; } .ds-btn-keys { font-size: 11.5px; opacity: .5; } .ds-btn-quiet { color: var(--t2, #55575f); background: transparent; } .ds-btn-quiet:hover { background: var(--l1, rgba(27,28,32,.06)); }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Delete, Stop run and Start fresh; Delete arms on the first press.",
+      "html": "<button class=\"ds-btn ds-btn-danger\"><span>Delete</span><span class=\"ds-btn-keys\">D D</span></button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-ctl, 8px); font: 500 12.5px/1 var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; transition: background-color .15s, transform .3s; } .ds-btn:active { transform: scale(.98); transition: none; } .ds-btn:focus-visible { outline: 2px solid var(--bad, #e5484d); outline-offset: 1px; } .ds-btn-keys { font-size: 11.5px; opacity: .5; } .ds-btn-danger { color: var(--bad, #e5484d); background: rgba(229,72,77,.09); } .ds-btn-danger:hover { background: rgba(229,72,77,.15); }"
+    },
+    {
+      "name": "Armed Delete Button",
+      "kind": "button",
+      "refersTo": "button-delete-armed",
+      "description": "The second step of Delete in the list dock and the details dock alike: the one filled danger button, naming its job.",
+      "html": "<button class=\"ds-btn ds-btn-armed\"><span>Delete nightly-tests?</span><span class=\"ds-btn-keys\">D</span></button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 0; border-radius: var(--r-ctl, 8px); font: 500 12.5px/1 var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; transition: background-color .15s, transform .3s; } .ds-btn:active { transform: scale(.98); transition: none; } .ds-btn:focus-visible { outline: 2px solid var(--bad, #e5484d); outline-offset: 1px; } .ds-btn-keys { font-size: 11.5px; opacity: .65; } .ds-btn-armed { color: #fff; background: var(--bad-fill, #c4282d); } .ds-btn-armed:hover { background: var(--bad-fill-hover, #a92126); }"
+    },
+    {
+      "name": "Now Rule and Pill",
+      "kind": "custom",
+      "refersTo": "now-pill",
+      "description": "The one horizontal accent: a 1px rule with a filled now pill.",
+      "html": "<div class=\"ds-now\"><span class=\"ds-now-pill\">now · 22:40</span></div>",
+      "css": ".ds-now { position: relative; display: flex; align-items: center; min-height: 24px; margin: 12px 0; } .ds-now::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--accent, #3d6fff); } .ds-now-pill { position: relative; margin-left: 10px; padding: 3px 9px; border-radius: var(--r-chip, 6px); background: var(--accent-fill, #2f5fe6); color: #fff; font: 600 13px/18px var(--mono, ui-monospace, 'SF Mono', Menlo, monospace); font-variant-numeric: tabular-nums; }"
+    },
+    {
+      "name": "Timeline Result Row",
+      "kind": "custom",
+      "refersTo": "list-row",
+      "description": "A log entry with the fresh-result left edge and the picked-row ring; picked detail text steps to --t2, and under Increase Contrast the pick is a 2px ring with no wash.",
+      "html": "<div class=\"ds-row ds-row-new\" tabindex=\"0\"><span class=\"ds-num\">Wed 08:00</span><span class=\"ds-name\">✓ deps-audit</span><span class=\"ds-muted\">· quiet  nothing to report</span><span class=\"ds-val ds-num\">1m 24s · $0.01</span></div><div class=\"ds-row ds-row-new-failed ds-row-pick\" tabindex=\"0\"><span class=\"ds-num\">Wed 02:00</span><span class=\"ds-name\">✗ nightly-tests</span><span class=\"ds-bad\">· failed</span><span class=\"ds-muted ds-detail\">3 tests failing</span><span class=\"ds-val ds-num\">8m 51s · $0.07</span></div>",
+      "css": ".ds-row { display: flex; align-items: baseline; gap: 8px; margin: 2px 0; padding: 7px 8px; border-left: 2px solid transparent; border-radius: var(--r-ctl, 8px); color: var(--t1, #1b1c20); font: 400 13px/18px var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; transition: border-color 600ms var(--out, cubic-bezier(0.16,1,0.3,1)), background-color 180ms var(--out, cubic-bezier(0.16,1,0.3,1)); } .ds-row:hover { background: var(--fill-2, rgba(27,28,32,.06)); } .ds-row:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-ring, rgba(61,111,255,.55)); } .ds-row:active { background: var(--fill-4, rgba(27,28,32,.15)); } .ds-row-new { border-left-color: var(--accent, #3d6fff); } .ds-row-new-failed { border-left-color: var(--bad, #e5484d); } .ds-row-pick, .ds-row-pick:hover { background: var(--accent-tint-strong, rgba(61,111,255,.16)); box-shadow: inset 0 0 0 1px var(--accent-ring, rgba(61,111,255,.55)); } .ds-num { font-family: var(--mono, ui-monospace, 'SF Mono', Menlo, monospace); font-variant-numeric: tabular-nums; color: var(--t2, #55575f); } .ds-name { font-weight: 600; } .ds-muted { color: var(--t3, #6a6c74); } .ds-bad { color: var(--bad-ink, #c9363b); } .ds-val { margin-left: auto; flex: none; } .ds-row-pick .ds-muted { color: var(--t2, #55575f); } @media (prefers-contrast: more) { .ds-row-new, .ds-row-new-failed { border-left-width: 4px; } .ds-row-pick, .ds-row-pick:hover { background: transparent; box-shadow: inset 0 0 0 2px var(--accent, #3d6fff); } }"
+    },
+    {
+      "name": "Live Run Row",
+      "kind": "custom",
+      "refersTo": "live-row",
+      "description": "A run in flight on the now line: live gradient wash and a slow pulsing dot.",
+      "html": "<div class=\"ds-live\" tabindex=\"0\"><span class=\"ds-live-name\">docs-link-check</span><span class=\"ds-live-msg\">Running external link checker</span><span class=\"ds-live-time\">16.4s</span></div>",
+      "css": ".ds-live { position: relative; display: flex; align-items: baseline; gap: 10px; padding: 7px 8px 7px 14px; border-radius: var(--r-ctl, 8px); background: linear-gradient(to right, var(--live-tint, rgba(168,106,244,.10)), transparent); color: var(--t1, #1b1c20); font: 400 13px/18px var(--sans, -apple-system, system-ui, sans-serif); cursor: pointer; } .ds-live::before { content: ''; position: absolute; left: 4px; top: 13px; width: 6px; height: 6px; border-radius: 50%; background: var(--live, #a86af4); animation: ds-live-pulse 3s var(--ease, cubic-bezier(0.2,0.7,0.2,1)) infinite; } @keyframes ds-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } } .ds-live:hover { background: var(--live-tint-strong, rgba(168,106,244,.16)); } .ds-live:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--accent-ring, rgba(61,111,255,.55)); } .ds-live:active { background: var(--live-tint-strong, rgba(168,106,244,.16)); } .ds-live-name { font-weight: 600; } .ds-live-msg { color: var(--t3, #6a6c74); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .ds-live-time { font-family: var(--mono, ui-monospace, Menlo, monospace); font-variant-numeric: tabular-nums; color: var(--t2, #55575f); } @media (prefers-reduced-motion: reduce) { .ds-live::before { animation: none; } }"
+    },
+    {
+      "name": "Job Details Card",
+      "kind": "card",
+      "refersTo": "detail-card",
+      "description": "One flat --bg-4 card: title, status, latest result callout, settings recess.",
+      "html": "<section class=\"ds-detail\"><h2 class=\"ds-detail-title\">nightly-tests</h2><p class=\"ds-detail-status\">○ Active · next tomorrow 02:00</p><div class=\"ds-latest ds-latest-failed\"><strong>✗ Latest result · failed · Wed 02:00</strong><span>3 tests failing in auth/session.spec.ts</span></div><dl class=\"ds-settings\"><dt>When</dt><dd>Weekdays at 02:00</dd><dt>Folder</dt><dd>~/Dev/acme/api</dd></dl></section>",
+      "css": ".ds-detail { display: flex; flex-direction: column; gap: 6px; padding: 16px; background: var(--bg-4, #f6f6f5); border: 1px solid var(--l3, rgba(27,28,32,.14)); border-radius: var(--r-card, 12px); color: var(--t1, #1b1c20); font: 400 13px/18px var(--sans, -apple-system, system-ui, sans-serif); } .ds-detail-title { margin: 0; font-size: 17px; font-weight: 650; } .ds-detail-status { margin: 0; color: var(--t3, #6a6c74); } .ds-latest { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--l2, rgba(27,28,32,.09)); border-radius: var(--r-ctl, 8px); } .ds-latest-failed { background: var(--bad-tint, rgba(229,72,77,.10)); border-color: var(--bad-border, rgba(229,72,77,.22)); color: var(--bad-ink, #c9363b); } .ds-settings { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; padding: 12px; background: var(--fill-2, rgba(27,28,32,.06)); border-radius: var(--r-ctl, 8px); } .ds-settings dt { color: var(--t3, #6a6c74); } .ds-settings dd { margin: 0; }"
+    },
+    {
+      "name": "Keycap",
+      "kind": "chip",
+      "refersTo": "keycap",
+      "description": "Help dialog keycaps matching the kit: mono 11px on --fill-2 with an --l2 ring.",
+      "html": "<span class=\"ds-keys\"><kbd class=\"ds-kbd\">⇧</kbd><kbd class=\"ds-kbd\">P</kbd></span>",
+      "css": ".ds-keys { display: inline-flex; gap: 3px; } .ds-kbd { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 4px; text-align: center; font: 500 11px/18px var(--mono, ui-monospace, 'SF Mono', Menlo, monospace); color: var(--t2, #55575f); background: var(--fill-2, rgba(27,28,32,.06)); box-shadow: inset 0 0 0 1px var(--l2, rgba(27,28,32,.09)); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Logbook at the Now Line",
+    "overview": "The manager reads like a ship's log kept by Tern itself: what ran since you last looked sits above a single accent line marked with the current time, and what runs next sits below it, in time order. Everything is a plain row in Tern's own list, in Tern's own type and theme colours. The plugin owns no palette, no font, no logo and no chrome of its own; its only additions are a handful of marks that say *new*, *failed*, *running*, *needs you*, *picked* and *now*, each drawn with one of Tern's hue roles and each repeated in a glyph or a word.\n\nThis is an Operate surface (the approved surface brief is `.impeccable/briefs/manager.md`). Restraint is the craft: the timeline answers \"what happened, what needs me, what's next\" before any authoring control appears, the job details are one flat card beside the list, and every action is a Tern button or menu entry that shows its key. Wherever the kit already has a component (list `item`, `agent` row, `prefs` page, `picker`, `overlay`, `menu`, `kv`, `button`, widget card), the manager uses it; `manager.css` only adjusts metrics the kit has no prop for, and its header comment lists each kit-internal class it touches and why.\n\nRejected outright: a separate brand or palette, hex colours in sheets, charts, stat tiles or count badges in the manager (the run-duration bar chart and the totals strip were removed), inline expanding rows, full-row status washes, glows, and a follower overlay for selection.",
+    "keyCharacteristics": [
+      "Theme-following: every colour is a Tern variable or a kit `tone`, so light, dark, any user theme and Increase Contrast work without plugin rules.",
+      "Sans for words, mono with tabular figures for every time, duration and cost.",
+      "Flat: one tonal card, hairlines and inset rings; no drop shadows of the plugin's own.",
+      "Status is a glyph plus a word plus (optionally) a tone, from one shared table (`lib/states.luau`), never colour alone.",
+      "Keyboard-first and pointer-complete: each key has a button or menu entry, and each of those shows its key."
+    ],
+    "rules": [
+      {
+        "name": "The Role Not Value Rule",
+        "body": "A colour in `manager.css` is always `var(--role)`: pick `--H`, `--H-ink`, `--H-fill`, `--H-tint`, `--H-tint-strong`, `--H-border` or `--H-ring` by what is painted, and never mix a base hue yourself. The file's first comment states this; any hex other than `#fff` on `--accent-fill` or `--bad-fill` fails review.",
+        "section": "colors"
+      },
+      {
+        "name": "The Mark Not Wash Rule",
+        "body": "Status colours the edge, the glyph or the word, not the row. New results get a 2px left bar, not a tint; failure gets a tinted block only once, in the details card's latest-result callout. The live row's wash is the one exception, because it is a single row on the now line.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Faces Rule",
+        "body": "Words in sans, numbers that change in mono with tabular figures. A time in sans or a job name in mono is wrong.",
+        "section": "typography"
+      },
+      {
+        "name": "The Washes Become Edges Rule",
+        "body": "Under `prefers-contrast: more`, every tint the manager draws turns into a solid edge: the picked row drops its wash for a 2px ring, fresh-result bars go 4px, a failed latest result gets a full `--bad` border, live rows get an edge, the now line goes 2px, and badge text turns `--t1`. A new tint needs its contrast edge in the same change.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** paint with Tern role variables and kit `tone`s only (`var(--accent)`, `var(--bad-tint)`, `tone = \"warning\"`), scoped under `.sf-main[data-surface='plugin.tern-agent-scheduler.manager']`.",
+      "**Do** take every state's glyph, word and tone from `lib/states.luau` and show the glyph and the word together: ⚠ needs you, ● running, ○ queued, ✓ finished, ✓ quiet, ✗ failed, ✗ timed out, ⚠ blocked, ↷ skipped, ◌ missed, ■ stopped, Ⅱ paused, ⚠ needs fixing.",
+      "**Do** set times, durations and costs in mono with tabular figures in `--t2`, and write them concretely: \"09:00\", \"tomorrow 09:00\", \"Mon 09:00\", \"12 Oct 09:00\", \"in 3h 20m\", \"8m 51s · $0.07\", following the user's Time format setting.",
+      "**Do** separate facts with \" · \" and keep copy in sentence case with no exclamation marks or emoji; say what happened, then what to do (\"Saved data is damaged, so jobs are paused. Start fresh moves it to the backups folder, or open the data folder to repair it by hand.\").",
+      "**Do** show every action as a kit button or menu entry with its keycaps, give every key one of those, and show a hint row only for keys nothing else shows.",
+      "**Do** make a destructive or costly action take two steps that name their target (\"Delete nightly-tests?\", \"Run now?\").",
+      "**Do** reserve the 2px transparent left edge on any new row kind so a status marker never shifts its text, and add its Increase Contrast edge in the same change.",
+      "**Do** use kit components first and touch a kit-internal class only with a comment in `manager.css` saying why no prop does the job."
+    ],
+    "donts": [
+      "**Don't** write a hex colour, a `light-dark()` pair or a `color-mix()` of a base hue in `manager.css`; the only literal is `#fff` on `--accent-fill` or `--bad-fill`.",
+      "**Don't** tint whole rows by status, add charts, stat tiles or count badges to the manager, or make rows expand inline.",
+      "**Don't** add drop shadows or glows; the now line is a plain 1px rule (the old 8px glow was invisible).",
+      "**Don't** let the value column (next run, countdown, duration and cost) shrink or truncate; the detail goes first.",
+      "**Don't** use `--accent` for text; coloured text is `--accent-ink`, and it marks only a run under 5 minutes away.",
+      "**Don't** start runs in front or move focus to them; the manager points to a run and the user goes there."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "24c02a818b0479b351f398a26e13852b241e44fff341cf3cd3d77dfbcff5008a"
+  }
+}

@@ -11,7 +11,7 @@ local ui = tern.ui
 -- The caller is still this file, so "./blocks/<id>" resolves against the package root.
 local load_module: (string) -> any = require :: any
 
-local function stub(decl: manifest.BlockDecl, problem: string): BlockDef<{}>
+local function stub(decl: manifest.BlockDecl, problem: string): BlockDef<any>
 	return {
 		init = function(_cx, _args, _saved)
 			return {}

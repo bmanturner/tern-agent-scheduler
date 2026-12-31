@@ -40,7 +40,9 @@ function R.run_now(state: State, job_id: string, opts: { override: string?, toas
 			return
 		end
 		state.notice = nil
-		state.sheet = { kind = "run_anyway", job_id = job_id, text = v.text, code = v.code, override = opts.override }
+		local text: string? = v.text
+		local code: string? = v.code
+		state.sheet = { kind = "run_anyway", job_id = job_id, text = text, code = code, override = opts.override }
 		C.render(state)
 	end)
 end

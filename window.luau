@@ -17,7 +17,7 @@ local carly = require("./lib/carly")
 
 -- Tern pauses a hook that runs over its time budget (5 s, doubling on repeats, at most 5 min) and resumes it on its
 -- own. Log it, and let the scheduler status say so while anything is paused.
-local okb = pcall(tern.on, "budget", function(ev: BudgetEvent, _cx: WindowCx)
+local function on_budget(ev: BudgetEvent, _cx: WindowCx)
 	if ev.state == "paused" then
 		tern.log.warn(
 			string.format(
@@ -31,6 +31,10 @@ local okb = pcall(tern.on, "budget", function(ev: BudgetEvent, _cx: WindowCx)
 		tern.log.info(string.format("tern-agent-scheduler: %s resumed", tostring(ev.hook)))
 	end
 	pcall(status.budget, ev.hook, ev.state)
+end
+-- Through a closure: pcall(tern.on, …) would type-check against tern.on's first overload ("locale") only.
+local okb = pcall(function()
+	tern.on("budget", on_budget)
 end)
 if not okb then
 	tern.log.debug("tern-agent-scheduler: no budget event")

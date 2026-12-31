@@ -92,7 +92,7 @@ local function parse_text(text: string): File
 		end)
 		if ok and type(v) == "table" and type(v.run_id) == "string" then
 			-- run_dir is derived from validated ids; a tampered value is never used as a path (F60)
-			if type(v.job_id) == "string" and v.job_id:match("^j_[a-z0-9]+$") and v.run_id:match("^r_[%w_]+$") then
+			if type(v.job_id) == "string" and string.match(v.job_id, "^j_[a-z0-9]+$") and string.match(v.run_id, "^r_[%w_]+$") then
 				v.run_dir = string.format("runs/%s/%s", v.job_id, v.run_id)
 			else
 				v.run_dir = nil
@@ -141,7 +141,7 @@ end
 -- run_dir is rebuilt from validated ids, never trusted from disk (F60).
 local function remove_run_dir(run: Run)
 	local job_id, run_id = run.job_id, run.run_id
-	if type(job_id) == "string" and type(run_id) == "string" and job_id:match("^j_[a-z0-9]+$") and run_id:match("^r_[%w_]+$") then
+	if type(job_id) == "string" and type(run_id) == "string" and string.match(job_id, "^j_[a-z0-9]+$") and string.match(run_id, "^r_[%w_]+$") then
 		store.remove(string.format("runs/%s/%s", job_id, run_id))
 	end
 end
@@ -261,7 +261,7 @@ function ledger.reason_text(code: string?, run: Run): string
 	elseif c == "launch_error" then
 		-- the launcher's detail says why: a sentence of its own ("Tern's session service isn't reachable."), or the
 		-- first line of what tern printed ("tern new: …"), quoted
-		local said = if type(detail) == "string" then (detail:match("[^\r\n]+") or ""):gsub("^%s+", ""):gsub("%s+$", "") else ""
+		local said = if type(detail) == "string" then (string.match(detail, "[^\r\n]+") or ""):gsub("^%s+", ""):gsub("%s+$", "") else ""
 		local length = utf8.len(said)
 		if length ~= nil and length > 160 then
 			said = said:sub(1, (utf8.offset(said, 160) :: number) - 1) .. "…"
@@ -324,7 +324,8 @@ function ledger.reason_text(code: string?, run: Run): string
 		if need == nil or need == "" then
 			return "Blocked: this job needs a newer omp. Update omp."
 		end
-		return string.format("Blocked: needs omp %s or later %s. Update omp.", need, what)
+		-- both captures match together, so `what` is set whenever `need` is
+		return string.format("Blocked: needs omp %s or later %s. Update omp.", need, what :: string)
 	elseif c == "cost_cap" then
 		local cap = tonumber(run.max_cost)
 		local s = if cap ~= nil then string.format("Stopped at its %s spend cap.", validate.usd(cap)) else "Stopped at its spend cap."

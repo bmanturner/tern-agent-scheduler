@@ -11,9 +11,9 @@ local DOW_CRON = { [0]="SUN","MON","TUE","WED","THU","FRI","SAT" }
 local function time_of_day(s: string): (number?, number?)       -- "9am" "9:30pm" "09:00" "noon" ":15"(minute only handled elsewhere)
   if s == "noon" then return 12, 0 elseif s == "midnight" then return 0, 0 end
   local h, m, ap = s:match("^(%d%d?):(%d%d)%s*([ap]m)$")
-  if not h then h, m, ap = s:match("^(%d%d?):(%d%d)()$") ap = nil end
-  if not h then h, ap = s:match("^(%d%d?)%s*([ap]m)$") m = "0" end
-  if not h then h = s:match("^(%d%d?)$") m = "0" end            -- bare "9" = 09:00 (24 h clock)
+  if not h then h, m, ap = s:match("^(%d%d?):(%d%d)()$"); ap = nil end
+  if not h then h, ap = s:match("^(%d%d?)%s*([ap]m)$"); m = "0" end
+  if not h then h = s:match("^(%d%d?)$"); m = "0" end            -- bare "9" = 09:00 (24 h clock)
   if not h then return nil, nil end
   local raw, Mi = tonumber(h) or 0, tonumber(m) or 0
   if ap and (raw < 1 or raw > 12) then return nil, nil end
@@ -50,7 +50,7 @@ function M.parse(input: string, now: number)
   if s == "manual" or s == "never" or s == "off" then return rec("manual", "") end
 
   -- (a) raw cron / macro
-  local nf = 0 for _ in s:gmatch("%S+") do nf += 1 end
+  local nf = 0; for _ in s:gmatch("%S+") do nf += 1 end
   if s:sub(1, 1) == "@" or (nf == 5 and s:match("^[%d%*]")) then
     local spec, err = cron.parse(s)
     if not spec then return nil, err end
@@ -62,7 +62,7 @@ function M.parse(input: string, now: number)
   if n and UNIT[u] then
     local secs = tonumber(n) * UNIT[u]
     if secs < 60 then return nil, "Minimum is 1 minute" end
-    local r = rec("once", "") r.run_at = -((-(now + secs)) // 60) * 60 return r
+    local r = rec("once", ""); r.run_at = -((-(now + secs)) // 60) * 60; return r
   end
 
   -- (c) interval: every 30m / every 2 hours / every hour
@@ -71,7 +71,7 @@ function M.parse(input: string, now: number)
     local secs = (n2 == "" and 1 or tonumber(n2)) * UNIT[u2]
     if secs < cron.MIN_INTERVAL_S then return nil, "Minimum interval is 5 minutes" end
     if secs > 86400 then return nil, "Maximum interval is 24 hours; for longer periods use 'daily at 09:00', 'every monday 9am' or a cron expression" end
-    local r = rec("interval", tostring(secs)) r.secs = secs return r
+    local r = rec("interval", tostring(secs)); r.secs = secs; return r
   end
 
   -- one-shot "at 15:00": next occurrence of that time, today or tomorrow
@@ -85,7 +85,7 @@ function M.parse(input: string, now: number)
         local y2, m2, d2 = cron.add_days(w.year, w.month, w.day, 1)
         t = cron.resolve(y2, m2, d2, H, Mi)
       end
-      local r = rec("once", "") r.run_at = t return r
+      local r = rec("once", ""); r.run_at = t; return r
     end
     -- dated one-shots as Carly writes her own tasks: "at 2026-10-04 09:00", "at tomorrow 9am"
     if at:match("^%d%d%d%d%-%d%d%-%d%d ") or at:match("^today ") or at:match("^tomorrow ") then
@@ -124,7 +124,7 @@ function M.parse(input: string, now: number)
     end
     if base then
       if base <= now then return nil, "That time has already passed" end
-      local r = rec("once", "") r.run_at = base return r
+      local r = rec("once", ""); r.run_at = base; return r
     end
   end
   return nil, "Not understood. Try: 'weekdays at 9am', 'every monday 9am', 'mon,thu 18:30', 'every 2h', 'in 20m', 'tomorrow 9am', '2026-10-12 09:00', or cron '0 9 * * 1-5'"

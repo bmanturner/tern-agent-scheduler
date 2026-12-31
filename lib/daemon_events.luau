@@ -54,7 +54,7 @@ local function log_warn(...: any)
 	end)
 end
 
-local function id_text(v: any): string?
+local function id_text(v: unknown): string?
 	if type(v) == "number" then
 		return string.format("%.0f", v)
 	elseif type(v) == "string" and v:match("^%d+$") then
@@ -134,7 +134,7 @@ local function spawn()
 				end
 				child, running = nil, false
 				clients_known = false
-				pcall(store.remove, PID_FILE)
+				pcall(store.remove, PID_FILE, nil)
 				if stopped then
 					return
 				end
@@ -215,7 +215,7 @@ function daemon_events.stop()
 			c:kill("terminate")
 		end)
 	end
-	pcall(store.remove, PID_FILE)
+	pcall(store.remove, PID_FILE, nil)
 end
 
 -- True while the child runs: pane news reaches the host as it happens.

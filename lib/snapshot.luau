@@ -80,7 +80,7 @@ local function job_entries(paused_all: boolean, home: string): ({ any }, { id: s
 			folder = validate.tilde(tostring(j.cwd), home),
 			enabled = enabled,
 			paused_reason = (not enabled) and st.paused_reason or nil,
-			only_when = if type(j.conditions) == "table" and #j.conditions > 0 then conditions.describe(j.conditions) else nil,
+			only_when = if type(j.conditions) == "table" and #j.conditions > 0 then conditions.describe(j.conditions :: { conditions.Cond }) else nil,
 			created_by = j.created_by or "user",
 			created_source = j.created_source,
 			last = last_of(st),
@@ -229,6 +229,8 @@ function snapshot.publish(view: View, now: number)
 		managers = array(view.managers),
 		session_name = type(settings.session_name) == "string" and settings.session_name or const.SESSION_NAME_DEFAULT,
 		placement = placement_where,
+		-- The approval new jobs get (Quick add's field names it); jobs.luau applies the same default.
+		approval = if type(defaults.approval) == "string" then defaults.approval else "yolo",
 		-- Notifications waiting for their window, or posted and to be taken back once resolved (lib/notify.luau).
 		notices = array(notify.published(view.inflight, now)),
 	}

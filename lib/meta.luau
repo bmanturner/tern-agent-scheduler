@@ -68,7 +68,7 @@ function meta.running(): Running
 	local commit: string? = nil
 	pcall(function()
 		local origin = T().json.decode(T().fs.read(T().plugin.dir .. "/.tern-origin.json", 65536))
-		if type(origin) == "table" and type(origin.commit) == "string" and origin.commit:match("^%x+$") then
+		if type(origin) == "table" and type(origin.commit) == "string" and string.match(origin.commit, "^%x+$") then
 			commit = origin.commit
 		end
 	end)
@@ -131,18 +131,20 @@ function meta.new_backup(label: string?, now: number): string
 	return dir
 end
 
+type Backup = { name: string, at: number }
+
 -- Keeps const.BACKUPS_KEEP backups: `just` (the folder just written, even when the clock was set back since an older
 -- one) and the newest others by the time in their names. Other folders there are left alone.
 function meta.prune(just: string)
 	local name_of = just:match("[^/]+$")
-	local found: { { name: string, at: number } } = {}
+	local found: { Backup } = {}
 	for _, name in store.list(DIR) do
 		local at = tonumber(name:match("%-(%d+)$"))
 		if at ~= nil and name ~= name_of then
 			table.insert(found, { name = name, at = at })
 		end
 	end
-	table.sort(found, function(a, b)
+	table.sort(found, function(a: Backup, b: Backup)
 		if a.at ~= b.at then
 			return a.at > b.at
 		end

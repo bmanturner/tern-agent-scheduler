@@ -53,7 +53,13 @@ function host_widget.on_action(ev: WidgetActionEvent, h: { [string]: any })
 		h.stop(p.run_id)
 	elseif kind == "ack_failed" then
 		h.ack_failed(p.run_id)
+	elseif kind == "arm_run" then
+		-- The first click on Run now: redraw at once with the row asking "Run now?".
+		status.arm_run(p.job_id, os.time())
+		last_compute = -math.huge
+		host_widget.update(os.time())
 	elseif kind == "run_now" then
+		status.disarm()
 		local ok, why = h.run_now(p.job_id, window)
 		if not ok then
 			warn("tern-agent-scheduler: widget Run now refused", tostring(why))
@@ -99,7 +105,7 @@ function host_widget.update(now: number)
 	end
 	local serial = snapshot.serial()
 	local mono = (tern :: any).now()
-	if serial == last_serial and mono - last_compute < MIN_REFRESH_MS then
+	if serial == last_serial and mono - last_compute < MIN_REFRESH_MS and not status.arm_lapsed(now) then
 		return
 	end
 	local snap, hot = snapshot.last()

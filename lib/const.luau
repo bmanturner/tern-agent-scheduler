@@ -9,6 +9,9 @@ local const = {
 	DISPLAY_NAME = "Agent Scheduler",
 	SESSION_NAME_DEFAULT = "Scheduled runs",
 	FIXED_POSITIONAL = "Run the scheduled job described in the attached file.",
+	-- The Tern release this version is built and tested on, and the oldest it loads on. plugin.toml's
+	-- min_tern_version, README's "Built and tested on Tern" line and tern.d.luau match it (`bun run check`).
+	TESTED_TERN = "1.0.8",
 
 	-- clock and loops
 	PUMP_MS = 2000,
@@ -102,5 +105,12 @@ const.INFLIGHT = {
 	running = true,
 	needs_input = true,
 } :: { [string]: boolean }
+
+-- Each approval mode's name, as the manager's Approval row and every message about a job say it.
+const.APPROVAL_LABEL = {
+	yolo = "Hands-off",
+	write = "Ask before commands",
+	always_ask = "Ask for everything",
+} :: { [string]: string }
 
 return const

@@ -233,7 +233,11 @@ local job = jobs.create({ name = "row-job", prompt = "x", when = "manual", cwd =
 local function task_of(wait, last)
 	local row_run = { run_id = "r_row", job_id = job.id, state = "needs_input", state_since = os.time() - 60, wait = wait, last_message = last }
 	local node = L.agent_row({ sec = "needs", key = "r_row", id = "r_row", kind = "run", job = job, run = row_run }, os.time(), 3, false)
-	return node.p.task
+	-- the question is the row's wrapped second line, not its one-line task
+	assert(node.p.task == nil and node.p.model == nil, "a needs-you row keeps its line for the question")
+	local q = node.c[1]
+	assert(q.p.role == "tas.needs-you-question" and q.p.lines == 2, "the question wraps to two lines")
+	return q.c[1].t
 end
 print("row: " .. tostring(task_of({ kind = "approval", tool = "bash", detail = "git push origin main", since = os.time() - 60 })))
 print("row: " .. tostring(task_of({ kind = "approval", tool = "edit", since = os.time() - 60 })))

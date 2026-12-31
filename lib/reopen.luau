@@ -143,7 +143,7 @@ function reopen.without_run_args(command: string, run_dir: string, id: string): 
 	end
 	for _, form in ipairs({ " --session-id " .. id, " --session-id '" .. id .. "'", ' --session-id "' .. id .. '"', " --session-id=" .. id, " '--session-id' '" .. id .. "'" }) do
 		local s, e = command:find(form, 1, true)
-		if s ~= nil then
+		if s ~= nil and e ~= nil then
 			return command:sub(1, s - 1) .. command:sub(e + 1)
 		end
 	end
@@ -183,7 +183,7 @@ function reopen.command(ev: any): string?
 	if run == nil or tostring(run.job_id) ~= job or run.untrusted_project ~= true then
 		return cmd
 	end
-	local base = cmd or (if type(ev.command) == "string" and ev.command:find("%S") ~= nil then ev.command else nil)
+	local base = cmd or (if type(ev.command) == "string" and string.find(ev.command, "%S") ~= nil then ev.command else nil)
 	if base == nil then
 		return nil
 	end
@@ -230,9 +230,9 @@ function reopen.run_command(ev: any): string?
 		return nil
 	end
 	local command: string? = nil
-	if type(ev.command) == "string" and ev.command:find("%S") ~= nil then
+	if type(ev.command) == "string" and string.find(ev.command, "%S") ~= nil then
 		command = ev.command
-	elseif type(ev.line) == "string" and ev.line:find("%S") ~= nil then
+	elseif type(ev.line) == "string" and string.find(ev.line, "%S") ~= nil then
 		command = ev.line
 	end
 	local run_dir = (ev.session :: string):match("^(.*/runs/j_[%w]+/r_[%w_]+)/session/")

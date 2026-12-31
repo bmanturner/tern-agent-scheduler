@@ -5,7 +5,10 @@
 -- `{ev = "action", id = K.EVENT_ID, act = K.ACT_KEY, value = <command id>}`. The manager turns it into the command's
 -- default key and routes that key as if it had been pressed (blocks/manager.luau), so sheets, the form and the
 -- two-press Delete act exactly as the key always did. Tern skips block-scoped commands while a text field has the
--- caret, so typing reaches the field. Without the window half (the iPhone app) the keys reach the block itself.
+-- caret, so typing reaches the field. Where commands don't run (the browser, iPhone and iPad) the keys reach the
+-- block itself and act as their commands. A built-in key also reaches the block on a desktop once the user moved its
+-- command to another key or removed its key: 0.17 ignores it there in the list and details (K.moved), so only the
+-- key in effect acts. Until a window has sent the keys in effect, the built-in keys act as always.
 --
 -- The window also sends the keys in effect (`act = K.ACT_BOUND`, a JSON object of command id → first chord, ""
 -- for none) when a manager gains focus and when settings change: keycaps, the help and hints name those keys.
@@ -88,6 +91,42 @@ function K.set_bound(json: any): boolean
 	end
 	bound = out
 	return true
+end
+
+-- The command whose built-in key `k` is, or nil. Matched as the list and details read keys: shift+/ is also ?, and
+-- shift doesn't change a letter unless a command takes the shifted one (shift+p).
+local function builtin_of(k: Key): Cmd?
+	if k.ctrl or k.alt or k.meta then
+		return nil
+	end
+	local n = k.name
+	for _, c in K.COMMANDS do
+		if c.shift == true and (n == string.upper(c.key) or (n == c.key and k.shift) or (c.key == "?" and n == "/" and k.shift)) then
+			return c
+		end
+	end
+	for _, c in K.COMMANDS do
+		if c.shift ~= true and n == c.key then
+			return c
+		end
+	end
+	return nil
+end
+
+-- Whether key `k`, pressed in the manager itself, is a command's built-in key that the keys a window sent have moved
+-- or removed. Where it's still the command's key, the command takes it before the block; with no keys sent (no
+-- window runs commands here, or none has said yet) every built-in key acts.
+function K.moved(k: Key): boolean
+	local b = bound
+	if b == nil then
+		return false
+	end
+	local c = builtin_of(k)
+	if c == nil then
+		return false
+	end
+	local chord = b[c.id]
+	return chord ~= nil and string.lower(chord) ~= c.chord
 end
 
 -- Test hook: back to the default keys.

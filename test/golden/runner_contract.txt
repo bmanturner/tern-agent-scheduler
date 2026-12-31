@@ -48,16 +48,16 @@ action plugin.tern-agent-scheduler.go-to-needs-you
 action plugin.tern-agent-scheduler.open-manager
 action plugin.tern-agent-scheduler.reload
 widget tern-agent-scheduler/status
-carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, host: string, link: string?} | {draft: boolean, host: string, text: string}
+carly job_add (name: string?, prompt: string, when: string, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}
 carly job_check (name: string, host: string?) -> {pass: boolean, conditions: {{condition: string, result: string, text: string}}}
-carly job_edit (name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}
+carly job_edit (name: string, changes: {name: string?, when: string?, role: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}
 carly job_pause (name: string, paused: boolean, host: string?) -> string
 carly job_run (name: string, host: string?) -> {text: string, link: string?}
 carly job_runs (job: string, host: string?, limit: number?) -> {{when: string, outcome: string, summary: string, cost: string?, link: string?}}
 carly jobs_list (host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string, link: string?}}
 carly jobs_pause_all (paused: boolean, host: string?) -> string
 intent script_create
-script_create fields expires folder format kind max_cost name only_when prompt quiet_ok reply role source untrusted_project when
+script_create fields expires folder format kind max_cost name notify_results only_when prompt quiet_ok reply role source untrusted_project when
 script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
 run-pane marker @.-/runs/(j_[%w]+)/(r_[%w_]+)/prompt%.md
 reopen session pattern /runs/(j_[%w]+)/(r_[%w_]+)/session/
@@ -70,7 +70,7 @@ job Nightly tests (j_nightly1): active, cron 0 2 * * 1-5, approval yolo, quiet_o
 job Weekly audit (j_weekly01): paused, cron 0 9 * * 1, approval write, quiet_ok nil, 20 keys, nothing lost
 job Docs link check (j_docslnk1): manual only, manual, approval yolo, quiet_ok false, 22 keys, nothing lost
 job Script gated (j_scriptg1): active, cron 0 8 * * *, approval always_ask, quiet_ok nil, 21 keys, nothing lost
-job Broken job (j_broken01): needs fixing: Missing or invalid schedule.
+job Broken job (j_broken01): needs fixing: “every other friday 5pm” isn't a schedule Agent Scheduler can read.
 state j_docslnk1: 4 keys, nothing lost
 state j_nightly1: 7 keys, nothing lost
 state j_scriptg1: 6 keys, nothing lost
@@ -87,7 +87,7 @@ saved ledger: as 0.12.3 wrote it
 Broken job kept raw: true
 Broken job state kept: true
 load: ok
-load → save → load: stable, digest 4bc70ed0fe3378d0
+load → save → load: stable, digest 902355ece065318c
 pin Script gated after saving: ck1:45252e007255cc0b
 ck1 pin, unchanged script: pass, your check said yes: "queue has work"
 ck1 pin, changed script: error, your check ./scripts/gate.sh changed since you approved it. Open Edit and save to approve it again (check_changed)

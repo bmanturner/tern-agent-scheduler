@@ -30,9 +30,9 @@ function cards.commands(lines: { string }, key_prefix: string?): { Node }
 		return {}
 	end
 	local prefix = key_prefix or "fix"
-	local nodes: { Node } = { ui.text({ ui.span("Run in a terminal (click a line to copy it):", "muted") }) }
+	local nodes: { Node } = { ui.text({ ui.span("Run in a terminal (click a line to copy it):", "muted") } :: Spans) }
 	for i, line in lines do
-		table.insert(nodes, cards.with(ui.text({ ui.span(line, "code") }), { key = prefix .. i, actions = { click = "copy" } }))
+		table.insert(nodes, cards.with(ui.text({ ui.span(line, "code") } :: Spans), { key = prefix .. i, actions = { click = "copy" } }))
 	end
 	return nodes
 end
@@ -41,12 +41,12 @@ function cards.error(title: string, message: string, opts: ErrorOpts?): Node
 	local o: ErrorOpts = opts or {}
 	local body: { Node } = { ui.text(message) }
 	if o.detail then
-		table.insert(body, ui.text({ ui.span(o.detail, "mono") }))
+		table.insert(body, ui.text({ ui.span(o.detail, "mono") } :: Spans))
 	end
 	for _, n in cards.commands(o.fixes or {}) do
 		table.insert(body, n)
 	end
-	return cards.with(ui.card({ ui.span(title, "strong") }, body, { icon = "warn" }), { tone = "error" })
+	return cards.with(ui.card({ ui.span(title, "strong") } :: Spans, body, { icon = "warn" }), { tone = "error" })
 end
 
 return cards

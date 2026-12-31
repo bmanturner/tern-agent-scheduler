@@ -1,0 +1,14 @@
+PASS validate: notify_results is true, false or absent
+PASS script_create accepts and stores notify_results
+PASS job files and the job form carry notify_results
+PASS Carly creates and edits jobs with notify_results
+notice: digest has something to report · 3 new issues triaged
+PASS a finished run notifies with its summary; looking at its pane takes the notice back
+PASS marking the run seen takes its notice back
+PASS a quiet run doesn't notify
+PASS a failed run gets only its failure notice
+PASS without the setting, or with it off, success never notifies
+PASS a test run doesn't notify
+carly job_add on devbox: devbox runs Agent Scheduler 0.16.0, which can't notify on results. Update it there first.
+PASS Carly sends notify_results only to a host running 0.17.0 or later, and says why otherwise
+PASS no errors

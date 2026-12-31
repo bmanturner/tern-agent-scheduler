@@ -25,7 +25,6 @@ local state_tbl: { [string]: JobState } = {}
 local inflight_ids: { string } = {}
 local seq = 0
 local settings_tbl: { [string]: any } = {}
-local loaded = false
 local deleted: { job: Job, state: JobState?, prompt: string, at: number, trash: string }? = nil
 local spec_cache: { [string]: any } = {}
 -- raw state.json entries of jobs that aren't loaded; written back unchanged (F24)
@@ -157,7 +156,7 @@ local function save_jobs(): boolean
 		if validate.has_restriction(j) then
 			-- stored with the condition entry 0.12.3 refuses (validate.MARKER); memory never holds it
 			local stored = table.clone(j)
-			local conds = if type(j.conditions) == "table" then table.clone(j.conditions) else {}
+			local conds = if type(j.conditions) == "table" then table.clone(j.conditions :: { { [string]: any } }) else {}
 			table.insert(conds, validate.marker_entry())
 			stored.conditions = conds
 			table.insert(out, stored)
@@ -237,7 +236,7 @@ function jobs.load(now: number): string
 	settings_tbl = default_settings()
 	if type(s) == "table" then
 		for k, v in pairs(s) do
-			settings_tbl[k] = v
+			settings_tbl[k :: string] = v
 		end
 		fill_defaults(settings_tbl, default_settings())
 	end
@@ -255,7 +254,9 @@ function jobs.load(now: number): string
 		seq = tonumber(data.seq) or 0
 		local seen: { [string]: boolean } = {}
 		local lower_names: { [string]: boolean } = {}
-		for _, raw in ipairs(type(data.jobs) == "table" and data.jobs or {}) do
+		-- decoded JSON, checked one by one (validate.stored)
+		local raws: { any } = type(data.jobs) == "table" and data.jobs or {}
+		for _, raw in ipairs(raws) do
 			local err = validate.stored(raw)
 			if err == nil and seen[raw.id] then
 				err = "Duplicate job id."
@@ -324,7 +325,6 @@ function jobs.load(now: number): string
 		end
 	end
 	meta.at_load(now)
-	loaded = true
 	return store.health()
 end
 
@@ -450,12 +450,12 @@ local function check_setting(k: string, v: any): string?
 	elseif k == "max_jobs" then
 		return need(int_in(v, 1, const.MAX_JOBS), "Up to 50 jobs.")
 	elseif k == "session_name" then
-		if type(v) == "string" and #v >= 1 and #v <= 40 and v:match("^[%w _%.%-]+$") then
+		if type(v) == "string" and #v >= 1 and #v <= 40 and string.match(v, "^[%w _%.%-]+$") then
 			return nil
 		end
 		return "Session names use letters, numbers, spaces, . _ - (up to 40)."
 	elseif k == "omp_path" or k == "tern_path" then
-		if v == "" or (type(v) == "string" and v:sub(1, 1) == "/" and not validate.unsafe_path(v)) then
+		if v == "" or (type(v) == "string" and string.sub(v, 1, 1) == "/" and not validate.unsafe_path(v)) then
 			return nil
 		end
 		return "Use a full path to the program."

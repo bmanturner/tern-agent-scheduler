@@ -48,12 +48,13 @@ local SPLIT_BASIS = "56ch"
 -- Setup checks that inform but never mean the scheduler is broken (UX §6.2).
 local INFO_ROWS: { [string]: boolean } = { roles = true, login = true, notifications = true }
 
+-- Classic layout's sections, in the timeline's sentence case.
 local SEC_TITLES: { [string]: string } = {
-	needs = "NEEDS YOU",
-	fix = "NEEDS FIXING",
-	running = "RUNNING",
-	upcoming = "UPCOMING",
-	paused = "PAUSED & FINISHED",
+	needs = "Needs you",
+	fix = "Needs fixing",
+	running = "Running",
+	upcoming = "Next runs",
+	paused = "Paused & finished",
 }
 
 local EXAMPLES = {
@@ -150,7 +151,7 @@ function L.model(state: State, frame_now: number?): Model
 			table.insert(secs[sec], row)
 		end
 	end
-	table.sort(upcoming, function(a, b)
+	table.sort(upcoming, function(a: { row: Row, at: number }, b: { row: Row, at: number })
 		if a.at ~= b.at then
 			return a.at < b.at
 		end
@@ -186,14 +187,17 @@ function L.model(state: State, frame_now: number?): Model
 		quiet = nil,
 		unseen = false,
 	}
-	if #upcoming > 0 and upcoming[1].at ~= math.huge then
+	-- While everything is paused nothing is next: no "next" in the header, the quiet line or the dock.
+	local paused_all = jobs.paused_all()
+	if not paused_all and #upcoming > 0 and upcoming[1].at ~= math.huge then
 		model.next_job = upcoming[1].row.job
 		model.next_at = upcoming[1].at
 	end
 	for _, id in { "needs", "fix", "running", "upcoming", "paused" } do
 		local rows = secs[id]
 		if #rows > 0 then
-			local sec: Sec = { id = id, title = SEC_TITLES[id], rows = rows, collapsed = collapsed(state, id), count = #rows }
+			local title = if id == "upcoming" and paused_all then "Paused: would run next" else SEC_TITLES[id]
+			local sec: Sec = { id = id, title = title, rows = rows, collapsed = collapsed(state, id), count = #rows }
 			table.insert(model.sections, sec)
 			for _, row in rows do
 				model.by_id[row.id] = row
@@ -234,11 +238,32 @@ local function find_selected(state: State, model: Model): Row?
 	return nil
 end
 
--- Makes the selection valid: the same row, else the one now at its index, else the first.
+-- The row a fresh manager selects: the first run that needs you, else the newest new failure, else the newest new
+-- result, else the first row.
+local function default_row(model: Model): Row?
+	local failure: Row?, newest: Row? = nil, nil
+	local failure_at, newest_at = -1, -1
+	for _, r in model.flat do
+		if r.sec == "needs" then
+			return r
+		elseif r.kind == "result" and type(r.run) == "table" then
+			local at = T.result_at(r.run)
+			if H.failed(r.run) and at > failure_at then
+				failure, failure_at = r, at
+			end
+			if at > newest_at then
+				newest, newest_at = r, at
+			end
+		end
+	end
+	return failure or newest or model.flat[1]
+end
+
+-- Makes the selection valid: the same row, else the one now at its index, else (nothing selected yet) the default.
 function L.sync(state: State, model: Model): Row?
 	local row = find_selected(state, model)
 	if row == nil and #model.flat > 0 then
-		row = model.flat[math.clamp(state.sel_idx, 1, #model.flat)]
+		row = if state.sel == nil then default_row(model) else model.flat[math.clamp(state.sel_idx, 1, #model.flat)]
 	end
 	if row ~= nil then
 		state.sel = { sec = row.sec, key = row.key }
@@ -268,32 +293,14 @@ end
 
 -- Rows ----------------------------------------------------------------------------------------------------
 
-local GLYPH: { [string]: string } = {
-	finished = "✓",
-	failed = "✗",
-	timed_out = "✗",
-	cancelled = "■",
-	skipped = "↷",
-	missed = "◌",
-	blocked = "⚠",
-}
-local OUTCOME: { [string]: string } = {
-	failed = "failed",
-	timed_out = "timed out",
-	cancelled = "stopped",
-	skipped = "skipped",
-	missed = "missed",
-	blocked = "blocked",
-}
-
 local function last_text(last: any, now: number): string
 	if type(last) ~= "table" then
 		return "— never run"
 	end
 	local t: number = last.started or last.slot or now
-	local glyph = GLYPH[last.state] or "·"
-	local tail = if last.quiet == true then "quiet" else OUTCOME[last.state]
-	return string.format("%s %s%s", glyph, C.when_text(t, now), if tail ~= nil then " " .. tail else "")
+	local kind = C.run_kind(last)
+	local look = C.state_look(kind)
+	return string.format("%s %s%s", look.glyph, C.when_text(t, now), if kind ~= "finished" then " " .. look.word else "")
 end
 
 local function clip(text: string, max: number): string
@@ -326,7 +333,7 @@ local function only_when_part(job: any): string?
 	return nil
 end
 
-local function item_node(row: Row, now: number, tier: number): Node
+local function item_node(row: Row, now: number, tier: number, paused_all: boolean): Node
 	local job: any = row.job
 	local props: { [string]: any } = { key = row.key, role = "tas.job-row" }
 	local detail_parts: { string } = {}
@@ -343,7 +350,7 @@ local function item_node(row: Row, now: number, tier: number): Node
 	if row.kind == "invalid" then
 		props.label = { ui.span(job.name, "strong") }
 		props.detail = { ui.span(row.error or "Can't be read.", "muted") }
-		props.value = { ui.span("needs fixing", "muted") }
+		props.value = { ui.span(C.state_look("needs_fixing").word, "muted") }
 		props.icon = "shield-alert"
 		props.tone = "warning"
 		props.aria = job.name .. ", " .. (row.error or "can't be read")
@@ -356,25 +363,26 @@ local function item_node(row: Row, now: number, tier: number): Node
 		if sec == "needs" and type(run.state_since) == "number" then
 			since = run.state_since
 		end
+		local look = C.state_look(C.run_kind(run))
 		if sec == "needs" then
 			props.icon = "warn"
 			props.tone = "warning"
 			local msg: any = run.last_message
 			table.insert(detail_parts, if type(msg) == "string" and msg ~= "" then clip(msg, 70) else "Waiting for you.")
-			value = "waiting " .. C.span_text(now - since)
+			value = look.word .. " · " .. C.span_text(now - since)
 		else
 			props.icon = "activity"
 			props.tone = "accent"
 			if run.state == "launching" then
 				table.insert(detail_parts, "Starting…")
-				value = "starting"
+				value = look.word
 			elseif run.state == "scheduled" then
 				table.insert(detail_parts, "Queued")
-				value = "queued"
+				value = look.word
 			else
 				local msg: any = run.last_message
 				table.insert(detail_parts, if type(msg) == "string" and msg ~= "" then clip(msg, 70) else jobs.describe(job))
-				value = "running " .. C.span_text(now - since)
+				value = look.word .. " " .. C.span_text(now - since)
 			end
 		end
 		if tier >= 4 and job.cwd ~= "" then
@@ -416,7 +424,7 @@ local function item_node(row: Row, now: number, tier: number): Node
 			if type(last) == "table" and type(last.reason) == "string" and last.reason ~= "" then
 				detail_parts = { clip(last.reason, 90) }
 			end
-			value = "needs fixing"
+			value = C.state_look("needs_fixing").word
 		elseif sec == "paused" then
 			if js.paused_reason == "failures" then
 				props.icon = "x-circle"
@@ -429,8 +437,13 @@ local function item_node(row: Row, now: number, tier: number): Node
 			else
 				props.icon = "pause"
 				props.tone = "muted"
-				value = "paused"
+				value = C.state_look("paused").word
 			end
+		elseif paused_all and sec == "upcoming" then
+			-- Pause all: what would run next, in order, but paused and with no countdown.
+			props.icon = "pause"
+			props.tone = "muted"
+			value = C.state_look("paused").word
 		else
 			local last: any = js.last_run
 			local failed = H.ensure(job.id).failed
@@ -456,10 +469,10 @@ local function item_node(row: Row, now: number, tier: number): Node
 		tone = "warning"
 	elseif sec == "running" then
 		tone = "num"
-	elseif sec == "upcoming" and type(js_next) == "number" and js_next - now < 300 then
+	elseif sec == "upcoming" and not paused_all and type(js_next) == "number" and js_next - now < 300 then
 		tone = "accent"
 	end
-	if row.kind == "job" and sec == "upcoming" and Live.counts_down(row, now) then
+	if row.kind == "job" and sec == "upcoming" and not paused_all and Live.counts_down(row, now) then
 		-- Under an hour away: the same parts with a countdown Tern ticks on its own.
 		return Live.countdown_row(row, now, tier, false, props.label, if tier >= 2 and #detail_parts > 0 then table.concat(detail_parts, " · ") else nil)
 	end
@@ -469,39 +482,6 @@ local function item_node(row: Row, now: number, tier: number): Node
 end
 
 -- Dock ------------------------------------------------------------------------------------------------------
-
--- Key hints for the list, by width: ≥80 full, 56–79 short, <56 minimal (UX §7.2).
-function L.hints_text(cols: number): Node
-	local hints: { { string } }
-	local sep = "  "
-	if cols >= 80 then
-		hints = { { "n", "new" }, { "e", "edit" }, { "⏎", "open" }, { "r", "run now" }, { "␣", "pause" }, { "dd", "delete" }, { "h", "history" }, { "⇧P", "pause all" }, { "?", "more" } }
-	elseif cols >= 56 then
-		hints = { { "n", "new" }, { "e", "edit" }, { "⏎", "open" }, { "r", "run" }, { "␣", "pause" }, { "?", "keys" } }
-		sep = " · "
-	else
-		hints = { { "n", "new" }, { "⏎", "open" }, { "?", "keys" } }
-		sep = " · "
-	end
-	local spans: { Span | string } = {}
-	for i, pair in hints do
-		if i > 1 then
-			table.insert(spans, ui.span(sep, "muted"))
-		end
-		table.insert(spans, ui.span(pair[1], "key"))
-		table.insert(spans, ui.span(" " .. pair[2], "muted"))
-	end
-	return C.text(spans, "hints")
-end
-
-local function badge_label(label: string, cols: number): string?
-	if cols >= 70 then
-		return label
-	elseif cols >= 56 then
-		return C.short_label(label)
-	end
-	return nil
-end
 
 local DATA_TEXT: { [string]: string } = {
 	damaged = "Saved data is damaged, so jobs are paused. Start fresh moves it to the backups folder, or open the data folder to repair it by hand.",
@@ -518,10 +498,20 @@ local function data_problem(): string?
 	return nil
 end
 
+-- A menu entry for a dock action (`act=value`, or `act` alone), with the same label and keycaps as its button.
+local function menu_entry(act: string, value: string?, label: string, keys: { string }, danger: boolean?): { [string]: any }
+	return { id = act .. (if value then "=" .. value else ""), label = label, keys = if #keys > 0 then keys else nil, danger = if danger then true else nil }
+end
+
+-- The dock: the selected job's actions, then the manager's own. The job group shows Open, Run now, Edit and Pause,
+-- and its More menu holds the rest (Delete last); an armed Delete comes out as a filled "Delete <job>?" button, so
+-- the second press is one click. The manager group is New job (and Undo while it lasts) plus a … menu. Under 480px
+-- (manager.css) the dock is Open, Run now and one More menu holding everything else, plus Undo.
 local function row_badges(state: State, row: Row?, model: Model): { Node }
 	local out: { Node } = {}
-	local function add(label: string, keys: { string }, act: string, value: string?, variant: ButtonVariant?)
-		table.insert(out, C.action_button(label, keys, variant or "default", act, act, value))
+	local function add(label: string, keys: { string }, act: string, value: string?, variant: ButtonVariant?, role: string?)
+		local b = C.action_button(label, keys, variant or "default", act, act, value)
+		table.insert(out, if role ~= nil then C.with(b, { role = role }) else b)
 	end
 	local problem = data_problem()
 	if problem == "damaged" then
@@ -530,26 +520,51 @@ local function row_badges(state: State, row: Row?, model: Model): { Node }
 	if problem ~= nil then
 		add("Open data folder", {}, "open_data", nil)
 	end
+	local job_more: { any } = {}
+	if row ~= nil then
+		local job: any = row.job
+		local armed = state.armed == job.id
+		local delete_label = C.delete_label(state, job.id, tostring(job.name))
+		if row.kind ~= "invalid" then
+			add("Open", K.caps("manager-open"), "details", job.id, "primary")
+			add("Run now", K.caps("manager-run-now"), "run", job.id)
+			add("Edit", K.caps("manager-edit"), "edit", job.id, nil, "tas.dock-wide")
+			add(if job.enabled == false then "Resume" else "Pause", K.caps("manager-pause"), "pause", job.id, nil, "tas.dock-wide")
+			job_more = A.more_entries(state, job.id)
+			table.insert(out, ui.node("menu", { key = "more", role = "tas.dock-wide", text = "More", caret = true, title = "More for " .. tostring(job.name), items = job_more }))
+			if armed then
+				add(delete_label, K.caps("manager-delete"), "delete", job.id, "danger", "tas.delete-armed")
+			end
+		else
+			-- A job that can't be read has one action, so Delete stays a button; it fills once armed.
+			local variant: ButtonVariant = if armed then "danger" else "default"
+			add(delete_label, K.caps("manager-delete"), "delete", job.id, variant, if armed then "tas.delete-armed" else nil)
+		end
+	end
+	local paused_all = jobs.paused_all()
+	local global_more: { any } = {}
+	if model.unseen then table.insert(global_more, menu_entry("seen", nil, "Mark all seen", K.caps("manager-mark-seen"))) end
+	table.insert(global_more, menu_entry("settings", nil, "Settings", K.caps("manager-settings")))
+	table.insert(global_more, menu_entry("help", nil, "Help", K.caps("manager-help")))
+	table.insert(global_more, "-")
+	table.insert(global_more, menu_entry("pause_all", nil, if paused_all then "Resume all" else "Pause all", K.caps("manager-pause-all")))
+	-- The phone dock's one menu: the job's other actions, then the manager's.
+	local phone: { any } = {}
 	if row ~= nil and row.kind ~= "invalid" then
 		local job: any = row.job
-		add("Open", K.caps("manager-open"), "details", job.id, "primary")
-		add("Run now", K.caps("manager-run-now"), "run", job.id)
-		add("Edit", K.caps("manager-edit"), "edit", job.id)
-		add(if job.enabled == false then "Resume" else "Pause", K.caps("manager-pause"), "pause", job.id)
-		if state.cx.cols >= 110 then add("Duplicate", K.caps("manager-duplicate"), "duplicate", job.id) end
+		table.insert(phone, menu_entry("edit", job.id, "Edit", K.caps("manager-edit")))
+		table.insert(phone, menu_entry("pause", job.id, if job.enabled == false then "Resume" else "Pause", K.caps("manager-pause")))
+		for _, e in job_more do table.insert(phone, e) end
+		table.insert(phone, "-")
 	end
-	if row ~= nil then
-		add(if state.armed == row.key then "Confirm delete" else "Delete", K.caps("manager-delete"), "delete", (row.job :: any).id, "danger")
-	end
+	table.insert(phone, menu_entry("new", nil, "New job", K.caps("manager-new-job")))
+	for _, e in global_more do table.insert(phone, e) end
+	table.insert(out, ui.node("menu", { key = "more-all", role = "tas.dock-phone", text = "More", caret = true, title = "More actions", items = phone }))
 	local job_actions = out
 	out = {}
 	add("New job", K.caps("manager-new-job"), "new", nil)
-	add("Settings", K.caps("manager-settings"), "settings", nil)
-	if model.unseen then add("Mark all seen", K.caps("manager-mark-seen"), "seen", nil) end
-	add("Help", K.caps("manager-help"), "help", nil)
-	if state.undo_until ~= nil and tern.now() < state.undo_until then add("Undo", K.caps("manager-undo"), "undo", nil) end
-	-- Set apart and last, like Delete in the job group.
-	add(if jobs.paused_all() then "Resume all" else "Pause all", K.caps("manager-pause-all"), "pause_all", nil, "quiet")
+	if state.undo_until ~= nil and tern.now() < state.undo_until then add("Undo", K.caps("manager-undo"), "undo", nil, nil, "tas.dock-undo") end
+	table.insert(out, ui.node("menu", { key = "more-manager", trigger = "quiet", title = "Settings, help and Pause all", items = global_more }))
 	return { ui.node("row", { key = "job-actions", role = "tas.dock-job", gap = "sm" }, job_actions), ui.node("row", { key = "global-actions", role = "tas.dock-global", gap = "sm" }, out) }
 end
 
@@ -572,7 +587,7 @@ end
 
 local function setup_line(): Node
 	return ui.node("row", { key = "ctx", gap = "md", wrap = true }, {
-		ui.text({ ui.span("Agent Scheduler needs attention", "warning") }),
+		ui.text({ ui.span("Agent Scheduler needs attention", "warning") } :: Spans),
 		C.action_button("Check setup", {}, "default", "setup", "setup", nil, "sm"),
 	})
 end
@@ -584,66 +599,93 @@ local function context_line(state: State, model: Model, row: Row?): Node
 		local job: any = jobs.get(armed)
 		if job ~= nil then
 			local running = #A.runs_of(armed) > 0
+			-- From a result or a run, say that Delete takes the whole job: there is no deleting a single result.
+			local from_run = row ~= nil and (row.kind == "result" or row.kind == "run")
 			local text = if running
-				then string.format("%s is running. %s again stops it and deletes the job, or esc to keep it.", job.name, K.word("manager-delete", "Delete"))
+				then string.format("%s is running. %s again stops it and deletes the whole job, or esc to keep it.", job.name, K.word("manager-delete", "Delete"))
+				elseif from_run then string.format("Press %s again to delete the whole job %s, not just this run, or esc to keep it.", K.word("manager-delete", "Delete"), job.name)
 				else string.format("Press %s again to delete %s, or esc to keep it.", K.word("manager-delete", "Delete"), job.name)
-			return C.text({ ui.span(text, "warning") }, "ctx")
+			return C.text({ ui.span(text, "warning") } :: Spans, "ctx")
 		elseif row ~= nil and row.kind == "invalid" and row.key == armed then
-			return C.text({ ui.span(string.format("Press %s again to remove %s, or esc to keep it.", K.word("manager-delete", "Delete"), (row.job :: any).name), "warning") }, "ctx")
+			return C.text({ ui.span(string.format("Press %s again to remove %s, or esc to keep it.", K.word("manager-delete", "Delete"), (row.job :: any).name), "warning") } :: Spans, "ctx")
 		end
 	end
 	if state.notice ~= nil and tern.now() - state.notice_at < 6000 then
-		return C.text({ ui.span(state.notice, "warning") }, "ctx")
+		return C.text({ ui.span(state.notice, state.notice_tone or "warning") } :: Spans, "ctx")
 	end
 	local problem = data_problem()
 	if problem ~= nil then
-		return C.text({ ui.span(DATA_TEXT[problem], "warning") }, "ctx")
+		return C.text({ ui.span(DATA_TEXT[problem], "warning") } :: Spans, "ctx")
 	end
 	if row ~= nil and row.kind == "invalid" then
 		if row.error == validate.NEWER_JOB then
 			-- valid data from a newer version: nothing in jobs.json to fix
-			return C.text({ ui.span("This job was made with a newer Agent Scheduler. Update Agent Scheduler to run it; " .. K.twice("manager-delete", "Delete twice") .. " removes it.", "warning") }, "ctx")
+			return C.text({ ui.span("This job was made with a newer Agent Scheduler. Update Agent Scheduler to run it; " .. K.twice("manager-delete", "Delete twice") .. " removes it.", "warning") } :: Spans, "ctx")
 		end
-		return C.text({ ui.span(string.format("This job can't be read: %s. %s removes it, or open the data folder to fix jobs.json.", string.gsub(row.error or "unknown error", "%.$", ""), K.twice("manager-delete", "Delete twice")), "warning") }, "ctx")
-	end
-	if jobs.paused_all() then
-		local chord = K.chord("manager-pause-all")
-		return C.text({ ui.span(if chord ~= "" then "All jobs are paused. Press " .. chord .. " to resume." else "All jobs are paused. Resume all to run them.", "warning") }, "ctx")
+		return C.text({ ui.span(string.format("This job can't be read: %s. %s removes it, or open the data folder to fix jobs.json.", string.gsub(row.error or "unknown error", "%.$", ""), K.twice("manager-delete", "Delete twice")), "warning") } :: Spans, "ctx")
 	end
 	if setup_failing() then
 		return setup_line()
 	end
 	if row ~= nil then
-		return C.text({ ui.span((row.job :: any).name, "strong"), ui.span(if state.split_focus then " · runs selected · esc returns to jobs" else " · selected job", "muted") }, "ctx")
+		return C.text({ ui.span((row.job :: any).name, "strong"), ui.span(if state.split_focus then " · runs selected · esc returns to jobs" else " · selected job", "muted") } :: Spans, "ctx")
 	end
 	if model.next_job ~= nil and model.next_at ~= nil then
 		local at: number = model.next_at
-		return C.text({ ui.span("Next: ", "muted"), ui.span((model.next_job :: any).name, "strong"), ui.span(string.format(" %s (%s)", C.in_text(at, now), C.abs(at)), "muted") }, "ctx")
+		return C.text({ ui.span("Next: ", "muted"), ui.span((model.next_job :: any).name, "strong"), ui.span(string.format(" %s (%s)", C.in_text(at, now), C.abs(at)), "muted") } :: Spans, "ctx")
 	end
-	return C.text({ ui.span(if model.total > 0 then "Nothing scheduled." else "No jobs yet.", "muted") }, "ctx")
+	return C.text({ ui.span(if model.total > 0 then "Nothing scheduled." else "No jobs yet.", "muted") } :: Spans, "ctx")
 end
 
 -- Header ----------------------------------------------------------------------------------------------------
 
+-- "Agent Scheduler   7 active · 1 running · next 31m", or under Pause all "All jobs paused · 7 jobs · 1 running" with
+-- the first words in the warning tone. Runs that need you are a warning-tone button that selects the next of them
+-- (the needs-you key's action).
 local function header_node(model: Model, now: number): Node
-	local parts: { string } = { string.format("%d active", model.active) }
+	local paused_all = jobs.paused_all()
+	local spans: { Span | string } = { ui.span("Agent Scheduler", "strong"), ui.span("   ", "muted") }
+	local parts: { string } = {}
+	if paused_all then
+		table.insert(spans, ui.span("All jobs paused", "warning"))
+		table.insert(parts, "")
+		table.insert(parts, string.format("%d %s", model.total, if model.total == 1 then "job" else "jobs"))
+	else
+		table.insert(parts, string.format("%d active", model.active))
+	end
 	if model.running > 0 then
 		table.insert(parts, string.format("%d running", model.running))
 	end
-	if model.needs > 0 then
-		table.insert(parts, string.format("%d needs you", model.needs))
-	end
-	if model.next_at ~= nil then
+	if not paused_all and model.next_at ~= nil then
 		table.insert(parts, "next " .. string.gsub(C.in_text(model.next_at, now), "^in ", ""))
 	end
-	return C.text({ ui.span("Agent Scheduler", "strong"), ui.span("   " .. table.concat(parts, " · "), "muted") }, "header")
+	table.insert(spans, ui.span(table.concat(parts, " · "), "muted"))
+	local line = C.text(spans :: Spans, "header")
+	if model.needs == 0 then
+		return line
+	end
+	local look = C.state_look("needs_you")
+	local needs = C.with(
+		C.action_button(string.format("%s %d %s", look.glyph, model.needs, look.word), K.caps("manager-needs-you"), "default", "needs", "needs-you", nil, "sm"),
+		{ role = "tas.needs-count" }
+	)
+	return ui.node("row", { key = "head", gap = "md", wrap = true }, { line, needs })
 end
 
+-- Pause all's pinned line above the list: what it means, and the way back.
+local function paused_all_line(): Node
+	return ui.node("row", { key = "paused-all", role = "tas.paused-all", gap = "md", wrap = true }, {
+		ui.text({ ui.span(C.state_look("paused").glyph .. " Nothing starts until you resume. Running jobs keep going.", "warning") } :: Spans),
+		C.action_button("Resume all", K.caps("manager-pause-all"), "default", "pause_all", "resume-all", nil, "sm"),
+	})
+end
+
+-- Classic layout's section heading: the timeline's sentence-case rule, with its fold arrow and count.
 local function section_header(sec: Sec): Node
 	local arrow = if sec.collapsed then "▸" else "▾"
 	return C.with(
-		ui.text({ ui.span(string.format("%s %s  %d", arrow, sec.title, sec.count), "dim") }),
-		{ key = "h-" .. sec.id, actions = { click = "fold=" .. sec.id } }
+		ui.rule({ ui.span(string.format("%s %s · %d", arrow, sec.title, sec.count), "muted") } :: Spans),
+		{ key = "h-" .. sec.id, role = "tas.timeline-heading", actions = { click = "fold=" .. sec.id } }
 	)
 end
 
@@ -655,9 +697,9 @@ local function example_view(state: State): (Node, Node)
 	local narrow = C.tier(if split then state.cx.cols / 2 else state.cx.cols) < 3
 	for i, ex in EXAMPLES do
 		local selected_row = i == state.example_sel
-		local label = { ui.span(ex.name, "strong") }
-		local detail: { Node }
-		local value: { Node }?
+		local label: { Span | string } = { ui.span(ex.name, "strong") }
+		local detail: { Span | string }
+		local value: { Span | string }?
 		if narrow then
 			detail = { ui.span(ex.about, "muted") }
 			value = if selected_row then { ui.span("  ⏎ use", "key") } else nil
@@ -679,12 +721,12 @@ local function example_view(state: State): (Node, Node)
 	end
 	local selected = C.item_id("examples", tostring(state.example_sel))
 	local main = ui.col({
-		C.text({ ui.span("Run an omp agent on a schedule.", "strong") }, "title"),
-		C.text({ ui.span("Pick a time, write a prompt, point it at a folder. Runs show up here when they need you.", "muted") }, "body"),
-		C.with(ui.rule({ ui.span("Start from an example", "muted") }), { key = "head", role = "tas.timeline-heading" }),
+		C.text({ ui.span("Run an agent on a schedule.", "strong") } :: Spans, "title"),
+		C.text({ ui.span("Pick a time, write a prompt, point it at a folder. Runs show up here when they need you.", "muted") } :: Spans, "body"),
+		C.with(ui.rule({ ui.span("Start from an example", "muted") } :: Spans), { key = "head", role = "tas.timeline-heading" }),
 		ui.node("list", { key = "examples", selected = selected }, items),
 		C.with(
-			ui.text({ ui.span("Jobs run while Tern's session service is running, never while your " .. platform.machine() .. " is asleep.  ", "muted"), ui.span("Details", "key") }),
+			ui.text({ ui.span("Jobs run while Tern's session service is running, never while your " .. platform.machine() .. " is asleep.  ", "muted"), ui.span("Details", "key") } :: Spans),
 			{ key = "avail", actions = { click = "setup" } }
 		),
 	})
@@ -704,7 +746,7 @@ local function example_view(state: State): (Node, Node)
 	}
 	local ctx: Node
 	if problem ~= nil then
-		ctx = C.text({ ui.span(DATA_TEXT[problem], "warning") }, "ctx")
+		ctx = C.text({ ui.span(DATA_TEXT[problem], "warning") } :: Spans, "ctx")
 	elseif setup_failing() then
 		ctx = setup_line()
 	else
@@ -713,7 +755,7 @@ local function example_view(state: State): (Node, Node)
 			ui.span("No jobs yet. ⏎ opens ", "muted"),
 			ui.span(if ex ~= nil then ex.name else "an example", "strong"),
 			ui.span(" as a draft; nothing is saved until you save it.", "muted"),
-		}, "ctx")
+		} :: Spans, "ctx")
 	end
 	local dock = ui.col({
 		ctx,
@@ -746,9 +788,13 @@ function L.view(state: State): (Node, Node)
 	local split = state.cx.cols >= C.SPLIT_COLS
 	local tier = C.tier(if split then state.cx.cols / 2 else state.cx.cols)
 	local timeline = jobs.settings().manager_layout ~= "classic"
+	local paused_all = jobs.paused_all()
 	local children: { Node } = { header_node(model, now) }
+	if paused_all then
+		table.insert(children, paused_all_line())
+	end
 	if timeline and model.quiet ~= nil then
-		table.insert(children, C.with(C.text({ ui.span(model.quiet, "muted") }, "quiet"), { key = "quiet", role = "tas.quiet" }))
+		table.insert(children, C.with(C.text({ ui.span(model.quiet, "muted") } :: Spans, "quiet"), { key = "quiet", role = "tas.quiet" }))
 	end
 	-- Rows glide to their new places on each update (a run moving from Now into the results, a job
 	-- reordering by its next run). Keys are unique within the container, and kept across sections.
@@ -770,7 +816,7 @@ function L.view(state: State): (Node, Node)
 		if timeline and sec.id == "now" then
 			table.insert(children, ui.el("div", { key = "h-now", role = "tas.now-rule" }, { ui.el("span", { role = "tas.now-pill", text = sec.title }) }))
 		else
-			table.insert(children, if timeline then C.with(ui.rule({ ui.span(sec.title, "muted") }), { key = "h-" .. sec.id, role = if sec.id == "results" then "tas.last-looked" else "tas.timeline-heading" }) else section_header(sec))
+			table.insert(children, if timeline then C.with(ui.rule({ ui.span(sec.title, "muted") } :: Spans), { key = "h-" .. sec.id, role = if sec.id == "results" then "tas.last-looked" else "tas.timeline-heading" }) else section_header(sec))
 		end
 		if not sec.collapsed and #sec.rows > 0 then
 			local selected: string? = nil
@@ -782,7 +828,8 @@ function L.view(state: State): (Node, Node)
 					local nxt = jobs.state((r.job :: any).id).next_run
 					local props: any = node.p
 					props.role = "tas.live-row"
-					if timeline and type(nxt) == "number" then table.insert(props.badges, { text = "next " .. timefmt.date("%H:%M", nxt) }) end
+					-- A run that needs you shows its question instead; under Pause all nothing is next.
+					if timeline and sec.id ~= "needs" and not paused_all and type(nxt) == "number" then table.insert(props.badges, { text = "next " .. timefmt.date("%H:%M", nxt) }) end
 					A.with_menu(node, A.row_menu(state, r))
 					motion(node, r)
 					table.insert(nodes, node)
@@ -792,15 +839,15 @@ function L.view(state: State): (Node, Node)
 				local items: { Node } = {}
 				for _, r in sec.rows do
 					if r.kind == "result" then
-						table.insert(items, T.result(state, r))
+						table.insert(items, T.result(state, r, row ~= nil and r == row, now))
 					else
-						table.insert(items, item_node(r, now, tier))
+						table.insert(items, item_node(r, now, tier, paused_all))
 					end
 					A.with_menu(items[#items], A.row_menu(state, r))
 					motion(items[#items], r)
 					if row ~= nil and r == row then
 						selected = r.id
-						items[#items].p.mark = "pick"
+						C.with(items[#items], { mark = "pick" })
 					end
 				end
 				table.insert(children, ui.node("list", { key = sec.id, selected = selected }, items))
@@ -813,8 +860,10 @@ function L.view(state: State): (Node, Node)
 	})
 	if split and row ~= nil and row.kind ~= "invalid" then
 		local id = (row.job :: any).id
-		if state.detail == nil or state.detail.job_id ~= id then state.detail = { job_id = id, sel = nil, expanded = nil } end
-		if row.kind == "result" and not state.split_focus then state.detail.sel = (row.run :: any).run_id end
+		local cur = state.detail
+		local d: { job_id: string, sel: string?, expanded: string? } = if cur ~= nil and cur.job_id == id then cur else { job_id = id, sel = nil, expanded = nil }
+		state.detail = d
+		if row.kind == "result" and not state.split_focus then d.sel = (row.run :: any).run_id end
 		local detail = D.view(state, true, now)
 		-- Two equal columns that wrap, each viewer by its own width: side by side on the desktop pane that chose the
 		-- split, the details under the timeline on a phone or a narrow web tab.
@@ -1016,6 +1065,7 @@ local function key_inner(state: State, k: Key): boolean?
 end
 
 function L.key(state: State, k: Key): boolean?
+	T.looked(state)
 	-- A key that disarms a pending delete must redraw even when it does nothing else.
 	local disarmed = state.armed ~= nil and k.name ~= "d"
 	local handled = key_inner(state, k)
@@ -1048,6 +1098,9 @@ end
 
 function L.event(state: State, ev: UiEvent)
 	local kind = ev.ev
+	if kind == "select" or kind == "activate" or kind == "action" then
+		T.looked(state)
+	end
 	if kind == "select" then
 		select_item(state, ev.item)
 	elseif kind == "activate" then
@@ -1086,6 +1139,8 @@ function L.event(state: State, ev: UiEvent)
 			end
 		elseif act == "pause_all" then
 			A.pause_all(state)
+		elseif act == "needs" then
+			next_needs(state, L.model(state))
 		elseif act == "new" then
 			A.new_job(state)
 		elseif act == "details" then

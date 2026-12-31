@@ -110,8 +110,8 @@ assert(st.sheet ~= nil and st.sheet.kind == "confirm_stop" and st.sheet.run_id =
 st.sheet = nil
 L.event(st, pick(A.row_menu(st, deleted), "Delete"))
 assert(st.armed == spare.id and jobs.get(spare.id) ~= nil, "Delete arms, as the first d does")
-L.event(st, pick(A.row_menu(st, deleted), "Confirm delete"))
-assert(jobs.get(spare.id) == nil, "Confirm delete deletes")
+L.event(st, pick(A.row_menu(st, deleted), "Delete Spare?"))
+assert(jobs.get(spare.id) == nil, "the armed Delete Spare? deletes")
 st.mode = "detail"
 st.detail = { job_id = soon.id, sel = nil, expanded = nil }
 D.event(st, pick(A.run_menu(st, { run_id = "r_5", state = "failed" }), "Show last message"))

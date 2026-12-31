@@ -32,8 +32,10 @@ local fake = {
 fake.live_panes = {} -- pane ids (strings) reported by tern.pane.list()
 -- Open windows' keys; the first is the "first window" commands without --window act on. Sessions carry `window`.
 fake.windows = { "" }
+-- What `tern --version` prints: the release the plugin is built and tested on (lib/const.luau TESTED_TERN).
+fake.tern_version = "tern " .. __mods.const.TESTED_TERN .. " (test)\n"
 fake.installed = {
-	[fake.tern_bin] = "tern 1.0.8 (test)\n",
+	[fake.tern_bin] = fake.tern_version,
 	[fake.omp_bin] = "omp/18.9.1\n",
 }
 fake.children = {} -- every child tern.process.spawn returned, oldest first

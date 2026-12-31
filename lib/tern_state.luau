@@ -77,7 +77,7 @@ local SESSION = "/runs/(j_[%w]+)/(r_[%w_]+)/session/[^/]+%.jsonl$"
 -- Run key ("<job>/<run>") whose session file the omp in `b` reported (`tern inspect`), or nil. It survives a daemon
 -- restart, unlike the marker on a pane Tern relaunched; omp reports it only once its session is under way, so the
 -- marker stays the early proof.
-function tern_state.session_key(b: any): string?
+function tern_state.session_key(b: Block): string?
 	local file = b.omp_session_file
 	if type(file) ~= "string" then
 		return nil
@@ -169,16 +169,28 @@ function tern_state.window_gone(r: any): boolean
 	return text:find("no window has key", 1, true) ~= nil
 end
 
+-- What parse reads of `tern ls --json` / `tern inspect --json`, ids already strings. Its blocks become Blocks once
+-- parse adds what Tern doesn't print (tab_shown, session_shown, …).
+type JsonTab = { id: string?, shown: boolean?, blocks: { Block }? }
+type JsonSession = { id: string?, name: string?, shown: boolean?, tabs: { JsonTab }?, parked: { Block }? }
+type JsonState = {
+	sessions: { JsonSession },
+	clients: { any }?, -- {kind, window, …}; checked one by one
+	panes: { any }?, -- {pane, args, exited, omp_session_file, …}; checked one by one
+	detached: { Block }?,
+}
+
 -- Parses `tern ls --json` or `tern inspect --json` stdout into a State; nil when it is not decodable.
 -- Every block is labelled with `window`.
 function tern_state.parse(stdout: string, window: string?): State?
 	local s = stdout:gsub('("id"%s*:%s*)(%d+)', '%1"%2"'):gsub('("pane"%s*:%s*)(%d+)', '%1"%2"')
-	local ok, j = pcall(function()
+	local ok, decoded = pcall(function()
 		return (tern :: any).json.decode(s)
 	end)
-	if not ok or type(j) ~= "table" or type(j.sessions) ~= "table" then
+	if not ok or type(decoded) ~= "table" or type(decoded.sessions) ~= "table" then
 		return nil
 	end
+	local j = decoded :: JsonState
 	local st: State = { sessions = j.sessions, session_ids = {}, blocks = {}, by_run = {}, windows = {} }
 	if type(j.clients) == "table" then
 		st.clients = j.clients

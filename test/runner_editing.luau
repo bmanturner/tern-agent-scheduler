@@ -78,7 +78,9 @@ end
 
 local st = manager.init(block_cx(51), { "new", "/home/u/proj" }, nil)
 local form = st.form
-assert(st.mode == "form" and form.editing ~= nil and form.editing.row == "name", "a New form opens on Name")
+assert(st.mode == "form" and form.editing == nil and form.focus == "name", "a New form opens on Name, with no card over the page")
+manager.key(st, key("enter"), st.cx)
+assert(form.editing ~= nil and form.editing.row == "name", "Enter opens Name's card")
 local v = manager.view(st, st.cx)
 manager.view(st, st.cx)
 local input = find(v.main, "input")

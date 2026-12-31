@@ -76,14 +76,19 @@ function A.duplicate(state: State, job_id: string)
 		window_s = job.catch_up_window_s,
 		only_when = conditions.to_input(job.conditions),
 		quiet_ok = job.quiet_ok == true,
+		notify_results = job.notify_results == true,
 	})
 end
 
+-- In-manager actions report on the manager's notice line (C.notice), not a Tern toast: toasts cover the dock and are
+-- kept for background events. A start that fails or waits on its conditions replaces this notice with its own.
 function A.run_now(state: State, job_id: string)
-	if job_of(job_id) == nil then
+	local job = job_of(job_id)
+	if job == nil then
 		return
 	end
-	R.run_now(state, job_id, { override = nil, toast = true })
+	C.notice(state, job.name .. " started in the background.", "muted")
+	R.run_now(state, job_id, { override = nil, toast = false })
 end
 
 function A.toggle_pause(state: State, job_id: string)
@@ -94,14 +99,15 @@ function A.toggle_pause(state: State, job_id: string)
 	if job.enabled ~= false then
 		jobs.pause(job_id, "user")
 		runner.changed()
-		C.toast(state, "success", "Paused " .. job.name)
+		C.notice(state, "Paused " .. job.name .. ".", "muted")
 		return
 	end
-	jobs.resume(job_id, C.now())
+	local now = C.now()
+	jobs.resume(job_id, now)
 	runner.changed()
 	local js: any = jobs.state(job_id)
 	local nxt = if type(js) == "table" then js.next_run else nil
-	C.toast(state, "success", "Resumed " .. job.name, if type(nxt) == "number" then "Next " .. C.abs(nxt) else "Manual only")
+	C.notice(state, "Resumed " .. job.name .. (if type(nxt) == "number" then ". Next run " .. C.when_text(nxt, now) .. "." else ". It runs only when you start it."), "muted")
 end
 
 -- First call arms, second deletes (stopping its running runs first). True when it deleted. A job that can't be read
@@ -118,7 +124,7 @@ function A.delete(state: State, job_id: string): boolean
 				state.armed = nil
 				if jobs.delete_invalid(job_id) then
 					runner.changed()
-					C.toast(state, "success", "Removed " .. bad.name)
+					C.notice(state, "Removed " .. bad.name .. ".", "muted")
 					return true
 				end
 				C.notice(state, "Couldn't remove it. Check that the data folder is writable.")
@@ -141,7 +147,7 @@ function A.delete(state: State, job_id: string): boolean
 	runner.changed()
 	state.undo_until = tern.now() + const.UNDO_DELETE_S * 1000
 	local undo = K.word("manager-undo", "")
-	C.toast(state, "success", "Deleted " .. job.name, if undo ~= "" then "Press " .. undo .. " to restore it." else "Undo restores it.")
+	C.notice(state, "Deleted " .. job.name .. (if undo ~= "" then ". Press " .. undo .. " to restore it." else ". Undo restores it."), "muted")
 	if state.mode == "detail" then
 		state.mode = "list"
 		state.detail = nil
@@ -158,16 +164,18 @@ function A.undo(state: State): boolean
 	state.undo_until = nil
 	runner.changed()
 	state.sel = { sec = "upcoming", key = job.id }
-	C.toast(state, "success", "Restored " .. job.name)
+	C.notice(state, "Restored " .. job.name .. ".", "muted")
 	return true
 end
 
+-- Pausing shows in the manager itself (the header, the pinned Resume all line and the paused next runs), so only
+-- resuming needs a word.
 function A.pause_all(state: State)
 	local s = jobs.settings()
 	local on = s.paused_all ~= true
 	jobs.set_paused_all(on)
 	runner.changed()
-	C.toast(state, "info", if on then "All jobs paused" else "All jobs resumed", if on then "Running jobs keep going." else nil)
+	C.notice(state, if on then nil else "All jobs resumed.", "muted")
 end
 
 -- "Start fresh" after damaged data: moves the damaged files to the backups folder and reloads (EN §2.2.4).
@@ -175,7 +183,7 @@ function A.start_fresh(state: State)
 	jobs.start_fresh(C.now(), function(moved)
 		if moved then
 			runner.changed()
-			C.toast(state, "success", "Started fresh", "The damaged files were moved to the backups folder.")
+			C.notice(state, "Started fresh. The damaged files were moved to the backups folder.", "muted")
 		else
 			C.notice(state, "Couldn't start fresh. Open the data folder to check it.")
 		end
@@ -278,8 +286,26 @@ local function in_flight(run: any): boolean
 	return s == "running" or s == "needs_input" or s == "launching" or s == "scheduled"
 end
 
--- The job's own actions, after a separator: Run now, Edit, Pause/Resume, Duplicate, Check conditions (when it has
--- any), Open prompt file, then Delete (Confirm delete once armed). Nothing for a job that no longer exists.
+-- A job's less frequent actions, as the dock's More menu and the end of a row's menu: Duplicate, Check conditions
+-- (when it has any), Open prompt file, then Delete. Empty for a job that no longer exists.
+function A.more_entries(state: State, job_id: string): { any }
+	local out: { any } = {}
+	local job = job_of(job_id)
+	if job == nil then
+		return out
+	end
+	table.insert(out, entry("duplicate", job_id, "Duplicate", K.caps("manager-duplicate")))
+	if type(job.conditions) == "table" and #job.conditions > 0 then
+		table.insert(out, entry("check_conditions", job_id, "Check conditions", K.caps("manager-check")))
+	end
+	table.insert(out, entry("prompt", job_id, "Open prompt file", K.caps("manager-prompt")))
+	table.insert(out, "-")
+	table.insert(out, entry("delete", job_id, C.delete_label(state, job_id, job.name), K.caps("manager-delete"), true))
+	return out
+end
+
+-- The job's own actions, after a separator: Run now, Edit, Pause/Resume, then A.more_entries. Nothing for a job
+-- that no longer exists.
 local function job_entries(state: State, out: { any }, job_id: string)
 	local job = job_of(job_id)
 	if job == nil then
@@ -291,13 +317,9 @@ local function job_entries(state: State, out: { any }, job_id: string)
 	table.insert(out, entry("run", job_id, "Run now", K.caps("manager-run-now")))
 	table.insert(out, entry("edit", job_id, "Edit", K.caps("manager-edit")))
 	table.insert(out, entry("pause", job_id, if job.enabled == false then "Resume" else "Pause", K.caps("manager-pause")))
-	table.insert(out, entry("duplicate", job_id, "Duplicate", K.caps("manager-duplicate")))
-	if type(job.conditions) == "table" and #job.conditions > 0 then
-		table.insert(out, entry("check_conditions", job_id, "Check conditions", K.caps("manager-check")))
+	for _, e in A.more_entries(state, job_id) do
+		table.insert(out, e)
 	end
-	table.insert(out, entry("prompt", job_id, "Open prompt file", K.caps("manager-prompt")))
-	table.insert(out, "-")
-	table.insert(out, entry("delete", job_id, if state.armed == job_id then "Confirm delete" else "Delete", K.caps("manager-delete"), true))
 end
 
 -- The menu of a list or timeline row: a job, a result, a run in flight (needs you, running) or a job that can't be
@@ -305,7 +327,7 @@ end
 function A.row_menu(state: State, row: C.Row): { any }
 	local out: { any } = {}
 	if row.kind == "invalid" then
-		table.insert(out, entry("delete", row.key, if state.armed == row.key then "Confirm delete" else "Delete", K.caps("manager-delete"), true))
+		table.insert(out, entry("delete", row.key, C.delete_label(state, row.key, (row.job :: any).name), K.caps("manager-delete"), true))
 		return out
 	end
 	local run: any = row.run

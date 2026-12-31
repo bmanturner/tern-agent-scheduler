@@ -77,23 +77,32 @@ end
 assert(jobs.set_settings({ manager_layout = "classic", manager_results = "stay" }))
 assert(not jobs.set_settings({ manager_layout = "bad" }))
 print("PASS cron steps and manager setting validation")
--- Stay does not schedule a fade. Fade pauses under sheets and checks pane liveness.
+-- A new result's edge fades once the row was selected and the selection moved on, never on a timer; under Stay it
+-- doesn't fade at all. The seen checkpoint moves on a key or click, or on leaving after one, never on its own.
 fake.live_panes = { "123" }
 local result = { key = "result", job = job, run = { state = "finished", ended = now, summary = "Reviewed" } }
-T.result(state, result)
-fake.advance(3100)
-assert(next(state.seen_results) == nil, "stay keeps the highlight")
+T.result(state, result, true)
+assert(T.result(state, result, false).p.role == "tas.new", "stay keeps the highlight after a selection pass")
 jobs.set_settings({ manager_results = "fade" })
-T.result(state, result)
-state.sheet = { kind = "settings" }
+state.visited = {}
+assert(T.result(state, result, false).p.role == "tas.new", "unselected: still new")
 fake.advance(3100)
-assert(next(state.seen_results) == nil, "covered list is not marked seen")
-state.sheet = nil
-T.result(state, result)
-fake.advance(3100)
-assert(next(state.seen_results) ~= nil, "three-second fade")
-print("PASS stay/fade settings, sheet guard and live-pane timer")
--- Review regressions: start times agree, future minutes ceil, previews omit heading syntax.
+assert(T.result(state, result, false).p.role == "tas.new", "no fade on a timer")
+assert(T.result(state, result, true).p.role == "tas.new", "the selected row keeps its edge")
+assert(T.result(state, result, false).p.role == "tas.seen", "selected, then left: seen")
+local real_clear, cleared = H.clear, {}
+H.clear = function(at) table.insert(cleared, at) end
+T.leave(state)
+assert(#cleared == 0, "leaving without a key or click marks nothing seen")
+T.looked(state)
+assert(#cleared == 1 and cleared[1] == now, "a key or click marks what was shown seen, through its newest result")
+T.looked(state)
+T.leave(state)
+assert(#cleared == 1, "nothing new shown since: no second checkpoint")
+H.clear = real_clear
+state.shown_at, state.cleared_at, state.touched = nil, nil, nil
+print("PASS fade after a selection pass, stay, and the seen checkpoint on a key or leaving")
+-- Review regressions: a result shows the time it's sorted by, future minutes ceil, previews omit heading syntax.
 assert(C.in_text(now + 1501, now) == "in 26m")
 assert(C.in_text(now + 1, now) == "in 1m")
 assert(C.in_text(now + 6 * 3600 + 61, now) == "in 6h 2m")
@@ -101,8 +110,11 @@ assert(C.in_text(now, now) == "now")
 assert(__mods.mgr_detail.prompt_preview("\n# Nightly tests\n\nDo the work.\nExtra") == "Nightly tests · Do the work.")
 result.run.started = now - 600
 result.run.created = now - 601
-local result_node = T.result(state, result)
-assert(result_node.p.label[1].t == __mods.timefmt.date("%a %H:%M", now - 600) .. "  ")
+local result_node = T.result(state, result, false, now)
+assert(result_node.p.label[1].t == __mods.timefmt.date("%H:%M", now) .. "  ", "today: its end time alone")
+local older = { key = "older", job = job, run = { state = "finished", started = now - 86460, ended = now - 86400, summary = "Reviewed" } }
+local older_node = T.result(state, older, false, now)
+assert(older_node.p.label[1].t == "yesterday " and older_node.p.label[2].t == __mods.timefmt.date("%H:%M", now - 86400) .. "  ", "the day and the time are separate spans")
 local timed = T.model(state, base(true), now)
 assert(timed.sections[1].id == "now", "no results above now: the now rule leads")
 assert(timed.sections[1].title == "now · " .. __mods.timefmt.date("%H:%M", now))

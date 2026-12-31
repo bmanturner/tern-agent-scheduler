@@ -1,7 +1,8 @@
 PASS host widget shows the next run
 PASS host widget follows runs, refresh throttled
 PASS hover card lists runs and next runs; its Stop stops the run
-PASS hover card shows recent outcomes as a spark strip
+PASS hover card shows each job's last outcome; its strip waits for 5 runs
+PASS card Run now asks before it starts a run
 PASS window widget only for window-side warnings
 PASS card groups under headings, with a time-limit meter, spark strips and links
 PASS card links read back; other and malformed URLs are not claimed

@@ -1,7 +1,7 @@
 # Schedule (`tern-schedule`): design dossier
 
 > [!NOTE]
-> Historical design notes, written before the build under the working name `schedule`. The shipped plugin is `tern-agent-scheduler` ("Agent Scheduler"); where these notes disagree with the code or the [README](../README.md), the code and README win. Links to `research/`, `review/` and `engine-src/` point at internal notes that aren't published; the engine now lives in `lib/` and its tests in `test/`.
+> Historical design notes, written before the build under the working name `schedule`. The shipped plugin is `tern-agent-scheduler` ("Agent Scheduler"); where these notes disagree with the code or the [README](../../README.md), the code and README win. Links to `research/`, `review/` and `engine-src/` point at internal notes that aren't published; the engine now lives in `lib/` and its tests in `test/`.
 
 Status: design proposal, 2026-10-11. Target: Tern 0.7.2, omp 18.9.1. Plugin id `schedule`. Nothing is implemented yet except the tested Luau engine prototypes in [`design/engine-src/`](design/engine-src/).
 
@@ -367,7 +367,7 @@ From [decisions.md §4](design/decisions.md#4-open-questions-for-the-user-final-
 
 | File | Purpose |
 |---|---|
-| `DESIGN.md` | This entry point |
+| `design-dossier.md` | This entry point |
 | `design/decisions.md` | Authoritative review resolutions R1-R25 and the open questions; wins every conflict |
 | `design/architecture.md` | One-plugin decision, alternatives, responsibilities, availability contract, platform issues, milestones |
 | `design/ux.md` | End-user spec: surfaces, wireframes, form, lifecycle copy, accessibility, copy deck |

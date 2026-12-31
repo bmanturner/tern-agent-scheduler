@@ -197,14 +197,14 @@ local toasts = {}
 state.cx.toast = function(_, level, text, sub) table.insert(toasts, { level = level, text = text, sub = sub }) end
 local t_fresh = os.time()
 A.start_fresh(state)
-assert(#toasts == 0, "no toast before the copies are on disk")
+assert(#toasts == 0 and state.notice == nil, "no word before the copies are on disk")
 fake.settle()
 local moved = "/d/backups/0.12.4-" .. t_fresh .. "/"
 assert(files_under(moved) == "jobs.json,jobs.json.bak", "moved: " .. files_under(moved))
 assert(fake.files[moved .. "jobs.json"] == "not json" and fake.files[moved .. "jobs.json.bak"] == "not json either", "bytes kept")
 assert(fake.files["/d/jobs.json"] == nil and fake.files["/d/jobs.json.bak"] == nil, "moved, not copied")
 assert(store.health() == "ok", "writable again")
-assert(#toasts == 1 and toasts[1].text == "Started fresh" and toasts[1].sub == "The damaged files were moved to the backups folder.", "toast")
+assert(#toasts == 0 and state.notice == "Started fresh. The damaged files were moved to the backups folder.", "said on the manager's notice line, not in a toast: " .. tostring(state.notice))
 assert(backups() == names[2] .. "," .. names[3] .. ",0.12.4-" .. t_fresh, "three kept: " .. backups())
 print("PASS Start fresh moves the damaged files into backups/")
 

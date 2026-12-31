@@ -138,21 +138,21 @@ function session_tail.summarize(message: string): (string, string?, boolean?)
 		if why ~= nil then
 			-- The run's state already says it failed; the summary is the reason alone.
 			why = if why ~= "" then why else "the agent reported failure"
-			return clip(why, const.SUMMARY_MAX), why
+			return clip(why, const.SUMMARY_MAX), why, nil
 		end
 		local q = result:match("^%[[Qq][Uu][Ii][Ee][Tt]%]%s*[:%-]?%s*(.*)$")
 		if q ~= nil then
 			return clip(if q ~= "" then q else "nothing to report", const.SUMMARY_MAX), nil, true
 		end
-		return clip(result, const.SUMMARY_MAX), nil
+		return clip(result, const.SUMMARY_MAX), nil, nil
 	end
 	for line in body:gmatch("[^\r\n]+") do
 		local t = trim(line)
 		if t ~= "" then
-			return clip(t, const.SUMMARY_MAX), nil
+			return clip(t, const.SUMMARY_MAX), nil, nil
 		end
 	end
-	return "", nil
+	return "", nil, nil
 end
 
 local function newest_session_file(dir: string): string?
@@ -294,6 +294,10 @@ local function ask_text(args: any): string?
 	return wait_detail(if type(q) == "string" then q else nil)
 end
 
+-- One part of a message's `content` in omp's session file, as read here: text, or a tool call. `arguments` is the
+-- call's own argument object, any shape.
+type ContentPart = { type: string?, text: string?, name: string?, intent: string?, id: string?, arguments: any }
+
 local function text_of(content: any): (string, boolean)
 	local parts: { string } = {}
 	local tool = false
@@ -301,8 +305,9 @@ local function text_of(content: any): (string, boolean)
 		return content, false
 	end
 	if type(content) == "table" then
-		for _, c in ipairs(content) do
-			if type(c) == "table" then
+		for _, part in ipairs(content) do
+			if type(part) == "table" then
+				local c = part :: ContentPart
 				if c.type == "text" and type(c.text) == "string" then
 					table.insert(parts, c.text)
 				elseif c.type == "toolCall" then
@@ -364,8 +369,9 @@ local function on_assistant(t: Transcript, msg: any, at: number?)
 		t.model = msg.model
 	end
 	if type(msg.content) == "table" then
-		for _, c in ipairs(msg.content) do
-			if type(c) == "table" and c.type == "toolCall" then
+		for _, part in ipairs(msg.content) do
+			local c = if type(part) == "table" then part :: ContentPart else nil
+			if c ~= nil and c.type == "toolCall" then
 				t.tools += 1
 				local tname = if type(c.name) == "string" then c.name else "tool"
 				-- omp records a human-readable `intent` ("Reading model role settings") on each

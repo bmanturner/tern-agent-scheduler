@@ -11,11 +11,16 @@ quick "daily 9am:   " -> nil | Write what the agent should do after the colon: w
 quick "daily 9:30" -> nil | Write when it runs, a colon, then what the agent should do: weekdays 9am: review open PRs.
 quick "someday soon: review" -> nil | Not understood. Try: 'weekdays at 9am', 'every monday 9am', 'mon,thu 18:30', 'every 2h', 'in 20m', 'tomorrow 9am', '2026-10-12 09:00', or cron '0 9 * * 1-5'
 quick "   " -> nil | nil
-quick toast: Added review-open-prs / Weekdays at 09:00, next Mon 12 Oct 09:00, in ~/app. Open it with “Agent Scheduler: Open a job…”.
+quick toast: Added review-open-prs · Hands-off / Runs commands and edits files as you · next Mon 12 Oct 09:00 · in ~/app
 PASS Quick add… sends one parsed line to the focused pane's host and shows its answer
 PASS 19 manager keys are block-scoped commands that reach the focused manager
 PASS key commands act through the manager's key path: Delete twice, any other key cancels, sheets
 default keycaps: run r, delete d+d, pause all shift+p
 rebound keycaps: run k, delete x+x, edit none
 PASS keycaps, hints and the help follow the keys in effect
+PASS a built-in key acts only while it's its command's key, or where no window sent the keys in effect
 PASS quick_create saves through job_add's checks with its defaults, without a banner
+change-job Notify me of results -> job_edit {notify_results = true} on local
+change-job Don't notify me of results -> job_edit {notify_results = false} on 7
+change-job on a 0.16.0 host: Pause, Rename, Change schedule, Change role, Allow quiet results, Don't allow quiet results, Something else…
+PASS Change a job… turns result notifications on and off directly, on hosts that know them

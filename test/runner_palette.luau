@@ -234,7 +234,7 @@ end
 
 table.insert(prompts, answer("weekdays 9am: review open PRs"))
 answers.quick_create = function(_h, p)
-	return { ok = true, job_id = "j_new00001", name = "review-open-prs", when = "Weekdays at 09:00", next = "Mon 12 Oct 09:00", next_at = NOW + 3600, folder = "~/app" }
+	return { ok = true, job_id = "j_new00001", name = "review-open-prs", when = "Weekdays at 09:00", next = "Mon 12 Oct 09:00", next_at = NOW + 3600, folder = "~/app", approval = "Hands-off" }
 end
 local placeholder
 prompts[1] = function(opts) placeholder = opts.placeholder; return "weekdays 9am: review open PRs" end
@@ -243,6 +243,7 @@ local q = last_sent()
 assert(q.op == "quick_create" and q.host == "local" and q.payload.when == "weekdays 9am" and q.payload.prompt == "review open PRs" and q.payload.folder == pane_dir, "sends when, prompt and the pane's folder")
 assert(string.find(placeholder, "runs in app", 1, true), "the field names the folder: " .. placeholder)
 print("quick toast: " .. last_toast().text .. " / " .. tostring(last_toast().sub))
+assert(last_toast().level == "warning" and string.find(last_toast().sub, "Runs commands and edits files as you", 1, true), "a Hands-off job's toast warns what Hands-off means")
 current = { id = 7, name = "devbox", kind = "remote" }
 table.insert(prompts, answer("every 2h: tidy"))
 defs["quick-add"].run(window())
@@ -326,18 +327,24 @@ assert(st.sheet == nil, "and closes it, as the key does in the sheet")
 manager.event(st, key_event("no-such-key"), st.cx)
 print("PASS key commands act through the manager's key path: Delete twice, any other key cancels, sheets")
 
-local function find_button(node, text)
+-- A dock action's keycaps, from its button or its entry in one of the dock's menus (Delete and Pause all live there).
+local function find_action(node, text)
 	if type(node) ~= "table" then return nil end
-	if node.k == "button" and node.p and node.p.text == text then return node end
+	if node.k == "button" and node.p and node.p.text == text then return node.p end
+	if node.k == "menu" and node.p then
+		for _, it in node.p.items or {} do
+			if type(it) == "table" and it.label == text then return it end
+		end
+	end
 	for _, c in node.c or {} do
-		local hit = find_button(c, text)
+		local hit = find_action(c, text)
 		if hit then return hit end
 	end
 	return nil
 end
 local function dock_keys(text)
-	local b = find_button(manager.view(st, st.cx).dock, text)
-	return if b and b.p.keys then table.concat(b.p.keys, "+") else "none"
+	local a = find_action(manager.view(st, st.cx).dock, text)
+	return if a and a.keys then table.concat(a.keys, "+") else "none"
 end
 print("default keycaps: run " .. dock_keys("Run now") .. ", delete " .. dock_keys("Delete") .. ", pause all " .. dock_keys("Pause all"))
 manager.event(st, { ev = "action", id = K.EVENT_ID, act = K.ACT_BOUND, value = keys_json }, st.cx)
@@ -350,6 +357,64 @@ manager.event(st, { ev = "action", id = K.EVENT_ID, act = K.ACT_BOUND, value = "
 assert(K.chord("manager-run-now") == "k", "a bad keys message changes nothing")
 K.reset()
 print("PASS keycaps, hints and the help follow the keys in effect")
+
+-- ---------- manager keys: built-in keys pressed in the block ----------
+local function press(s, name, shift)
+	return manager.key(s, { name = name, text = if name == "space" then " " else name, ctrl = false, alt = false, shift = shift == true, meta = false }, s.cx)
+end
+local function fresh(pane)
+	local s = manager.init(block_cx(pane), { "list" }, nil)
+	manager.view(s, s.cx)
+	return s
+end
+local function send_bound(s, t)
+	manager.event(s, { ev = "action", id = K.EVENT_ID, act = K.ACT_BOUND, value = tern.json.encode(t) }, s.cx)
+end
+local enabled = jobs.get(job.id).enabled ~= false
+-- No window has sent the keys in effect (the browser, iPhone, iPad): every built-in key acts.
+local s1 = fresh(71)
+press(s1, "d")
+assert(s1.armed == job.id, "without the keys in effect d arms Delete")
+s1.armed = nil
+press(s1, "e")
+assert(s1.mode == "form" and s1.form ~= nil, "and e opens Edit")
+-- Rebound: Delete on x, Edit still on e. The built-in d does nothing; Delete's command still arms.
+local s2 = fresh(72)
+send_bound(s2, { ["manager-delete"] = "x", ["manager-edit"] = "e" })
+assert(press(s2, "d") == false and s2.armed == nil and jobs.get(job.id) ~= nil, "a moved built-in key does nothing")
+manager.event(s2, key_event("manager-delete"), s2.cx)
+assert(s2.armed == job.id, "the moved command still acts")
+s2.armed = nil
+press(s2, "e")
+assert(s2.mode == "form" and s2.form ~= nil, "a built-in key still bound to its command acts")
+-- Unbound: Pause has no key, so space doesn't pause.
+local s3 = fresh(73)
+send_bound(s3, { ["manager-pause"] = "" })
+assert(press(s3, "space") == false and (jobs.get(job.id).enabled ~= false) == enabled, "an unbound command's built-in key does nothing")
+-- Crossed: Pause moved onto d, Delete unbound. Pressing d runs Pause's command (all Tern sends), never Delete.
+local s4 = fresh(74)
+send_bound(s4, { ["manager-pause"] = "d", ["manager-delete"] = "" })
+assert(press(s4, "d") == false and s4.armed == nil, "d reaching the block doesn't arm the unbound Delete")
+manager.event(s4, key_event("manager-pause"), s4.cx)
+assert(s4.armed == nil and (jobs.get(job.id).enabled ~= false) ~= enabled, "Pause's command on d pauses, and only pauses")
+manager.event(s4, key_event("manager-pause"), s4.cx)
+-- Shift+p stays Pause all's, apart from p (Edit prompt file).
+send_bound(s4, { ["manager-pause-all"] = "", ["manager-prompt"] = "p" })
+assert(press(s4, "p", true) == false and jobs.paused_all() ~= true, "unbound shift+p does nothing")
+-- Typing in the form's text fields still gets every key.
+send_bound(s4, { ["manager-edit"] = "", ["manager-pause"] = "", ["manager-new-job"] = "k" })
+local s5 = manager.init(block_cx(75), { "new", "/home/u/proj" }, nil)
+manager.view(s5, s5.cx)
+assert(s5.form.editing == nil and s5.form.focus == "name", "the New form opens on Name, not yet editing")
+for _, ch in { "n", "e", "w", "space", "e" } do
+	press(s5, ch)
+end
+assert(s5.form.name.text == "new e", "keys still type into a text field: " .. s5.form.name.text)
+for _, s in { s1, s2, s3, s4, s5 } do
+	manager.unmount(s, s.cx)
+end
+K.reset()
+print("PASS a built-in key acts only while it's its command's key, or where no window sent the keys in effect")
 
 -- ---------- quick_create on the host ----------
 local ops = __mods.ops
@@ -377,3 +442,48 @@ send({ when = "daily 9am", prompt = "x", folder = "/nope" }, function(v) table.i
 fake.advance(2000)
 assert(got[1] and got[1].code == "no_folder", "a missing folder is refused")
 print("PASS quick_create saves through job_add's checks with its defaults, without a banner")
+
+-- ---------- Change a job…: result notifications ----------
+-- Both are safe edits: sent as job_edit and applied at once, with a toast saying what changed. Only a host running
+-- 0.17.0 or later offers them; this machine always does.
+local host_versions = { ["local"] = nil, [7] = "0.17.0" }
+local real_host = wsnap.host
+wsnap.host = function(h)
+	for _, x in HOSTS do
+		if x.id == (if h == nil then "local" else h) then
+			return { id = x.id, name = x.name, kind = x.kind, state = x.state, version = host_versions[x.id], current = x.current }
+		end
+	end
+	return nil
+end
+for _, c in {
+	{ "Nightly tests", "Notify me of results", true, "Nightly tests will notify you of results" },
+	{ "Remote nightly", "Don't notify me of results", false, "Remote nightly no longer notifies you of results" },
+} do
+	answers.job_edit = nil
+	table.insert(picks, choose(c[1]))
+	table.insert(picks, choose(c[2]))
+	local n = #sent
+	defs["change-job"].run(window())
+	assert(#sent == n + 1, c[2] .. " sends one message")
+	local e = last_sent()
+	assert(e.op == "job_edit" and e.payload.who == "palette" and e.payload.changes.notify_results == c[3], c[2] .. " sends job_edit")
+	assert(last_toast().text == c[4], c[2] .. " toast: " .. tostring(last_toast().text))
+	print(string.format("change-job %s -> job_edit {notify_results = %s} on %s", c[2], tostring(c[3]), tostring(e.host)))
+end
+host_versions[7] = "0.16.0"
+local offered
+table.insert(picks, choose("Remote nightly"))
+table.insert(picks, function(items)
+	offered = {}
+	for _, it in items do
+		table.insert(offered, it.label)
+	end
+	return nil
+end)
+defs["change-job"].run(window())
+local listed = table.concat(offered, ", ")
+assert(not string.find(string.lower(listed), "notif", 1, true) and string.find(listed, "Something else…", 1, true), "a 0.16 host isn't offered them: " .. listed)
+print("change-job on a 0.16.0 host: " .. listed)
+wsnap.host = real_host
+print("PASS Change a job… turns result notifications on and off directly, on hosts that know them")

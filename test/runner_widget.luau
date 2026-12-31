@@ -76,7 +76,7 @@ local function headings(card)
 	end
 	return table.concat(out, " ")
 end
-assert(headings(wr.card) == "Running(1) Next up(1)", "card: group headings, got " .. headings(wr.card))
+assert(headings(wr.card) == "● Running(1) Next up(1)", "card: group headings, got " .. headings(wr.card))
 fake.emit("widget_action", { widget = "status", row = "r_../../etc", act = "stop" })
 fake.emit("widget_action", { widget = "other", row = running.run_id, act = "stop" })
 assert(runner.inflight()[1] ~= nil, "malformed or foreign clicks do nothing")
@@ -88,20 +88,33 @@ end, 30000, 500), "Stop on the card stops the run")
 assert(#fake.calls_of("close") > closes, "the run's pane was closed")
 print("PASS hover card lists runs and next runs; its Stop stops the run")
 
--- The stopped run shows at once under Recent as a spark strip of its job's outcomes, linking to the job.
+-- The stopped run shows at once under Recent with its glyph and word, linking to the job. One run is too few for a
+-- spark strip.
 fake.advance(6000)
 local ws = host_spec.render(nil)
 local spark
 for _, r in ws.card or {} do
-	if r.chart ~= nil and r.href == "tern-tern-agent-scheduler:job/" .. m.id then
+	if r.href == "tern-tern-agent-scheduler:job/" .. m.id then
 		spark = r
 	end
 end
-assert(spark and spark.text:find("^now · stopped") and spark.chart.kind == "spark", "card: a spark row for the stopped job")
-local bar = spark.chart.series[#spark.chart.series]
-assert(bar.tone == "muted" and bar.label:find("^stopped"), "card: its newest bar is the stopped run")
+assert(spark and spark.text:find("^■ now · stopped") and spark.tone == "muted", "card: a row for the stopped job")
+assert(spark.chart == nil, "card: no spark strip under 5 runs")
 assert(headings(ws.card) == "Next up(1) Recent(nil)", "card: Running gone, Recent added, got " .. headings(ws.card))
-print("PASS hover card shows recent outcomes as a spark strip")
+print("PASS hover card shows each job's last outcome; its strip waits for 5 runs")
+
+-- Run now on the card takes two clicks: the first only asks "Run now?" in place, and the question lapses.
+local daily = row_with(ws.card, "run")
+local n_inflight = #runner.inflight()
+fake.emit("widget_action", { widget = "status", row = daily.id, act = "run" })
+local armed = row_with(host_spec.render(nil).card, "run_confirm")
+assert(armed and armed.id == daily.id and armed.actions[1].label == "Run now?" and armed.actions[1].selected, "a first click asks Run now? in place")
+assert(#runner.inflight() == n_inflight, "a first click starts nothing")
+local kind, payload = status.card_intent({ widget = "status", row = daily.id, act = "run_confirm" } :: any)
+assert(kind == "run_now" and payload and payload.job_id == daily.id, "the second click runs it")
+fake.advance(11000)
+assert(row_with(host_spec.render(nil).card, "run") ~= nil, "unanswered, the question lapses")
+print("PASS card Run now asks before it starts a run")
 
 -- A window: with the host's widget in place it takes its own away; a paused hook brings it back.
 status.register()
@@ -134,6 +147,9 @@ local snap = {
 		{ run_id = "r_bbb2_0", job_id = "j_bbb2", job_name = "report", state = "failed", ended = T0 - 3600 },
 		{ run_id = "r_aaa1_0", job_id = "j_aaa1", job_name = "nightly", state = "finished", ended = T0 - 7200 },
 		{ run_id = "r_aaa1_m", job_id = "j_aaa1", job_name = "nightly", state = "skipped", ended = T0 - 90000 },
+		{ run_id = "r_aaa1_n1", job_id = "j_aaa1", job_name = "nightly", state = "missed", ended = T0 - 180000 },
+		{ run_id = "r_aaa1_n2", job_id = "j_aaa1", job_name = "nightly", state = "cancelled", ended = T0 - 270000 },
+		{ run_id = "r_aaa1_n3", job_id = "j_aaa1", job_name = "nightly", state = "finished", ended = T0 - 360000 },
 		{ run_id = "r_old9_0", job_id = "j_old9", job_name = "broken", state = "finished", ended = T0 - 100 },
 	},
 }
@@ -159,17 +175,17 @@ local function line(r)
 	}, "|")
 end
 local want = {
-	"#|Needs you|1|||||",
-	"|report · waiting 4m||warn||open|run/r_bbb2_1|",
-	"#|Running|1|||||",
+	"#|⚠ Needs you|1|||||",
+	"|report · needs you · 4m||warn||open|run/r_bbb2_1|",
+	"#|● Running|1|||||",
 	"|nightly · 24m 00s of 30m||warn|0.80|open,stop|run/r_aaa1_1|",
 	"#|Next up|2|||||",
 	"|nightly · 13:00||muted||run|job/j_aaa1|",
 	"|report · 14:00||muted||run|job/j_bbb2|",
 	"#|Recent||||||",
-	"|report · failed||error||open,seen|run/r_bbb2_0|",
-	"|report · failed 1h ago|||||job/j_bbb2|error:1:failed · 11:00",
-	"|nightly · ok 2h ago|||||job/j_aaa1|warn:0.25:skipped · Sun 11:00,ok:0.5:ok · 10:00",
+	"|✗ report · failed||error||open,seen|run/r_bbb2_0|",
+	"|✗ report · failed 1h ago||error|||job/j_bbb2|",
+	"|✓ nightly · finished 2h ago|||||job/j_aaa1|ok:0.5:✓ finished · Thu 08:00,muted:0.25:■ stopped · Fri 09:00,warn:0.25:◌ missed · Sat 10:00,muted:0.25:↷ skipped · Sun 11:00,ok:0.5:✓ finished · 10:00",
 }
 assert(#card == #want, "card rows: " .. #card)
 for i, w in want do
@@ -214,7 +230,7 @@ for i = 1, 5 do
 end
 table.insert(old.inflight, { run_id = "r_aaa1_1", job_id = "j_aaa1", job_name = "nightly", state = "running", started = T0 - 240 })
 local oc = status.compute(old, nil, T0, true).card
-assert(line(oc[1]) == "#|Needs you|5|||||" and oc[5].heading and oc[5].text == "Running", "needs you capped at 3 rows under a heading of 5")
+assert(line(oc[1]) == "#|⚠ Needs you|5|||||" and oc[5].heading and oc[5].text == "● Running", "needs you capped at 3 rows under a heading of 5")
 assert(line(oc[6]) == "|nightly · 4m 00s||accent||open,stop|run/r_aaa1_1|", "no limit, no meter: " .. line(oc[6]))
 assert(#oc <= 32, "within the card's 32 rows")
 print("PASS card stays small, and a pre-0.15 snapshot shows no meter")

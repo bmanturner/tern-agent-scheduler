@@ -13,6 +13,7 @@ local platform = require("./platform")
 local schedule = require("./schedule")
 local timefmt = require("./timefmt")
 local K = require("./mgr_keys")
+local states = require("./states")
 
 local commands = {}
 
@@ -35,7 +36,7 @@ end
 
 -- The working directory of `pane` (default: the focused pane) on its own host ("" when unknown).
 local function pane_cwd(cx: WindowCx, pane: number?): string
-	local ok, info = pcall(function()
+	local ok, info = pcall(function(): PaneInfo?
 		local target = pane or cx.session:focused()
 		if target == nil then
 			return nil
@@ -195,7 +196,8 @@ function commands.run_items(jobs: { any }, inflight: { any }, host: any?, host_n
 			elseif j.invalid ~= nil then "Needs fixing in the manager"
 			else string.format("%s · %s · @%s", tostring(j.when), tostring(j.folder), tostring(j.role))
 		local state = job_group(j)
-		table.insert(buckets[state], {
+		local bucket = buckets[state]
+		bucket[#bucket + 1] = {
 			label = tostring(j.name),
 			detail = detail,
 			group = host_name or state,
@@ -207,7 +209,7 @@ function commands.run_items(jobs: { any }, inflight: { any }, host: any?, host_n
 			folder = tostring(j.folder),
 			run_id = if run ~= nil then tostring(run.run_id) else nil,
 			host = host or "local",
-		})
+		}
 	end
 	local items: { PickItem } = {}
 	for _, g in GROUP_ORDER do
@@ -310,17 +312,52 @@ end
 
 -- Change a job… ------------------------------------------------------------------------------------------
 
--- What "Change a job…" offers for `job`: `what` is the job_edit field, or "form" for the manager.
+-- The Agent Scheduler version that added job.notify_results; an older host doesn't know the setting.
+commands.NOTIFY_RESULTS_SINCE = "0.17.0"
+
+local function version_number(v: string?): number?
+	local a, b, c = string.match(tostring(v or ""), "^(%d+)%.(%d+)%.(%d+)")
+	if a == nil then
+		return nil
+	end
+	return (tonumber(a) :: number) * 1000000 + (tonumber(b) :: number) * 1000 + (tonumber(c) :: number)
+end
+
+-- Whether host `target` runs Agent Scheduler `since` or later, and the version it runs (nil: not known). This
+-- machine always does: its windows and its host half are one install.
+function commands.host_runs(target: any, since: string): (boolean, string?)
+	local info = wsnap.host(target)
+	local version = if info ~= nil then info.version else nil
+	if target == "local" or (info ~= nil and info.kind == "local") then
+		return true, version
+	end
+	local have, want = version_number(version), version_number(since)
+	return have ~= nil and want ~= nil and have >= want, version
+end
+
+-- Why host `name` (running `version`, nil: not known) can't take notify_results.
+function commands.no_notify_text(name: string, version: string?): string
+	local runs = if version ~= nil then "Agent Scheduler " .. version else "an older Agent Scheduler"
+	return string.format("%s runs %s, which can't notify on results. Update it there first.", name, runs)
+end
+
+-- What "Change a job…" offers for `job`: `what` is the job_edit field, or "form" for the manager. The result
+-- notification items need a host that knows the setting.
 function commands.change_items(job: any): { PickItem }
-	return {
+	local items: { PickItem } = {
 		{ label = if job.enabled then "Pause" else "Resume", what = "enabled", icon = if job.enabled then "pause" else "play" },
 		{ label = "Rename", what = "name", detail = tostring(job.label) },
 		{ label = "Change schedule", what = "when", detail = tostring(job.when) },
 		{ label = "Change role", what = "role", detail = "@" .. tostring(job.role) },
 		{ label = "Allow quiet results", what = "quiet_on", detail = "A run with nothing to report ends silently" },
 		{ label = "Don't allow quiet results", what = "quiet_off", detail = "Every run reports" },
-		{ label = "Something else…", what = "form", detail = "Approval, prompt, folder, Only when and more, in the manager" },
 	}
+	if commands.host_runs(job.host, commands.NOTIFY_RESULTS_SINCE) then
+		items[#items + 1] = { label = "Notify me of results", what = "notify_on", detail = "A finished run sends its summary as a notification, unless it ended quietly" }
+		items[#items + 1] = { label = "Don't notify me of results", what = "notify_off", detail = "Only failures and runs that need you notify you" }
+	end
+	items[#items + 1] = { label = "Something else…", what = "form", detail = "Approval, prompt, folder, Only when and more, in the manager" }
+	return items
 end
 
 local function edit_args(job: any, changes_json: string): { string }
@@ -341,6 +378,10 @@ local function changed_text(label: string, changes: { [string]: any }): string
 		return label .. " now uses @" .. tostring(changes.role)
 	elseif changes.quiet_ok == true then
 		return label .. " may end quietly"
+	elseif changes.notify_results == true then
+		return label .. " will notify you of results"
+	elseif changes.notify_results == false then
+		return label .. " no longer notifies you of results"
 	end
 	return label .. " now always reports"
 end
@@ -354,7 +395,7 @@ function commands.send_edit(cx: WindowCx, job: any, changes: { [string]: any })
 		if reply.ok == true then
 			c:toast("info", changed_text(label, changes))
 		elseif reply.code == "needs_form" and type(reply.args) == "table" then
-			commands.open_manager_on(c, job.host, reply.args)
+			commands.open_manager_on(c, job.host, reply.args :: { string })
 		else
 			refused(c, reply, label)
 		end
@@ -375,6 +416,8 @@ local function change_field(cx: WindowCx, job: any, choice: any)
 		commands.send_edit(cx, job, { enabled = not job.enabled })
 	elseif what == "quiet_on" or what == "quiet_off" then
 		commands.send_edit(cx, job, { quiet_ok = what == "quiet_on" })
+	elseif what == "notify_on" or what == "notify_off" then
+		commands.send_edit(cx, job, { notify_results = what == "notify_on" })
 	else
 		local p = PROMPTS[what]
 		local value = if what == "name" then tostring(job.label) elseif what == "role" then "@" .. tostring(job.role) else tostring(job.when)
@@ -475,21 +518,6 @@ end
 
 -- Recent runs…, Stop a run… ------------------------------------------------------------------------------
 
--- A run's state as the widget card words it.
-local RUN_WORD: { [string]: string } = {
-	scheduled = "starting",
-	launching = "starting",
-	running = "running",
-	needs_input = "needs you",
-	finished = "ok",
-	failed = "failed",
-	timed_out = "timed out",
-	blocked = "blocked",
-	skipped = "skipped",
-	missed = "missed",
-	cancelled = "stopped",
-}
-
 local RUN_ICON: { [string]: string } = {
 	needs_input = "bell",
 	running = "play",
@@ -519,16 +547,16 @@ function commands.run_items_for(hosts: { HostSnap }, ended: boolean, now: number
 			return
 		end
 		local state = tostring(r.state)
-		local word = RUN_WORD[state] or state
+		local word = states.look(states.run_kind(r)).word
 		local at = clock_text(if live then (r.since or r.started) else r.ended, now)
-		table.insert(items, {
+		items[#items + 1] = {
 			label = tostring(r.job_name or "Deleted job"),
 			detail = if at == nil then word elseif live then word .. " since " .. at else word .. " · " .. at,
 			group = if grouped then h.name elseif live then "In progress" else "Recent",
 			icon = RUN_ICON[state] or "clock",
 			run_id = r.run_id,
 			host = h.target,
-		})
+		}
 	end
 	for _, h in hosts do
 		for _, r in list_of(h.snap, "inflight") do
@@ -625,7 +653,7 @@ function commands.parse_quick(text: string, now: number): (string?, string?)
 	if when == nil or prompt == nil then
 		return nil, "Write when it runs, a colon, then what the agent should do: " .. QUICK_EXAMPLE .. "."
 	end
-	when, prompt = trim(when), trim(prompt)
+	when, prompt = trim(when), trim(prompt :: string) -- non-nil after the check above; the solver loses it
 	if when == "" then
 		return nil, "When should it run? Put it before the colon: " .. QUICK_EXAMPLE .. "."
 	elseif prompt == "" then
@@ -638,14 +666,38 @@ function commands.parse_quick(text: string, now: number): (string?, string?)
 	return when, prompt
 end
 
--- What the toast says under "Added <name>": when it runs, where, and how to open it.
-function commands.added_text(reply: any, host_name: string?): string
-	local where = tostring(reply.folder or "")
+-- A folder short enough for a toast line: its last part alone when the whole path is long.
+local function short_folder(folder: string): string
+	if #folder <= 24 then
+		return folder
+	end
+	return "…/" .. (string.match(folder, "([^/]+)/*$") or folder)
+end
+
+-- Quick add's answer as a toast that fits one line: "Added <name> · <approval>", then when it next runs and where
+-- (with the host when it isn't this machine). A Hands-off job leads with what Hands-off means, the warning every
+-- Hands-off job shows, and is a warning toast so it stays long enough to read.
+function commands.added_toast(reply: any, host_name: string?): (ToastLevel, string, string)
+	local approval: string? = if type(reply.approval) == "string" then reply.approval else nil
+	local title = "Added " .. tostring(reply.name) .. (if approval ~= nil then " · " .. approval else "")
+	local hands_off = approval == const.APPROVAL_LABEL.yolo
+	local parts: { string } = {}
+	if hands_off then
+		table.insert(parts, "Runs commands and edits files as you")
+	else
+		table.insert(parts, tostring(reply.when or ""))
+	end
+	if type(reply.next_at) == "number" then
+		table.insert(parts, "next " .. tostring(reply.next))
+	elseif hands_off then
+		table.insert(parts, tostring(reply.when or ""))
+	end
+	local where = "in " .. short_folder(tostring(reply.folder or ""))
 	if host_name ~= nil then
 		where ..= " on " .. host_name
 	end
-	local next_text = if type(reply.next_at) == "number" then ", next " .. tostring(reply.next) else ""
-	return string.format("%s%s, in %s. Open it with “Agent Scheduler: Open a job…”.", tostring(reply.when or ""), next_text, where)
+	table.insert(parts, where)
+	return if hands_off then "warning" else "success", title, table.concat(parts, " · ")
 end
 
 -- One line, `weekdays 9am: review open PRs`, saved at once as a job in the focused pane's folder on its host, with
@@ -657,7 +709,11 @@ local function quick_add(cx: WindowCx)
 		return
 	end
 	local folder_name = string.match(cwd, "([^/]+)/*$") or cwd
-	cx:prompt({ placeholder = QUICK_EXAMPLE .. " · runs in " .. folder_name, icon = "plus", action = "add" }):next(
+	-- The approval new jobs get on that host, so the field says up front when the job will be Hands-off.
+	local snap = wsnap.get(host)
+	local approval = if snap ~= nil then const.APPROVAL_LABEL[tostring(snap.approval)] else nil
+	local placeholder = QUICK_EXAMPLE .. " · runs in " .. folder_name .. (if approval ~= nil then ", " .. approval else "")
+	cx:prompt({ placeholder = placeholder, icon = "plus", action = "add" }):next(
 		function(text, _err, cx2)
 			if type(text) ~= "string" or cx2 == nil then
 				return
@@ -677,7 +733,7 @@ local function quick_add(cx: WindowCx)
 				elseif reply.ok ~= true then
 					c:toast("error", "Couldn't add the job", tostring(reply.error or "Agent Scheduler couldn't create the job."))
 				else
-					c:toast("success", "Added " .. tostring(reply.name), commands.added_text(reply, if host ~= "local" then host_name else nil))
+					c:toast(commands.added_toast(reply, if host ~= "local" then host_name else nil))
 				end
 			end, { timeout_ms = QUICK_SEND_MS })
 		end
@@ -743,12 +799,16 @@ local function register_manager_keys()
 			run = manager_key(c.id),
 		})
 	end
-	local okf, ferr = pcall(tern.on, "focus", function(ev: any, cx: WindowCx)
-		commands.send_keys(cx, ev.pane)
+	local okf, ferr = pcall(function()
+		tern.on("focus", function(ev: FocusEvent, cx: WindowCx)
+			commands.send_keys(cx, ev.pane)
+		end)
 	end)
-	local oks, serr = pcall(tern.on, "settings_changed", function(_ev: any, cx: WindowCx)
-		status.forget_chords()
-		commands.send_keys(cx, nil)
+	local oks, serr = pcall(function()
+		tern.on("settings_changed", function(_ev: SettingsChangedEvent, cx: WindowCx)
+			status.forget_chords()
+			commands.send_keys(cx, nil)
+		end)
 	end)
 	if not okf or not oks then
 		tern.log.debug("tern-agent-scheduler: manager keys not followed", ferr, serr)
@@ -840,7 +900,7 @@ function commands.register()
 	tern.command({
 		id = "change-job",
 		title = "Change a job…",
-		description = "Pause, resume, rename or reschedule a job, or change its role or quiet results",
+		description = "Pause, resume, rename or reschedule a job, or change its role, quiet results or result notifications",
 		icon = "pencil",
 		group = GROUP,
 		run = change_job,
@@ -919,15 +979,26 @@ function commands.register()
 	end
 	register_manager_keys()
 	-- A button on the widget's hover card, while this window draws the widget itself (this machine's).
-	local okw, werr = pcall(tern.on, "widget_action", function(ev: WidgetActionEvent, cx: WindowCx): boolean
-		local kind, payload = status.card_intent(ev)
-		if kind == nil or payload == nil then
-			return false
-		end
-		link.send(cx, "local", kind, payload, function(reply, rcx)
-			refused(rcx or cx, reply, "Agent Scheduler")
+	local okw, werr = pcall(function()
+		tern.on("widget_action", function(ev: WidgetActionEvent, cx: WindowCx): boolean
+			local kind, payload = status.card_intent(ev)
+			if kind == nil or payload == nil then
+				return false
+			end
+			if kind == "arm_run" then
+				-- The first click on Run now: this window's card asks "Run now?" until a second click or ARM_S.
+				status.arm_run(payload.job_id, os.time())
+				status.recompute(os.time())
+				pcall(tern.chrome.refresh)
+				return true
+			elseif kind == "run_now" then
+				status.disarm()
+			end
+			link.send(cx, "local", kind, payload, function(reply, rcx)
+				refused(rcx or cx, reply, "Agent Scheduler")
+			end)
+			return true
 		end)
-		return true
 	end)
 	if not okw then
 		tern.log.debug("tern-agent-scheduler: no widget_action event", werr)

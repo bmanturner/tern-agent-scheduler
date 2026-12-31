@@ -77,7 +77,7 @@ end
 -- A random RFC 4122 version 4 UUID, lowercase (omp's `--session-id` form).
 function ids.uuid4(): string
 	seed()
-	local b = table.create(16)
+	local b = table.create(16, 0)
 	for i = 1, 16 do
 		b[i] = math.random(0, 255)
 	end

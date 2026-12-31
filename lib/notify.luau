@@ -24,7 +24,7 @@ export type Notice = {
 	run_id: string,
 	job_id: string?,
 	key: string,
-	kind: string, -- "needs_you", "failure" or "paused"
+	kind: string, -- "needs_you", "failure", "paused" or "result"
 	title: string,
 	body: string,
 	level: string,
@@ -32,7 +32,7 @@ export type Notice = {
 	window: string?,
 	at: number,
 	state: string,
-	acked: boolean?, -- a failure the user marked seen
+	acked: boolean?, -- a failure or result the user marked seen
 	gone_at: number?, -- when it was resolved: windows take its banner back
 }
 
@@ -44,6 +44,7 @@ local KIND: { [string]: string } = {
 	blocked = "failure",
 	cond_error = "failure",
 	paused = "paused",
+	result = "result", -- a finished run with something to report (job.notify_results)
 }
 
 local list: { Notice } = {}
@@ -167,7 +168,7 @@ function notify.send(run: any, transition: string, title: string, body: string, 
 		kind = kind,
 		title = notify.clean(title),
 		body = notify.clean(body),
-		level = if kind == "needs_you" then "info" else "error",
+		level = if kind == "needs_you" or kind == "result" then "info" else "error",
 		block = if run.block ~= nil then tostring(run.block) else nil,
 		window = window,
 		at = os.time(),
@@ -213,12 +214,12 @@ function notify.ack(id: string, outcome: string): boolean
 	return false
 end
 
--- The user marked run `run_id` seen: its failure banners are taken back.
+-- The user marked run `run_id` seen: its failure and result banners are taken back.
 function notify.seen(run_id: string)
 	notify.load()
 	local changed = false
 	for _, n in list do
-		if n.run_id == run_id and n.kind == "failure" and n.acked ~= true then
+		if n.run_id == run_id and (n.kind == "failure" or n.kind == "result") and n.acked ~= true then
 			n.acked = true
 			changed = true
 		end
@@ -275,7 +276,7 @@ function notify.published(inflight: { any }, now: number): { any }
 	local changed = false
 	for i = #list, 1, -1 do
 		local n = list[i]
-		if n.gone_at == nil and ((n.kind == "needs_you" and not waiting[n.run_id]) or (n.kind == "failure" and n.acked == true)) then
+		if n.gone_at == nil and ((n.kind == "needs_you" and not waiting[n.run_id]) or ((n.kind == "failure" or n.kind == "result") and n.acked == true)) then
 			n.gone_at = now
 			changed = true
 		end

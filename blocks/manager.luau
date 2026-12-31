@@ -19,6 +19,7 @@ local jobfile = require("../lib/jobfile")
 local runner = require("../lib/runner")
 local textfield = require("../lib/textfield")
 local K = require("../lib/mgr_keys")
+local T = require("../lib/mgr_timeline")
 
 type State = C.State
 
@@ -208,6 +209,8 @@ local def: BlockDef<State> = {
 	end,
 
 	unmount = function(state, _cx)
+		-- Leaving the manager: the results it showed count as seen (only after a key or click in this visit).
+		pcall(T.leave, state)
 		state.unmounted = true
 		if state.token ~= nil then
 			runner.unsubscribe(state.token)
@@ -236,6 +239,11 @@ local def: BlockDef<State> = {
 	end,
 
 	key = function(state, k, _cx)
+		-- A built-in key whose command the user moved or unbound (lib/mgr_keys.luau) does nothing in the list and
+		-- details, where keys are commands; sheets and the form keep reading their own keys, and typing.
+		if state.sheet == nil and not (state.mode == "form" and state.form ~= nil) and K.moved(k) then
+			return false
+		end
 		return route_key(state, k)
 	end,
 

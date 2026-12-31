@@ -9,6 +9,7 @@ local validate = require("./validate")
 local platform = require("./platform")
 local snapshot = require("./snapshot")
 local fmt = require("./fmt")
+local states = require("./states")
 
 local C = {}
 
@@ -40,6 +41,7 @@ export type Form = {
 	approval: string,
 	stop_s: number,
 	quiet_ok: boolean,
+	notify_results: boolean, -- notify when a finished run has something to report (job.notify_results)
 	max_cost: number?, -- the spend cap (USD), nil for none
 	untrusted: boolean, -- ignore the folder's omp settings (job.untrusted_project)
 	-- Only when page: one switch per condition and its values. c_branch "" = this folder's current branch;
@@ -136,9 +138,11 @@ export type State = {
 	sheet: Sheet?,
 	-- Job id armed for deletion by a first `d`.
 	armed: string?,
-	-- A short message for the dock's first line (errors from Run now, discard prompt).
+	-- A short message for the dock's first line (errors from Run now, discard prompt), and its span tone
+	-- (nil = "warning").
 	notice: string?,
 	notice_at: number,
+	notice_tone: string?,
 	example_sel: number,
 	-- Folder the manager was opened for (the focused pane's); default for new jobs.
 	cwd_hint: string?,
@@ -195,6 +199,12 @@ C.STOPS = {
 	{ s = 28800, label = "8 hours" },
 }
 
+-- State words, glyphs and tones live in lib/states.luau (no requires, so the window's widget shares it).
+export type StateLook = states.Look
+C.state_look = states.look
+C.run_kind = states.run_kind
+C.in_flight = states.in_flight
+
 function C.trim(s: string): string
 	return (string.match(s, "^%s*(.-)%s*$") or "")
 end
@@ -207,22 +217,6 @@ function C.with(node: Node, props: { [string]: any }): Node
 	end
 	node.p = p
 	return node
-end
-
-local SHORT_LABELS: { [string]: string } = {
-	["+ New"] = "+",
-	["Open run"] = "Open",
-	["Run now"] = "Run",
-	["Confirm delete"] = "Del?",
-	History = "Hist",
-	["Resume run"] = "Resume",
-	Delete = "Del",
-	Settings = "Set",
-}
-
--- A badge label for 56–69 cells (UX §8.3): shortened, never ambiguous.
-function C.short_label(label: string): string
-	return SHORT_LABELS[label] or label
 end
 
 -- Who made a job, for list and live rows; nil for the user's own. wide=false gives a one-glyph mark.
@@ -262,8 +256,9 @@ function C.toast(state: State, level: string, text: string, sub: string?)
 	end)
 end
 
-function C.notice(state: State, text: string?)
+function C.notice(state: State, text: string?, tone: string?)
 	state.notice = text
+	state.notice_tone = tone
 	state.notice_at = tern.now()
 end
 
@@ -311,8 +306,13 @@ function C.in_text(t: number, now: number): string
 	return string.format("in %dd%s", minutes // 1440, if (minutes % 1440) // 60 == 0 then "" else string.format(" %dh", (minutes % 1440) // 60))
 end
 
+-- The Delete action's label: "Delete" until a first press arms it, then "Delete <job>?". Dock, menus and details.
+function C.delete_label(state: State, job_id: string, name: string): string
+	return if state.armed == job_id then "Delete " .. name .. "?" else "Delete"
+end
+
 function C.abs(t: number): string
-	return (string.gsub(timefmt.date("%a %d %b %H:%M", t), "^(%a+) 0", "%1 "))
+	return timefmt.stamp(t)
 end
 
 local function day_key(t: number): string
@@ -457,7 +457,7 @@ function C.field_card(state: State, kind: "editor" | "input", title: Spans, f: t
 		C.action_button(foot.revert, { "esc" }, "quiet", "field_revert", "revert", nil, "sm"),
 	}
 	if foot.keys ~= nil then
-		table.insert(acts, C.text({ ui.span(foot.keys, "muted") }, "keys"))
+		table.insert(acts, C.text({ ui.span(foot.keys, "muted") } :: Spans, "keys"))
 	end
 	return C.with(ui.col({
 		C.text(title, "title"),
@@ -488,7 +488,7 @@ end
 -- makes Tern ask before the manager pane closes.
 function C.sync_status(state: State)
 	local snap, hot = snapshot.last()
-	local recent = if snap ~= nil and type(snap.recent) == "table" then snap.recent else {}
+	local recent = if snap ~= nil and type(snap.recent) == "table" then snap.recent :: { any } else {}
 	local label = if hot ~= nil then fmt.failed_label(tonumber(hot.failed_unseen) or 0, recent) else nil
 	if label ~= nil then
 		label = fmt.clip(label, 200)

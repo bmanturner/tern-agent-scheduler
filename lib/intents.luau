@@ -25,7 +25,7 @@ local function log_warn(...: any)
 	end)
 end
 
-local function reply_id(v: any): string?
+local function reply_id(v: unknown): string?
 	if type(v) == "string" and #v == 12 and v:match("^[a-z0-9]+$") then
 		return v
 	end
@@ -77,7 +77,7 @@ end
 local SCRIPT_FIELDS: { [string]: boolean } = {
 	format = true, kind = true, reply = true, expires = true, source = true,
 	name = true, prompt = true, when = true, folder = true, role = true, quiet_ok = true, only_when = true,
-	max_cost = true, untrusted_project = true,
+	max_cost = true, untrusted_project = true, notify_results = true,
 }
 local SCRIPT_TEXT = { "name", "prompt", "when", "folder", "role", "source" }
 
@@ -105,6 +105,9 @@ local function script_problem(p: { [string]: any }): string?
 	end
 	if p.untrusted_project ~= nil and type(p.untrusted_project) ~= "boolean" then
 		return "untrusted_project must be true or false."
+	end
+	if p.notify_results ~= nil and type(p.notify_results) ~= "boolean" then
+		return "notify_results must be true or false."
 	end
 	if p.source ~= nil and validate.source(p.source) == nil then
 		return "source: use 1 to 24 letters, digits, - or _."
@@ -147,7 +150,7 @@ local function apply(p: { [string]: any }, h: Handlers)
 end
 
 -- How a dropped file's kind is logged: its name, cut short.
-local function kind_label(kind: any): string
+local function kind_label(kind: unknown): string
 	return if type(kind) == "string" then kind:sub(1, 40) else "(no kind)"
 end
 
@@ -226,7 +229,8 @@ local seen_reply: { [string]: number } = {}
 function intents.prune(now: number)
 	for _, name in ipairs(store.list("intents")) do
 		local t = name:match("^(%d+)%-")
-		if t ~= nil and first_failed[name] ~= nil and now - tonumber(t) / 1000 > const.INTENT_RETRY_S then
+		-- t is all digits, so tonumber never fails
+		if t ~= nil and first_failed[name] ~= nil and now - (tonumber(t) :: number) / 1000 > const.INTENT_RETRY_S then
 			store.remove("intents/" .. name)
 			first_failed[name] = nil
 		end

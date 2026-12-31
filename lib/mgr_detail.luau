@@ -1,13 +1,10 @@
 --!strict
-local timefmt = require("./timefmt")
 -- Manager detail mode (UX §3.5): one job's settings, its prompt and its last 20 runs from the ledger.
 
 local ui = tern.ui
 local C = require("./mgr_common")
 local A = require("./mgr_actions")
 local S = require("./mgr_sheets")
-local runner = require("./runner")
-local cron = require("./cron")
 local jobs = require("./jobs")
 local ledger = require("./ledger")
 local conditions = require("./conditions")
@@ -19,22 +16,6 @@ local K = require("./mgr_keys")
 local D = {}
 
 type State = C.State
-
-local GLYPH: { [string]: string } = {
-	finished = "✓",
-	failed = "✗",
-	timed_out = "✗",
-	cancelled = "■",
-	skipped = "↷",
-	missed = "◌",
-	needs_input = "⚠",
-}
-
-local SAFETY: { [string]: string } = {
-	yolo = "Hands-off: runs commands and edits files as you",
-	write = "Asks before commands",
-	always_ask = "Asks before every edit or command",
-}
 
 local function clip(text: string, max: number): string
 	if (utf8.len(text) or #text) <= max then
@@ -52,71 +33,8 @@ function D.job(state: State): any
 	return jobs.get(d.job_id)
 end
 
-local function next_times(job: any, js: any, now: number): string
-	if job.enabled == false then
-		return "— (paused)"
-	end
-	local s: any = job.schedule
-	local ups: { number } = {}
-	if s.kind == "cron" then
-		local spec = cron.parse(s.expr)
-		if spec ~= nil then
-			ups = cron.upcoming(spec, 3, now, 3000)
-		end
-	elseif s.kind == "interval" then
-		local nxt: any = js.next_run
-		if type(nxt) == "number" and type(s.secs) == "number" then
-			ups = { nxt, nxt + s.secs, nxt + 2 * s.secs }
-		end
-	elseif s.kind == "once" then
-		if type(js.next_run) == "number" then
-			ups = { js.next_run }
-		end
-	end
-	if #ups == 0 then
-		return "—"
-	end
-	local parts: { string } = {}
-	for _, t in ups do
-		table.insert(parts, C.abs(t))
-	end
-	return table.concat(parts, " · ")
-end
-
-local function when_text(job: any): string
-	local s: any = job.schedule
-	local text = jobs.describe(job)
-	if s.kind == "cron" then
-		return string.format("%s (local, %s) · %s", text, timefmt.date("%Z", C.now()), s.expr)
-	end
-	return text
-end
-
-local function appears_text(): string
-	local settings = jobs.settings()
-	local d: any = settings.defaults
-	local p: any = if type(d) == "table" then d.placement else nil
-	local where = if type(p) == "table" and p.where == "tab"
-		then "Background tab in the current session"
-		else string.format("%s session, background tab", tostring(settings.session_name or "Scheduled runs"))
-	if type(d) == "table" and d.focus == "front" then
-		where ..= " · brought to front when it starts"
-	end
-	return where
-end
-
-local function after_text(): string
-	return "Notifies you if it needs you, fails or times out"
-end
-
-local function safety_text(job: any): string
-	local base = SAFETY[job.approval] or tostring(job.approval)
-	local secs = tonumber(job.max_runtime_s) or 1800
-	return string.format("%s · stops after %s", base, C.span_text(secs))
-end
-
 local function kv(label: string, value: string): { Spans }
-	return { { ui.span(label, "muted") }, { ui.span(value) } }
+	return { { ui.span(label, "muted") } :: Spans, { ui.span(value) } :: Spans }
 end
 
 -- Runs ---------------------------------------------------------------------------------------------------------
@@ -130,19 +48,11 @@ local function run_item(run: any, now: number, tier: number): Node
 	elseif run.trigger == "catchup" then
 		suffix = " (caught up)"
 	end
-	local glyph = GLYPH[run.state]
-	if run.state == "blocked" then
-		props.icon = "shield-alert"
-		props.tone = "warning"
-	elseif glyph == nil then
-		props.icon = "activity"
-		props.tone = "accent"
-	elseif run.state == "failed" or run.state == "timed_out" then
-		props.tone = "error"
-	elseif run.state == "needs_input" then
-		props.tone = "warning"
+	local look = C.state_look(C.run_kind(run))
+	if look.tone ~= "neutral" then
+		props.tone = look.tone
 	end
-	props.label = { ui.span(string.format("%s%s%s", if glyph ~= nil then glyph .. " " else "", C.when_text(t, now), suffix), "mono") }
+	props.label = { ui.span(string.format("%s %s%s", look.glyph, C.when_text(t, now), suffix), "mono") }
 
 	local not_attached = ""
 	if type(run.images) == "table" and type(run.images.skipped) == "table" and #run.images.skipped > 0 then
@@ -153,10 +63,6 @@ local function run_item(run: any, now: number, tier: number): Node
 	if run.state == "finished" then
 		local parts: { string } = {}
 		local quiet = run.outcome_flag == "quiet"
-		if quiet then
-			table.insert(parts, "quiet")
-			props.tone = "muted"
-		end
 		if type(run.model) == "string" then
 			table.insert(parts, run.model)
 		end
@@ -183,10 +89,8 @@ local function run_item(run: any, now: number, tier: number): Node
 	if run.cond_bypass ~= nil then
 		detail ..= (if detail ~= "" then " · " else "") .. "ran without checking conditions"
 	end
-	if tier >= 2 then
-		local words = string.gsub(run.state, "_", " ")
-		table.insert(props.label, ui.span("  " .. words .. (if detail ~= "" then " · " .. detail else ""), "muted"))
-	end
+	-- The state word stays at every width (a glyph alone is not enough on a phone); the detail needs room.
+	table.insert(props.label, ui.span("  " .. look.word .. (if tier >= 2 and detail ~= "" then " · " .. detail else ""), "muted"))
 	local value = ""
 	if type(run.started) == "number" and type(run.ended) == "number" then
 		value = C.duration_text(run.ended - run.started)
@@ -227,28 +131,6 @@ local function selected_run(state: State, runs: { any }): any
 		d.sel = nil
 	end
 	return first
-end
-
--- Demotes Markdown headings to bold lines (outside fenced code) so they don't render as large headings.
-local function demote_headings(text: string): string
-	local out: { string } = {}
-	local fenced = false
-	for line in string.gmatch((string.gsub(text, "\r\n?", "\n")) .. "\n", "([^\n]*)\n") do
-		if string.match(line, "^%s*```") ~= nil or string.match(line, "^%s*~~~") ~= nil then
-			fenced = not fenced
-		elseif not fenced then
-			local h: string? = nil
-			local hashes, rest = string.match(line, "^(#+)%s+(.*)")
-			if hashes ~= nil and #hashes <= 6 then
-				h = rest
-			end
-			if h ~= nil then
-				line = "**" .. h .. "**"
-			end
-		end
-		table.insert(out, line)
-	end
-	return table.concat(out, "\n")
 end
 
 -- A compact plain-text preview, without Markdown heading punctuation.
@@ -293,12 +175,12 @@ local function expanded_card(run: any): Node
 		-- the agent's own text: its shell code blocks get no Run button
 		table.insert(lines, C.with(ui.md(src, { run = false }), { key = "result-md" }))
 		if cut then
-			table.insert(lines, C.text({ ui.span("…", "muted") }, "result-more"))
+			table.insert(lines, C.text({ ui.span("…", "muted") } :: Spans, "result-more"))
 		end
 	elseif type(run.reason) == "string" and run.reason ~= "" then
-		table.insert(lines, ui.text({ ui.span(run.reason) }))
+		table.insert(lines, ui.text({ ui.span(run.reason) } :: Spans))
 	else
-		table.insert(lines, ui.text({ ui.span("No message was recorded for this run.", "muted") }))
+		table.insert(lines, ui.text({ ui.span("No message was recorded for this run.", "muted") } :: Spans))
 	end
 	local facts: { string } = {}
 	if type(run.model) == "string" then
@@ -308,35 +190,10 @@ local function expanded_card(run: any): Node
 		table.insert(facts, "session " .. run.session_id)
 	end
 	table.insert(facts, C.cost_text(run.cost))
-	return C.with(ui.card({ ui.span("Last message", "strong") }, lines, { icon = "message", meta = { ui.span(table.concat(facts, " · "), "mono") } }), { key = "expanded" })
+	return C.with(ui.card({ ui.span("Last message", "strong") } :: Spans, lines, { icon = "message", meta = { ui.span(table.concat(facts, " · "), "mono") } :: Spans }), { key = "expanded" })
 end
-
--- Totals are a stats strip; history stays text. Counters are independent of ledger retention.
 
 -- View ---------------------------------------------------------------------------------------------------------
-
-function D.hints_text(cols: number): Node
-	local hints: { { string } }
-	local sep = "  "
-	if cols >= 80 then
-		hints = { { "⏎", "open run" }, { "r", "run now" }, { "e", "edit" }, { "p", "prompt file" }, { "m", "message" }, { "␣", "pause" }, { "dd", "delete" }, { "esc", "back" }, { "?", "more" } }
-	elseif cols >= 56 then
-		hints = { { "⏎", "open" }, { "r", "run" }, { "e", "edit" }, { "␣", "pause" }, { "esc", "back" } }
-		sep = " · "
-	else
-		hints = { { "⏎", "open" }, { "esc", "back" } }
-		sep = " · "
-	end
-	local spans: { Span | string } = {}
-	for i, pair in hints do
-		if i > 1 then
-			table.insert(spans, ui.span(sep, "muted"))
-		end
-		table.insert(spans, ui.span(pair[1], "key"))
-		table.insert(spans, ui.span(" " .. pair[2], "muted"))
-	end
-	return C.text(spans, "hints")
-end
 
 function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, Node)
 	Live.keep_fresh(state)
@@ -350,29 +207,59 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	local sel = selected_run(state, runs)
 	local h = H.ensure(job.id)
 	local counts = h.totals
-	local status = if js.done then "✓ Finished" elseif job.enabled == false then "Ⅱ Paused" else "○ Active"
-	local live = A.runs_of(job.id)[1]
-	if live then status = if live.state == "needs_input" then "! Needs you" else "● Running" end
+	local function cap(word: string): string
+		return (string.gsub(word, "^%l", string.upper))
+	end
+	local status = if js.done
+		then C.state_look("finished").glyph .. " Finished"
+		elseif job.enabled == false then C.state_look("paused").glyph .. " " .. cap(C.state_look("paused").word)
+		else "○ Active"
 	if type(js.next_run) == "number" and job.enabled ~= false then status ..= " · next " .. C.when_text(js.next_run, now) end
 	local children: { Node } = {
-		C.with(C.text({ ui.span(job.name, "strong") }, "title"), { role = "tas.detail-title" }),
-		C.with(C.text({ ui.span(status, if live then "accent" else "muted") }, "status"), { role = "tas.detail-status" }),
-		C.with(ui.stats({
-			{ label = "Runs", value = tostring(counts.total) },
-			{ label = "Succeeded", value = tostring(counts.ok) },
-			{ label = "Failed", value = tostring(counts.failed), tone = if counts.failed > 0 then "error" else nil },
-			{ label = "Missed", value = tostring(counts.missed), tone = if counts.missed > 0 then "warning" else nil },
-		}), { key = "totals", role = "tas.detail-totals" }),
+		C.with(C.text({ ui.span(job.name, "strong") } :: Spans, "title"), { role = "tas.detail-title" }),
+		C.with(C.text({ ui.span(status, "muted") } :: Spans, "status"), { role = "tas.detail-status" }),
 	}
-	local latest = runs[1]
+	-- The run in flight, if any, on its own line: "● Running since 09:19", with a way to it.
+	local live = A.runs_of(job.id)[1]
+	if live ~= nil then
+		local look = C.state_look(C.run_kind(live))
+		local since: number = if live.state == "needs_input" and type(live.state_since) == "number"
+			then live.state_since
+			else live.started or live.created or live.slot or now
+		table.insert(children, ui.node("row", { key = "live", role = "tas.detail-live", gap = "sm" }, {
+			C.text({ ui.span(look.glyph .. " " .. cap(look.word) .. " since " .. C.when_text(since, now), look.tone) } :: Spans, "live-text"),
+			C.action_button("Open run", K.caps("manager-open-run"), "default", "open_job", "live-open", job.id, "sm"),
+		}))
+	end
+	-- Totals as one muted line, not tiles: "5 runs · 4 finished · 1 failed". Counters outlive ledger retention.
+	if counts.total > 0 then
+		local parts = { string.format("%d %s", counts.total, if counts.total == 1 then "run" else "runs") }
+		local function count(n: number, kind: string)
+			if n > 0 then
+				table.insert(parts, string.format("%d %s", n, C.state_look(kind).word))
+			end
+		end
+		count(counts.ok, "finished")
+		count(counts.failed, "failed")
+		count(counts.missed, "missed")
+		count(counts.skipped, "skipped")
+		table.insert(children, C.with(C.text({ ui.span(table.concat(parts, " · "), "muted") } :: Spans, "totals"), { role = "tas.detail-totals" }))
+	end
+	-- Latest result is the newest run that ended; one still going has the live line above.
+	local latest: any = nil
+	for _, r in runs do
+		if not C.in_flight(r) then
+			latest = r
+			break
+		end
+	end
 	if latest then
 		local bad = H.failed(latest)
-		local outcome = string.gsub(latest.state, "_", " ")
+		local look = C.state_look(C.run_kind(latest))
 		local summary = latest.summary or latest.reason or "No summary recorded."
-		if bad then table.insert(children, C.with(ui.badge("Last run failed", "error"), { key = "failed-badge", role = "tas.failure-badge" })) end
 		table.insert(children, ui.node("col", { key = "latest", role = if bad then "tas.latest-failed" else "tas.latest", gap = "xs" }, {
-			ui.text({ ui.span((if GLYPH[latest.state] then GLYPH[latest.state] .. " " else "") .. "Latest result · " .. outcome .. " · " .. C.when_text(latest.started or latest.created or latest.slot or now, now), if bad then "error" else "strong") }),
-			ui.text({ ui.span(summary, if bad then "error" else "muted") }),
+			ui.text({ ui.span(look.glyph .. " Latest result · " .. look.word .. " · " .. C.when_text(latest.started or latest.created or latest.slot or now, now), if bad then "error" else "strong") } :: Spans),
+			ui.text({ ui.span(summary, if bad then "error" else "muted") } :: Spans),
 		}))
 	end
 	local facts = {
@@ -380,7 +267,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		kv("Folder", C.tilde(job.cwd)),
 		kv("Agent", "@" .. tostring(job.role) .. " · " .. C.approval_label(job.approval) .. " · stops after " .. C.span_text(job.max_runtime_s or 1800)),
 		kv("Only when", if type(job.conditions) == "table" and #job.conditions > 0 then conditions.describe(job.conditions) else "Always runs when due"),
-		kv("If asleep", C.catch_up_label(job.catch_up, job.catch_up_window_s or tonumber(jobs.settings().catchup_window_s))),
+		kv("Missed runs", C.catch_up_label(job.catch_up, job.catch_up_window_s or tonumber(jobs.settings().catchup_window_s))),
 	}
 	if type(job.max_cost) == "number" then
 		table.insert(facts, 4, kv("Spend cap", "Stops after spending " .. validate.usd(job.max_cost) .. " a run"))
@@ -394,11 +281,11 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	table.insert(children, C.action_button("Open prompt file", K.caps("manager-prompt"), "default", "prompt", "prompt-file", job.id, "sm"))
 	local label = "Recent runs"
 	if counts.total > #runs then label ..= string.format(" · latest %d of %d", #runs, counts.total) end
-	table.insert(children, C.with(ui.rule({ ui.span(label, "muted") }), { key = "run-heading", role = "tas.run-heading" }))
+	table.insert(children, C.with(ui.rule({ ui.span(label, "muted") } :: Spans), { key = "run-heading", role = "tas.run-heading" }))
 	local items: { Node } = {}
 	for _, r in runs do
 		local node = A.with_menu(run_item(r, now, tier), A.run_menu(state, r))
-		if sel and r.run_id == sel.run_id then node.p.mark = "pick" end
+		if sel and r.run_id == sel.run_id then C.with(node, { mark = "pick" }) end
 		table.insert(items, node)
 	end
 	table.insert(children, ui.node("list", { key = "runs", role = "tas.run-list", selected = if sel then (if embedded then C.item_id("runs", sel.run_id) else "main.detail-card.runs." .. sel.run_id) else nil, empty = { ui.span("Never run. Press " .. K.word("manager-run-now", "Run now") .. " to run it now.", "muted") } }, items))
@@ -411,19 +298,19 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		local text = if running
 			then string.format("%s is running. %s again stops it and deletes the job, or esc to keep it.", job.name, K.word("manager-delete", "Delete"))
 			else string.format("Press %s again to delete %s, or esc to keep it.", K.word("manager-delete", "Delete"), job.name)
-		ctx = C.text({ ui.span(text, "warning") }, "ctx")
+		ctx = C.text({ ui.span(text, "warning") } :: Spans, "ctx")
 	elseif state.notice ~= nil and tern.now() - state.notice_at < 6000 then
-		ctx = C.text({ ui.span(state.notice, "warning") }, "ctx")
+		ctx = C.text({ ui.span(state.notice, state.notice_tone or "warning") } :: Spans, "ctx")
 	elseif sel ~= nil and sel.block ~= nil and sel.pane_closed_at == nil then
-		ctx = C.text({ ui.span("⏎", "key"), ui.span(" jumps to the run's tab.", "muted") }, "ctx")
+		ctx = C.text({ ui.span("⏎", "key"), ui.span(" jumps to the run's tab.", "muted") } :: Spans, "ctx")
 	elseif sel ~= nil and sel.session_file ~= nil then
-		ctx = C.text({ ui.span("⏎", "key"), ui.span(" reopens this run's session in a new tab.", "muted") }, "ctx")
+		ctx = C.text({ ui.span("⏎", "key"), ui.span(" reopens this run's session in a new tab.", "muted") } :: Spans, "ctx")
 	elseif sel ~= nil and sel.block ~= nil then
-		ctx = C.text({ ui.span("This run's pane is closed and its session file is gone; only the summary is kept.", "muted") }, "ctx")
+		ctx = C.text({ ui.span("This run's pane is closed and its session file is gone; only the summary is kept.", "muted") } :: Spans, "ctx")
 	elseif sel ~= nil then
-		ctx = C.text({ ui.span("This run never started a terminal. ", "muted"), ui.span("⏎", "key"), ui.span(" shows why.", "muted") }, "ctx")
+		ctx = C.text({ ui.span("This run never started a terminal. ", "muted"), ui.span("⏎", "key"), ui.span(" shows why.", "muted") } :: Spans, "ctx")
 	else
-		ctx = C.text({ ui.span("No runs yet.", "muted") }, "ctx")
+		ctx = C.text({ ui.span("No runs yet.", "muted") } :: Spans, "ctx")
 	end
 	local acts: { Node } = {}
 	local function add(label: string, variant: ButtonVariant, act: string, key: string, value: string?)
@@ -440,10 +327,13 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	end
 	add("Edit", "default", "edit", "edit", job.id)
 	add(if job.enabled == false then "Resume" else "Pause", "default", "pause", "pause", job.id)
-	local armed = state.armed == job.id
-	add(if armed then "Confirm delete" else "Delete", "danger", "delete", "delete", job.id)
+	add(C.delete_label(state, job.id, job.name), "danger", "delete", "delete", job.id)
+	if state.armed == job.id then
+		-- armed: the filled "Delete <job>?" button the list's dock shows, so the second press is one click
+		C.with(acts[#acts], { role = "tas.delete-armed" })
+	end
 	add("Back", "quiet", "back", "back")
-	local back = table.remove(acts)
+	local back = table.remove(acts) :: Node
 	local dock = ui.col({ ctx, C.with(ui.row({
 		ui.node("row", { key = "job-actions", role = "tas.dock-job", gap = "xs" }, acts),
 		ui.node("row", { key = "global-actions", role = "tas.dock-global", gap = "xs" }, { back }),

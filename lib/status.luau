@@ -14,6 +14,7 @@ local deeplink = require("./deeplink")
 local wsnap = require("./wsnap")
 local fmt = require("./fmt")
 local link = require("./link")
+local states = require("./states")
 
 local status = {}
 
@@ -127,7 +128,8 @@ function status.draws_widget(): boolean
 	return window_widget
 end
 
--- A hover-card button click, as the intent kind and payload the host applies; nil for anything else.
+-- A hover-card button click, as the intent kind and payload the host applies; nil for anything else. "arm_run" (a
+-- first click on Run now) never reaches the host: the half drawing the card arms the row (status.arm_run).
 -- Row ids are run or job ids the card itself set; they're checked again here.
 function status.card_intent(ev: WidgetActionEvent): (string?, { [string]: any }?)
 	if type(ev) ~= "table" or ev.widget ~= "status" or type(ev.row) ~= "string" then
@@ -143,11 +145,36 @@ function status.card_intent(ev: WidgetActionEvent): (string?, { [string]: any }?
 	elseif act == "seen" and run then
 		return "ack_failed", { run_id = row }
 	elseif act == "run" and job then
+		return "arm_run", { job_id = row }
+	elseif act == "run_confirm" and job then
 		return "run_now", { job_id = row }
 	elseif act == "resume_all" and row == "all" then
 		return "resume_all", {}
 	end
 	return nil, nil
+end
+
+-- Run now on the card takes two clicks: the first turns the row's button into "Run now?" for ARM_S seconds, the
+-- second starts the run. One job at a time; the half that draws the card keeps it (status.arm_run, status.disarm).
+local ARM_S = 8
+local armed_job: string? = nil
+local armed_until = 0
+
+function status.arm_run(job_id: string, now: number)
+	armed_job, armed_until = job_id, now + ARM_S
+end
+
+function status.disarm()
+	armed_job = nil
+end
+
+-- True once an armed Run now has lapsed (then disarmed), so the card's drawer redraws it at once.
+function status.arm_lapsed(now: number): boolean
+	if armed_job ~= nil and now >= armed_until then
+		armed_job = nil
+		return true
+	end
+	return false
 end
 
 -- The status widget's spec; the host and a window offer the same one.
@@ -202,7 +229,7 @@ end
 local function soonest(snap: { [string]: any }): (string?, number?)
 	local best_name: string? = nil
 	local best_at: number? = nil
-	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs else {}
+	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs :: { any } else {}
 	for _, j in jobs do
 		if is_active(j) and type(j.next_run) == "number" then
 			if best_at == nil or j.next_run < best_at then
@@ -220,21 +247,56 @@ local CARD_FAILED_MAX = 3
 local CARD_NEXT_MAX = 3
 local CARD_SPARK_JOBS = 3
 local CARD_SPARK_RUNS = 12
+-- A job's spark strip shows once it has this many runs; fewer bars say nothing a row's last outcome doesn't.
+local CARD_SPARK_MIN = 5
 local FAILED_CARD_DAYS = 7
 -- A running run's row turns warn from this share of its time limit.
 local LIMIT_WARN = 0.8
 local OPEN: WidgetCardButton = { id = "open", label = "Open" }
 
--- A recent run's outcome on the card: its word, and its spark bar's tone and height. Heights differ too, so the
--- strip reads without colour: failures stand tallest, skipped, missed and stopped runs lowest.
-local OUTCOME: { [string]: { word: string, tone: string, value: number } } = {
-	finished = { word = "ok", tone = "ok", value = 0.5 },
-	failed = { word = "failed", tone = "error", value = 1 },
-	timed_out = { word = "timed out", tone = "error", value = 1 },
-	blocked = { word = "blocked", tone = "error", value = 1 },
-	skipped = { word = "skipped", tone = "warn", value = 0.25 },
-	missed = { word = "missed", tone = "warn", value = 0.25 },
-	cancelled = { word = "stopped", tone = "muted", value = 0.25 },
+-- Tern draws the card, narrow, and a row's buttons follow its text, dropping to a line of their own when the text is
+-- too wide. So a row's text keeps to what its buttons leave of CARD_TEXT_CHARS (each button costing its label plus
+-- BUTTON_CHARS of padding and gap), clipping the job name, never the state or the time: the buttons stay in one
+-- column at the card's right edge.
+local CARD_TEXT_CHARS = 48
+local BUTTON_CHARS = 6
+
+local function width(s: string): number
+	return utf8.len(s) or #s
+end
+
+-- `lead .. name .. rest`, the name clipped so the whole fits beside `actions`.
+local function row_text(lead: string, name: string, rest: string, actions: { WidgetCardButton }?): string
+	local room = CARD_TEXT_CHARS
+	for _, a in actions or {} do
+		room -= width(a.label) + BUTTON_CHARS
+	end
+	return lead .. fmt.clip(name, math.max(8, room - width(lead) - width(rest))) .. rest
+end
+
+-- A state's look (lib/states.luau) as the card takes it: its tone in the card's words ("warning" is "warn"), none for
+-- a neutral one.
+local function card_tone(tone: string): string?
+	if tone == "warning" then
+		return "warn"
+	elseif tone == "neutral" then
+		return nil
+	end
+	return tone
+end
+
+-- A recent run's spark bar height: failures stand tallest, finished runs at half, skipped, missed and stopped runs
+-- lowest, so the strip reads without colour. Its tone is the state's, but a finished bar is `ok`: the strip is the one
+-- place success is coloured.
+local BAR_HEIGHT: { [string]: number } = {
+	finished = 0.5,
+	quiet = 0.5,
+	failed = 1,
+	timed_out = 1,
+	blocked = 1,
+	skipped = 0.25,
+	missed = 0.25,
+	cancelled = 0.25,
 }
 
 -- "16:00", or with the weekday when it isn't within a day: the card is narrow.
@@ -258,9 +320,11 @@ local function limit_text(secs: number): string
 	return string.format("%dh %02dm", m // 60, m % 60)
 end
 
--- A group's heading row; its label counts the group's runs or jobs.
-local function heading(text: string, count: number?): WidgetCardRow
-	return { heading = true, text = text, label = if count ~= nil then tostring(count) else nil }
+-- A group's heading row; its label counts the group's runs or jobs. A group of one state leads with its glyph, so its
+-- rows read without their colour.
+local function heading(text: string, count: number?, kind: string?): WidgetCardRow
+	local lead = if kind ~= nil then states.look(kind).glyph .. " " else ""
+	return { heading = true, text = lead .. text, label = if count ~= nil then tostring(count) else nil }
 end
 
 -- A running run's row: its time awake against its time limit (as the runner counts it, without time asleep) as text
@@ -268,30 +332,31 @@ end
 -- meter.
 local function running_row(r: any, now: number): WidgetCardRow
 	local started: any = r.started
-	local text = tostring(r.job_name) .. " · starting"
+	local rest = " · starting"
 	local meter: number? = nil
 	if type(started) == "number" then
 		local awake = math.max(0, now - started - num(r.slept))
-		text = tostring(r.job_name) .. " · " .. live(awake)
+		rest = " · " .. live(awake)
 		local limit: any = r.limit
 		if type(limit) == "number" and limit > 0 then
 			meter = math.min(1, awake / limit)
-			text ..= " of " .. limit_text(limit)
+			rest ..= " of " .. limit_text(limit)
 		end
 	end
+	local actions: { WidgetCardButton } = { OPEN, { id = "stop", label = "Stop" } }
 	return {
 		id = tostring(r.run_id),
-		text = fmt.clip(text, 200),
+		text = row_text("", tostring(r.job_name), rest, actions),
 		href = card_href("run", r.run_id),
-		tone = if meter ~= nil and meter >= LIMIT_WARN then "warn" else "accent",
+		tone = if meter ~= nil and meter >= LIMIT_WARN then "warn" else card_tone(states.look("running").tone),
 		meter = meter,
-		actions = { OPEN, { id = "stop", label = "Stop" } },
+		actions = actions,
 	}
 end
 
--- A spark strip of recent outcomes for each of the jobs that ran most recently, newest job first, from the recent
--- runs the snapshot carries (newest first). Each row names the job and its last outcome and links to the job.
--- Runs of deleted or broken jobs are left out.
+-- A row for each of the jobs that ran most recently, newest job first, from the recent runs the snapshot carries
+-- (newest first): the job and its last outcome as glyph and word, linking to the job, with a spark strip of its
+-- outcomes once it has CARD_SPARK_MIN of them. Runs of deleted or broken jobs are left out.
 local function spark_rows(snap: { [string]: any }, recent: { any }, now: number): { WidgetCardRow }
 	local names: { [string]: string } = {}
 	for _, j in (if type(snap.jobs) == "table" then snap.jobs else {}) :: { any } do
@@ -303,7 +368,7 @@ local function spark_rows(snap: { [string]: any }, recent: { any }, now: number)
 	local runs: { [string]: { any } } = {}
 	for _, r in recent do
 		local id = tostring(r.job_id)
-		if OUTCOME[r.state] == nil or names[id] == nil then
+		if BAR_HEIGHT[states.run_kind(r)] == nil or names[id] == nil then
 			continue
 		end
 		local list = runs[id]
@@ -322,26 +387,35 @@ local function spark_rows(snap: { [string]: any }, recent: { any }, now: number)
 	local rows: { WidgetCardRow } = {}
 	for _, id in order do
 		local list = runs[id]
-		local series: { WidgetCardBar | number } = {}
-		for i = #list, 1, -1 do
-			local r = list[i]
-			local o = OUTCOME[r.state]
-			local label = o.word
-			if type(r.ended) == "number" then
-				label ..= " · " .. past_text(r.ended, now)
+		local chart: WidgetCardChart? = nil
+		if #list >= CARD_SPARK_MIN then
+			local series: { WidgetCardBar | number } = {}
+			for i = #list, 1, -1 do
+				local r = list[i]
+				local kind = states.run_kind(r)
+				local look = states.look(kind)
+				local label = look.glyph .. " " .. look.word
+				if type(r.ended) == "number" then
+					label ..= " · " .. past_text(r.ended, now)
+				end
+				local tone = if kind == "finished" then "ok" else card_tone(look.tone)
+				table.insert(series, { value = BAR_HEIGHT[kind], tone = tone, label = label })
 			end
-			table.insert(series, { value = o.value, tone = o.tone, label = label })
+			local spark: WidgetCardChart = { kind = "spark", series = series, min = 0, max = 1 }
+			chart = spark
 		end
 		local last = list[1]
-		local text = names[id] .. " · " .. OUTCOME[last.state].word
+		local look = states.look(states.run_kind(last))
+		local rest = " · " .. look.word
 		if type(last.ended) == "number" then
-			text ..= " " .. span(math.max(0, now - last.ended)) .. " ago"
+			rest ..= " " .. span(math.max(0, now - last.ended)) .. " ago"
 		end
-		table.insert(rows, {
-			text = fmt.clip(text, 200),
+		rows[#rows + 1] = {
+			text = row_text(look.glyph .. " ", names[id], rest, nil),
 			href = card_href("job", id),
-			chart = { kind = "spark", series = series, min = 0, max = 1 },
-		})
+			tone = card_tone(look.tone),
+			chart = chart,
+		}
 	end
 	return rows
 end
@@ -375,16 +449,24 @@ local function build_card(
 		})
 	end
 	if #needs > 0 then
-		table.insert(rows, heading("Needs you", #needs))
+		local look = states.look("needs_you")
+		table.insert(rows, heading("Needs you", #needs, "needs_you"))
 		for i = 1, math.min(#needs, CARD_NEEDS_MAX) do
 			local r = needs[i]
 			local since: any = r.since
-			local text = tostring(r.job_name) .. " · " .. (if type(since) == "number" then "waiting " .. span(math.max(0, now - since)) else "needs you")
-			table.insert(rows, { id = tostring(r.run_id), text = fmt.clip(text, 200), href = card_href("run", r.run_id), tone = "warn", actions = { OPEN } })
+			local rest = " · " .. look.word .. (if type(since) == "number" then " · " .. span(math.max(0, now - since)) else "")
+			local actions: { WidgetCardButton } = { OPEN }
+			table.insert(rows, {
+				id = tostring(r.run_id),
+				text = row_text("", tostring(r.job_name), rest, actions),
+				href = card_href("run", r.run_id),
+				tone = card_tone(look.tone),
+				actions = actions,
+			})
 		end
 	end
 	if #running > 0 then
-		table.insert(rows, heading("Running", #running))
+		table.insert(rows, heading("Running", #running, "running"))
 		for i = 1, math.min(#running, CARD_RUNNING_MAX) do
 			table.insert(rows, running_row(running[i], now))
 		end
@@ -396,7 +478,7 @@ local function build_card(
 				table.insert(upcoming, j)
 			end
 		end
-		table.sort(upcoming, function(a, b)
+		table.sort(upcoming, function(a: any, b: any): boolean
 			return a.next_run < b.next_run
 		end)
 		if #upcoming > 0 then
@@ -404,16 +486,22 @@ local function build_card(
 		end
 		for i = 1, math.min(#upcoming, CARD_NEXT_MAX) do
 			local j = upcoming[i]
+			local id = tostring(j.id)
+			-- A first click arms the row: its button asks "Run now?" and a second click starts the run.
+			local run: WidgetCardButton = if armed_job == id and now < armed_until
+				then { id = "run_confirm", label = "Run now?", selected = true }
+				else { id = "run", label = "Run now" }
+			local actions: { WidgetCardButton } = { run }
 			table.insert(rows, {
-				id = tostring(j.id),
-				text = fmt.clip(tostring(j.name) .. " · " .. next_text(j.next_run, now), 200),
+				id = id,
+				text = row_text("", tostring(j.name), " · " .. next_text(j.next_run, now), actions),
 				href = card_href("job", j.id),
 				tone = "muted",
-				actions = { { id = "run", label = "Run now" } },
+				actions = actions,
 			})
 		end
 	end
-	local recent: { any } = if type(snap.recent) == "table" then snap.recent else {}
+	local recent: { any } = if type(snap.recent) == "table" then snap.recent :: { any } else {}
 	local failed: { WidgetCardRow } = {}
 	local cutoff = now - FAILED_CARD_DAYS * 86400
 	for _, r in recent do
@@ -421,13 +509,14 @@ local function build_card(
 			break
 		end
 		if (r.state == "failed" or r.state == "timed_out") and r.acked ~= true and num(r.ended) >= cutoff then
-			local word = if r.state == "timed_out" then "timed out" else "failed"
+			local look = states.look(r.state)
+			local actions: { WidgetCardButton } = { OPEN, { id = "seen", label = "Seen" } }
 			table.insert(failed, {
 				id = tostring(r.run_id),
-				text = fmt.clip(tostring(r.job_name) .. " · " .. word, 200),
+				text = row_text(look.glyph .. " ", tostring(r.job_name), " · " .. look.word, actions),
 				href = card_href("run", r.run_id),
-				tone = "error",
-				actions = { OPEN, { id = "seen", label = "Seen" } },
+				tone = card_tone(look.tone),
+				actions = actions,
 			})
 		end
 	end
@@ -472,9 +561,9 @@ function status.compute(snap: { [string]: any }?, hot: { [string]: any }?, now: 
 	if snap == nil then
 		return out
 	end
-	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs else {}
-	local inflight: { any } = if type(snap.inflight) == "table" then snap.inflight else {}
-	local recent: { any } = if type(snap.recent) == "table" then snap.recent else {}
+	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs :: { any } else {}
+	local inflight: { any } = if type(snap.inflight) == "table" then snap.inflight :: { any } else {}
+	local recent: { any } = if type(snap.recent) == "table" then snap.recent :: { any } else {}
 	local h: { [string]: any } = hot or {}
 	local paused_all = (if hot then h.paused_all else snap.paused_all) == true
 
@@ -575,7 +664,7 @@ function status.compute(snap: { [string]: any }?, hot: { [string]: any }?, now: 
 			return out
 		end
 	end
-	out.seg = seg
+	out.seg = seg :: StatusSegment -- the solver widens `seg` to its literals' types despite the annotation
 	out.card = build_card(snap, out, needs, running, paused_all, now)
 	return out
 end
@@ -674,9 +763,9 @@ local function clip(s: string, max: number): string
 	return string.sub(s, 1, stop) .. "…"
 end
 
-local function next_text(at: any): string
+local function next_when(at: any): string
 	if type(at) == "number" then
-		return timefmt.date("%a %d %b %H:%M", at)
+		return timefmt.stamp(at)
 	end
 	return "manual only"
 end
@@ -704,9 +793,9 @@ function status.diff(
 	local out: { Toast } = {}
 	local skip: { [string]: boolean } = covered or {}
 	local needs_sub: string? = nil -- built once, and only when a needs-you toast is due
-	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs else {}
-	local inflight: { any } = if type(snap.inflight) == "table" then snap.inflight else {}
-	local recent: { any } = if type(snap.recent) == "table" then snap.recent else {}
+	local jobs: { any } = if type(snap.jobs) == "table" then snap.jobs :: { any } else {}
+	local inflight: { any } = if type(snap.inflight) == "table" then snap.inflight :: { any } else {}
+	local recent: { any } = if type(snap.recent) == "table" then snap.recent :: { any } else {}
 	local setup_ok: any = if hot then hot.setup_ok else snap.setup_ok
 
 	-- Where runs open: the configured session name when the snapshot publishes it.
@@ -735,18 +824,18 @@ function status.diff(
 					local chord = if cx ~= nil then status.chord(cx, CMD_NEEDS, now) else nil
 					needs_sub = "Waiting for you. " .. key_or_palette(chord, "open it", "Go to run that needs you")
 				end
-				table.insert(out, {
+				out[#out + 1] = {
 					level = "info",
 					text = tostring(r.job_name) .. on .. " needs you",
 					sub = needs_sub,
-				})
+				}
 			end
 			if memo.runs[id] == nil and not memo.had_history and remote == nil then
-				table.insert(out, {
+				out[#out + 1] = {
 					level = "info",
 					text = tostring(r.job_name) .. " started",
 					sub = "It runs " .. where .. ". Later runs start quietly.",
-				})
+				}
 			end
 		end
 		for _, r in recent do
@@ -755,11 +844,11 @@ function status.diff(
 			if fresh then
 				local reason = clip(tostring(r.reason or ""), 120)
 				if r.state == "failed" then
-					table.insert(out, { level = "error", text = tostring(r.job_name) .. on .. " failed", sub = reason })
+					out[#out + 1] = { level = "error", text = tostring(r.job_name) .. on .. " failed", sub = reason }
 				elseif r.state == "timed_out" then
-					table.insert(out, { level = "error", text = tostring(r.job_name) .. on .. " timed out", sub = reason })
+					out[#out + 1] = { level = "error", text = tostring(r.job_name) .. on .. " timed out", sub = reason }
 				elseif r.state == "blocked" and r.incident_repeat ~= true then
-					table.insert(out, { level = "error", text = tostring(r.job_name) .. on .. " is blocked", sub = reason })
+					out[#out + 1] = { level = "error", text = tostring(r.job_name) .. on .. " is blocked", sub = reason }
 				end
 			end
 		end
@@ -772,22 +861,22 @@ function status.diff(
 					local who = if j.created_by == "carly" then "Carly"
 						elseif type(j.created_source) == "string" and j.created_source ~= "" then j.created_source
 						else "A script"
-					table.insert(out, {
+					out[#out + 1] = {
 						level = "success",
 						text = who .. " scheduled " .. tostring(j.name),
-						sub = tostring(j.when) .. " · next " .. next_text(j.next_run),
-					})
+						sub = tostring(j.when) .. " · next " .. next_when(j.next_run),
+					}
 				end
 			elseif before ~= "failures" and j.paused_reason == "failures" and not skip[id] then
-				table.insert(out, {
+				out[#out + 1] = {
 					level = "error",
 					text = tostring(j.name) .. " paused after failures",
 					sub = "Fix the problem, then press space.",
-				})
+				}
 			end
 		end
 		if memo.setup_ok and setup_ok == false and remote == nil then
-			table.insert(out, { level = "error", text = "Agent Scheduler needs attention", sub = "Open the manager to check setup." })
+			out[#out + 1] = { level = "error", text = "Agent Scheduler needs attention", sub = "Open the manager to check setup." }
 		end
 	end
 
@@ -883,7 +972,7 @@ function status.notices(cx: WindowCx, snap: { [string]: any }, now: number, remo
 	local host: any = if remote then remote.id else nil
 	local host_now = if remote ~= nil and remote.clock ~= nil then remote.clock else now
 	local tern_needs: boolean? = nil
-	local list: { any } = if type(snap.notices) == "table" then snap.notices else {}
+	local list: { any } = if type(snap.notices) == "table" then snap.notices :: { any } else {}
 	for _, n in list do
 		if type(n) ~= "table" or type(n.id) ~= "string" then
 			continue
@@ -990,7 +1079,7 @@ function status.alert_changed(ev: PaneAlertChangedEvent, cx: WindowCx): string?
 			end)
 			notice_ack(cx, nil, id, "removed")
 			did = "withdrawn"
-			if n.kind == "failure" then
+			if n.kind == "failure" or n.kind == "result" then
 				table.insert(ack, tostring(n.run_id))
 			end
 		end
@@ -1342,11 +1431,13 @@ function status.register()
 	end
 	registered = true
 	-- A click on a notification this plugin posted (status.notices).
-	local okc, cerr = pcall(tern.on, "notification_action", function(ev: NotificationActionEvent, cx: WindowCx)
-		local ok, err = pcall(status.on_click, ev, cx)
-		if not ok then
-			tern.log.warn("tern-agent-scheduler: notification click", err)
-		end
+	local okc, cerr = pcall(function()
+		tern.on("notification_action", function(ev: NotificationActionEvent, cx: WindowCx)
+			local ok, err = pcall(status.on_click, ev, cx)
+			if not ok then
+				tern.log.warn("tern-agent-scheduler: notification click", err)
+			end
+		end)
 	end)
 	if not okc then
 		tern.log.debug("tern-agent-scheduler: no notification_action event", cerr)

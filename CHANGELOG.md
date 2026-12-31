@@ -2,6 +2,40 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.17.0 (2026-12-31)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. Turning on result notifications for a job on another computer needs Agent Scheduler 0.17.0 there; the palette and Carly say so.
+
+### Added
+
+- **Notify me when it has something to report:** a new job setting, in the job form's new **Results** group next to Quiet when nothing to report. A finished run sends a notification with its summary; click it to open the run, and it goes away once you've seen the run. With Quiet on, only runs that report something notify you, so a cheap **Your own check** condition plus these two settings gives a job that stays silent until something happens. With Quiet off, the row reads **Notify me after every finished run**. Also in **Change a job…** (Notify me of results), Carly and `script_create` (`notify_results`).
+- **Header button "⚠ N needs you"** jumps to the next run waiting for you, like `a`.
+
+### Changed
+
+- **What needs attention comes first:** failures lead the new results at any count, and the manager opens on a run that needs you, else the newest failure, else the newest result.
+- **Pause all is visible everywhere:** the header reads **All jobs paused**, a pinned line offers **Resume all**, and the next runs become **Paused: would run next** without countdowns.
+- **A smaller dock:** Open, Run now, Edit, Pause and **More ▾** (Duplicate, Check conditions, Open prompt file, Delete); the manager's own actions sit behind **…**. On phones the dock is Open, Run now and More, and results wrap to two lines so their outcome stays visible. Every key works as before.
+- **Delete is clearer:** the armed button reads **Delete *job*?**, and from a result or run row it says that the whole job goes, not just that run.
+- **One set of state words** across the manager, the widget and the palette: needs you, running, queued, finished, quiet, failed, timed out, blocked, skipped, missed, stopped, paused, needs fixing.
+- **Job details** show one line of totals ("5 runs · 4 finished · 1 failed") instead of tiles, list a run in progress on its own line with **Open run**, and keep "Latest result" for runs that ended.
+- **Runs waiting for you** show their whole question, wrapped, at every width.
+- **New results keep their edge** until you've selected them and moved on, or until you leave the manager after using it, instead of fading after three seconds.
+- **Actions you take in the manager** report on its notice line instead of a toast.
+- **Quick add** names the approval the job gets, and a Hands-off job's message says it runs commands and edits files as you. The placeholder names the default approval.
+- **Widget card:** Run now takes two clicks (**Run now?**), rows use the shared state words, skipped bars are muted, and a job's strip appears once it has 5 runs.
+- **Job form:** New job opens on Name without covering the page (start typing to edit), ↑↓ move out of a one-line edit, the footer shows only keys nothing else shows, and on phones the button reads **Save & run**.
+- **Stop confirmation** accepts the Stop key (`x`) as well as `y` and Enter.
+- **Clearer messages:** a job with an unreadable schedule quotes it ("“every other friday 5pm” isn't a schedule Agent Scheduler can read."), Quiet's hint no longer mentions `RESULT: [quiet]`, wording says "agent" except where it's really omp's setting, and dates read "Fri 1 Jan".
+- **Settings** has no one-item sidebar, and its title fits on one line.
+- **A manager key you moved or removed** in Settings › Keyboard no longer also works under its old key in a desktop window.
+- **Contrast:** detail text on a selected row is darker, and with Increase Contrast the selection is a ring without a tint.
+
+### Fixed
+
+- The armed Delete on a result or run row kept its old label.
+- Widget card: **Stop** no longer wraps onto its own line.
+
 ## 0.16.0 (2026-12-31)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Jobs that use the new spend cap or ignore their folder's omp settings can't run on older versions of Agent Scheduler: 0.12.4 and later show them as needing fixing, and so does 0.12.3. Update Agent Scheduler on your other computers before giving their jobs these settings.

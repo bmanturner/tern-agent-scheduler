@@ -184,8 +184,9 @@ local function enqueue(op: Op)
 	local key = lane_key(op.abs)
 	local lane = lanes[key]
 	if lane == nil then
-		lane = { waiting = {} }
-		lanes[key] = lane
+		local fresh: Lane = { waiting = {} }
+		lane = fresh
+		lanes[key] = fresh
 	end
 	for i, w in lane.waiting do
 		if w.abs == op.abs then

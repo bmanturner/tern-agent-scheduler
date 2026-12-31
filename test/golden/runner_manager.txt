@@ -2,7 +2,7 @@ PASS timeline order, manual group, running deduplication, missed != failed
 PASS backlog counts independent of retention
 PASS host checkpoint and mark-all-seen
 PASS cron steps and manager setting validation
-PASS stay/fade settings, sheet guard and live-pane timer
+PASS fade after a selection pass, stay, and the seen checkpoint on a key or leaving
 PASS now rule leads when only a live run is above next runs
 PASS calm timeline: no results, no now rule, quiet line
 PASS live-only timeline: now rule without results, quiet line kept

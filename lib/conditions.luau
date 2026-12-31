@@ -126,7 +126,7 @@ function conditions.build(input: Input?): ({ Cond }?, { [string]: string }?)
 				from = w.from,
 				to = w.to,
 				negate = w.outside == true,
-			})
+			} :: Cond)
 		end
 	end
 
@@ -145,7 +145,7 @@ function conditions.build(input: Input?): ({ Cond }?, { [string]: string }?)
 		if msg ~= nil then
 			errs.limits = msg
 		else
-			table.insert(out, { id = "budget", type = "budget", per = l.per or "day", max_runs = l.runs, max_usd = l.usd })
+			table.insert(out, { id = "budget", type = "budget", per = l.per or "day", max_runs = l.runs, max_usd = l.usd } :: Cond)
 		end
 	end
 
@@ -178,7 +178,7 @@ function conditions.build(input: Input?): ({ Cond }?, { [string]: string }?)
 			end
 		end
 		if ok then
-			table.insert(out, { id = "commits", type = "commits", ref = ref, paths = paths })
+			table.insert(out, { id = "commits", type = "commits", ref = ref, paths = paths } :: Cond)
 		end
 	end
 
@@ -196,7 +196,7 @@ function conditions.build(input: Input?): ({ Cond }?, { [string]: string }?)
 		if msg ~= nil then
 			errs.script = msg
 		else
-			table.insert(out, { id = "check", type = "check", path = p })
+			table.insert(out, { id = "check", type = "check", path = p } :: Cond)
 		end
 	end
 
@@ -216,7 +216,7 @@ function conditions.build(input: Input?): ({ Cond }?, { [string]: string }?)
 			errs.ask_role = "Pick a model role from the list."
 		end
 		if errs.ask == nil and errs.ask_role == nil then
-			table.insert(out, { id = "ask", type = "ask", prompt = prompt, role = role })
+			table.insert(out, { id = "ask", type = "ask", prompt = prompt, role = role } :: Cond)
 		end
 	end
 
@@ -236,7 +236,7 @@ function conditions.to_input(list: { Cond }?): Input
 		if c.type == "commits" then
 			out.commits = { branch = if c.ref ~= "HEAD" then c.ref else nil, folders = table.clone(c.paths or {}) }
 		elseif c.type == "window" then
-			out.window = { days = table.clone(c.days), from = c.from, to = c.to, outside = c.negate == true }
+			out.window = { days = table.clone(c.days :: { number }), from = c.from :: number, to = c.to :: number, outside = c.negate == true }
 		elseif c.type == "budget" then
 			out.limits = { runs = c.max_runs, usd = c.max_usd, per = c.per }
 		elseif c.type == "check" then
@@ -432,7 +432,7 @@ function conditions.describe_one(c: Cond): string
 		return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 	elseif t == "budget" then
 		local per = tostring(c.per)
-		local usd = if c.max_usd ~= nil then string.format("$%.2f", c.max_usd) else nil
+		local usd = if c.max_usd ~= nil then string.format("$%.2f", c.max_usd :: number) else nil
 		local runs = if c.max_runs == 1 then "1 run" else string.format("%d runs", c.max_runs or 0)
 		if c.max_runs ~= nil and usd ~= nil then
 			return string.format("max %s and %s a %s", runs, usd, per)

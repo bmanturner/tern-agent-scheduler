@@ -26,7 +26,7 @@ key Escape
 key d
 plugins expect "Press d again to delete Key check"
 key d
-plugins expect "Run an omp agent on a schedule."
+plugins expect "Run an agent on a schedule."
 key u
 plugins expect "Key check"
 # A key bound to a manager command in Settings › Keyboard runs it: k for New job opens the form.

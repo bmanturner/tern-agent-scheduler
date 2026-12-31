@@ -7,9 +7,10 @@ plugins run plugin.tern-agent-scheduler.open-manager
 plugins expect "Nightly tests"
 key n
 expect-node "[data-role='tas.job-form'] .pf-row[data-row='name']"
-# A New job opens with its Name field already taking typing.
-expect-node ".pf-editor.on .sf-input.focused"
+# A New job opens on Name with no card over the page; typing starts the edit.
+expect-node "[data-role='tas.job-form'] .pf-row.focus[data-row='name']"
 type "typed-before-downgrade"
+expect-node ".pf-editor.on .sf-input.focused"
 key Enter
 wait 500
 shot form-before-downgrade

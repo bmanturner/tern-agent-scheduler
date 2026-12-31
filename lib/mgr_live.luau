@@ -52,26 +52,29 @@ function M.agent_row(row: Row, now: number, tier: number, selected: boolean): No
 		msg = lm
 	end
 
+	local look = C.state_look(if needs then "needs_you" else C.run_kind(run))
 	local status = "running"
 	local task: string? = nil
+	-- A needs-you row's question: drawn whole under the row, wrapped to two lines, at every width.
+	local question: string? = nil
 	if needs then
 		status = "idle"
 		-- what omp waits for (an approval and its command, or the question), else the agent's last line
 		local wait: any = run.wait
-		if type(wait) == "table" and (wait.kind == "approval" or wait.kind == "question") then
-			task = clip(session_tail.wait_text(wait), 140)
-		else
-			task = if msg ~= nil then clip(msg, 90) else "Waiting for you."
-		end
+		local text = if type(wait) == "table" and (wait.kind == "approval" or wait.kind == "question")
+			then session_tail.wait_text(wait)
+			else msg or "Waiting for you."
+		-- two lines show far less than 500 characters; the clamp's tooltip carries the rest
+		question = clip(C.trim((string.gsub(text, "%s+", " "))), 500)
 	elseif run.state == "launching" then
 		status = "pending"
 		task = "Starting…"
 	elseif run.state == "scheduled" then
 		status = "pending"
-		task = "Queued"
+		task = (string.gsub(look.word, "^%l", string.upper))
 	elseif msg ~= nil then
 		-- The agent's latest line says more than the schedule, which the Upcoming row already shows.
-		task = clip((msg:gsub("%s+", " ")), 120)
+		task = clip((string.gsub(msg, "%s+", " ")), 120)
 	elseif tier >= 4 and job.cwd ~= nil and job.cwd ~= "" then
 		task = C.tilde(job.cwd)
 	else
@@ -84,7 +87,7 @@ function M.agent_row(row: Row, now: number, tier: number, selected: boolean): No
 	local badges: { { text: string, tone: string? } } = {}
 	if needs then
 		local waited = if type(run.state_since) == "number" then run.state_since else since
-		table.insert(badges, { text = "needs you · " .. C.span_text(now - waited), tone = "warning" })
+		table.insert(badges, { text = look.word .. " · " .. C.span_text(now - waited), tone = look.tone })
 	end
 	if tier >= 3 then
 		table.insert(badges, { text = "@" .. tostring(job.role) })
@@ -115,7 +118,9 @@ function M.agent_row(row: Row, now: number, tier: number, selected: boolean): No
 		if type(cost) == "number" then
 			stats.cost = cost
 		end
-	else
+	end
+	-- The model belongs in details; on a needs-you row it would crowd the question.
+	if tier < 3 or needs then
 		model = nil
 	end
 
@@ -142,12 +147,17 @@ function M.agent_row(row: Row, now: number, tier: number, selected: boolean): No
 		tool = tool,
 		mark = if selected then "pick" else nil,
 		actions = { click = "pick=" .. row.id, dblclick = "open=" .. row.id },
-		aria = string.format("%s, %s", job.name, if needs then "needs you" else status),
+		aria = string.format("%s, %s", job.name, look.word),
 	}
-	if needs then
-		props.tone = "warning"
+	if question == nil then
+		return ui.node("agent", props)
 	end
-	return ui.node("agent", props)
+	-- Tern draws idle (needs you) and pending (queued) with the same hollow ring; the warning tone is the hook
+	-- manager.css uses to draw ⚠ instead, so needs you never reads as queued.
+	props.tone = look.tone
+	return ui.node("agent", props, {
+		C.with(ui.text({ ui.span(question) } :: Spans), { key = "q", role = "tas.needs-you-question", lines = 2 }),
+	})
 end
 
 -- An upcoming row whose next run is under an hour away: the absolute time stays, the "in …" part is an `elapsed`
@@ -157,18 +167,17 @@ function M.countdown_row(row: Row, now: number, tier: number, selected: boolean,
 	local nxt: number = js.next_run
 	local soon = nxt - now < 300
 	local tone = if soon then "accent" else "muted"
-	local last: any = js.last_run
 	local failed = require("./mgr_history").ensure((row.job :: any).id).failed
 	-- Same parts as a list `item` (icon, label, detail, value); manager.css gives the row an item's metrics.
 	local parts: { Node } = {
 		ui.node("icon", { key = "i", name = if failed then "x-circle" else "clock", tone = if failed then "error" else "muted" }),
 		C.with(ui.text(label), { key = "l" }),
-		C.with(ui.text({ ui.span(detail or "", "muted") }), { key = "d", grow = 1, shrink = 1 }),
+		C.with(ui.text({ ui.span(detail or "", "muted") } :: Spans), { key = "d", grow = 1, shrink = 1 }),
 	}
 	-- A no-break space: a plain one ending the text node is dropped in the gapless row ("in57m").
 	local at = (if tier >= 3 then C.when_text(nxt, now) .. " · " else "") .. "in\u{00A0}"
 	table.insert(parts, ui.node("row", { key = "w", gap = "none" }, {
-		C.with(ui.text({ ui.span(at, tone .. " mono") }), { key = "at" }),
+		C.with(ui.text({ ui.span(at, tone .. " mono") } :: Spans), { key = "at" }),
 		ui.node("elapsed", { key = "in", role = if soon then "tas.countdown-soon" else "tas.countdown", age = -(nxt - now) * 1000 }),
 	}))
 	return ui.node("row", {

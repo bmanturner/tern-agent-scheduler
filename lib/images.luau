@@ -295,9 +295,11 @@ function images.resolve(dest: string, base_dir: string, home: string?): string?
 	return normalize(base_dir .. "/" .. dest)
 end
 
-function images.rewrite(text: string, subs: { { s: number, e: number, with: string } }): string
+type Sub = { s: number, e: number, with: string }
+
+function images.rewrite(text: string, subs: { Sub }): string
 	local sorted = table.clone(subs)
-	table.sort(sorted, function(a, b)
+	table.sort(sorted, function(a: Sub, b: Sub)
 		return a.s < b.s
 	end)
 	local out: { string } = {}

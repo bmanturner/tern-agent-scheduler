@@ -49,7 +49,8 @@ It's meant to match what other tools already offer, not to stand apart from them
 ## Evidence on Hand
 
 - README (`README.md`) and the changelog (`CHANGELOG.md`).
-- Design history in `docs/DESIGN.md` and `docs/design/` (ux.md, decisions.md, engine.md, launch.md, architecture.md). These are historical; the code and README win where they disagree.
+- The current design in `docs/architecture.md`.
+- Design history in `docs/history/` (the pre-release design dossier and notes). These are historical; the code and README win where they disagree.
 - Screenshots in `docs/screenshots/`.
 - A UI audit with screenshots of every manager screen in dark, light and narrow layouts (seeded test data, not real usage): `~/Dev/personal/tern-agent-scheduler-audit/`.
 - The public GitHub repo has 13 stars. There are no usage numbers, testimonials or adoption data yet; don't invent any.

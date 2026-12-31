@@ -4,13 +4,12 @@
 
 The plugin states one Tern version: the one it was most recently built and tested on. It is also the minimum: Tern refuses to load the plugin on an older release. Code and docs carry no notes about how older Tern versions behaved. When you build and test against a newer Tern, update all of these to that version together:
 
+- `lib/const.luau`, `TESTED_TERN`. Settings › Setup (`setup_rows` in `lib/runner.luau`) flags a `tern` command-line tool older than this, and the fake `tern --version` in `test/fake_tern.luau` prints it, so the tests run as the tested version.
 - `plugin.toml`, `min_tern_version`.
 - `README.md`, the "Built and tested on Tern X" line under Install.
-- `lib/runner.luau`, `setup_rows`: the `version_at_least` check on the Tern row and its "built and tested on" message. Settings › Setup flags an older `tern` command-line tool than the one running the plugin.
-- `test/fake_tern.luau` and `test/runner_io.luau`: the fake `tern --version` output, so the tests run as the tested version.
 - `tern.d.luau`: regenerate with `tern plugin types .`.
 
-Then run `bun run test`, and name the version in the next `CHANGELOG.md` entry.
+Then run `bun run test` and `bun run check`, and name the version in the next `CHANGELOG.md` entry. `bun run check` fails when the README line, `min_tern_version` or a version in `tern.d.luau` differs from `TESTED_TERN`, when `tern.d.luau` differs from what the installed Tern writes, or when the code spells a Tern version instead of reading the constant.
 
 ## Releasing
 
@@ -41,3 +40,9 @@ The plugin is usually linked (`tern plugin link .`), and any write inside the pa
 - Use `{{REPO}}`, `{{OLD}}` (the last release, `TAS_OLD_TAG`, extracted to temp) and `{{FIXTURES}}` instead of absolute paths, and keep files the scenario writes inside its headless home (`$HOME` in `run`) or temp.
 - Never pass `--out` inside the repo, and never run `tern plugin test` on this plugin without the wrapper: plugin processes inherit the caller's environment, so they could reach your live Tern, your shell profile's omp and your desktop.
 - `plugins expect` can't read sheets or form fields; check those with `expect-node` and `.pf-row[data-row='<id>']` selectors.
+
+Before a release, run `bun run test:e2e` (`test/e2e.ts`) instead of trying things by hand on a throwaway daemon. It takes about three minutes, mostly waiting for runs it schedules a minute out, and checks in a real Tern session daemon of its own: this checkout loads, upgrading from the last release (`TAS_OLD_TAG`, default the newest `v*` tag) keeps jobs and writes `backups/`, `script_create` replies with a link, a run is launched, tracked and finished with its summary and cost in the ledger, a `notify_results` run sends its notice, a daemon restart starts no second omp and keeps the run's pane, an untrusted run's reopened chat starts in its run dir, and the logs hold no plugin errors. Each step prints PASS, FAIL, SKIP (can't be checked there, and why) or PEND (waits on work that hasn't landed, and what); any FAIL exits 1.
+
+- Isolation: the daemon's socket and state, its logs, `HOME`, `TMPDIR`, the `XDG_*` dirs, omp's agent dir (`PI_CODING_AGENT_DIR`) and an empty `ZDOTDIR` all live under a temp root in `/tmp`, and no variable of yours reaches the daemon or its panes. On macOS everything it starts runs under `sandbox-exec`: no writes under your home folder, no reads of `~/.omp`, no connection to your live daemon's socket, no desktop banners. It refuses to start if its socket would be the live one, stops only its own daemon and processes whose command line holds the temp root (also on Ctrl-C), deletes the root when nothing failed and keeps it, printed, when something did.
+- omp is the stub `test/e2e/omp` by default: offline, free and deterministic, with no network allowed. `TAS_E2E_REAL_OMP=1` runs the real omp (`TAS_E2E_OMP`, else `omp` on `PATH`) for the runs that finish, with the pinned agent dir and `TAS_E2E_MODEL` (default `anthropic/claude-haiku-5-5` when `ANTHROPIC_API_KEY` is set). It needs an API key in the environment and never reads your logins or credential files; without one it says why and uses the stub.
+- Reopen closed tab needs a window, and no window can attach to the isolated daemon without opening on your desktop, so the run reports it as SKIP: check it by hand.

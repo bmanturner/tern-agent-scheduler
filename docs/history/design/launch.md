@@ -1,7 +1,7 @@
 # Launcher + run tracking: Schedule (tern-schedule)
 
 > [!NOTE]
-> Historical design notes, written before the build under the working name `schedule`. The shipped plugin is `tern-agent-scheduler` ("Agent Scheduler"); where these notes disagree with the code or the [README](../../README.md), the code and README win. Links to `research/`, `review/` and `engine-src/` point at internal notes that aren't published; the engine now lives in `lib/` and its tests in `test/`.
+> Historical design notes, written before the build under the working name `schedule`. The shipped plugin is `tern-agent-scheduler` ("Agent Scheduler"); where these notes disagree with the code or the [README](../../../README.md), the code and README win. Links to `research/`, `review/` and `engine-src/` point at internal notes that aren't published; the engine now lives in `lib/` and its tests in `test/`.
 
 > **Revision 2 (after review).** `design/decisions.md` is authoritative and overrides this doc where they differ. Changes made here:
 > - **R1** prompt source of truth is `prompts/<job id>.md`, snapshotted to `runs/<job>/<run>/prompt.md` at fire time; `prompt_source="file"`/`prompt_path` cut (§2.3). **R2** run dir layout and correlation key by the `/runs/<job>/<run>/` substring (§2.2, §8.2). **R3** every example id is `j_xxxxxxxx` / `r_<job8>_<slot>` (manual `r_<job8>_<epoch>_<rand4>`); block/tab/session ids are strings (§2.1, §2.5).

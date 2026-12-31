@@ -150,7 +150,7 @@ end
 -- first instant whose wall clock is >= target (DST gap end)
 local function gap_end(target: number, guess: number): number
   local clock = cron.clock
-  local function k(t) local w = clock.date("*t", t) return wkey(w.year, w.month, w.day, w.hour, w.min, w.sec) end
+  local function k(t) local w = clock.date("*t", t); return wkey(w.year, w.month, w.day, w.hour, w.min, w.sec) end
   local lo, hi = guess - 4 * 3600, guess + 4 * 3600
   while lo + 1 < hi do
     local mid = (lo + hi) // 2
@@ -231,8 +231,8 @@ function cron.next(spec, after: number, budget: number?)
   return nil, "never"
 end
 
-function cron.upcoming(spec, n: number, after: number, budget: number?)
-  local out, t = {}, after
+function cron.upcoming(spec, n: number, after: number, budget: number?): { number }
+  local out: { number }, t = {}, after
   for _ = 1, n do
     local nt = cron.next(spec, t, budget)
     if not nt then break end

@@ -33,6 +33,7 @@ The request is one JSON object:
 | `name` | Optional. When missing, it's made from the prompt's first five words, with `-2`, `-3` and so on added if that name is taken. |
 | `role` | Optional omp role, e.g. `@smol`; `@default` when missing. |
 | `quiet_ok` | Optional `true` or `false`: **Quiet when nothing to report**. |
+| `notify_results` | Optional, from 0.17. `true` or `false`: **Notify me when it has something to report**. With `true`, each run that finishes and isn't quiet sends a notification titled `<job name> has something to report` with the run's summary. Earlier versions refuse the field. |
 | `only_when` | Optional object, described below. |
 | `max_cost` | Optional, from 0.16. A spend cap in US dollars, `0.01` to `1000`: each run stops sending model requests once it has spent this. The request in flight can still go past it. Needs omp 18.13.0 or later; with an older omp the job's runs don't start. Earlier versions refuse the field. |
 | `untrusted_project` | Optional, from 0.16. `true` runs ignore the settings, prompts, extensions and language servers the folder gives omp, for code you don't trust. Needs omp 19.8.15 or later; with an older omp the job's runs don't start. Earlier versions refuse the field. |
@@ -66,6 +67,7 @@ On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `wh
 | --- | --- |
 | `link` | Optional. A link to the new job, `tern-tern-agent-scheduler:job/<job_id>`. Following it in Tern (for example as an OSC 8 hyperlink your tool prints in a pane) opens the job in the manager; it never runs or changes the job. Missing from older versions' replies. |
 | `max_cost`, `untrusted_project` | Only when the request set them, from 0.16: the spend cap as saved (rounded to cents), and `true`. |
+| `notify_results` | Only when it is on, from 0.17: `true`. |
 
 To have a person review a job before it's created, write the same fields to a [job file](../README.md#job-files) instead.
 

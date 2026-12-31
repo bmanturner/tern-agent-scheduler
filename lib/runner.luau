@@ -10,7 +10,6 @@ local ids = require("./ids")
 local jobs = require("./jobs")
 local ledger = require("./ledger")
 local store = require("./store")
-local validate = require("./validate")
 local policy = require("./policy")
 local snapshot = require("./snapshot")
 local bins = require("./bins")
@@ -177,8 +176,9 @@ local function rt_of(run: Run): RT
 	local id = tostring(run.run_id)
 	local r = S.rt[id]
 	if r == nil then
-		r = {}
-		S.rt[id] = r
+		local fresh: RT = {}
+		S.rt[id] = fresh
+		return fresh
 	end
 	return r
 end
@@ -190,7 +190,7 @@ local function append_event(ev: { [string]: any })
 		for line in text:gmatch("[^\n]+") do
 			table.insert(lines, line)
 		end
-		table.insert(lines, T().json.encode(ev))
+		table.insert(lines, (T().json.encode(ev)))
 		while #lines > 200 do
 			table.remove(lines, 1)
 		end
@@ -286,6 +286,7 @@ local NOTICE_TITLE: { [string]: string } = {
 	blocked = "%s is blocked",
 	cond_error = "%s is blocked",
 	paused = "%s paused",
+	result = "%s has something to report",
 }
 
 -- A run's notification, once per (run, `key`): `key` is the transition, `text` the line under the title. Its window
@@ -307,7 +308,7 @@ local function alert(run: Run, key: string, text: string)
 end
 
 -- Updates last_run / streak / incident / auto-pause for a terminal run (EN §6.5) and sends the
--- failure notification (once per incident). Success never notifies.
+-- failure notification (once per incident). Success notifies only for a job with notify_results, and not when quiet.
 local function record_outcome(run: Run)
 	local state = tostring(run.state)
 	local code = tostring(run.reason_code or "")
@@ -345,6 +346,10 @@ local function record_outcome(run: Run)
 	if state == "finished" then
 		st.failure_streak = 0
 		st.incident = nil
+		if job.notify_results == true and run.outcome_flag ~= "quiet" then
+			local summary = tostring(run.summary or "")
+			alert(run, "result", clip(if summary ~= "" then summary else "It finished without a summary.", 120))
+		end
 	elseif counted then
 		st.failure_streak = (tonumber(st.failure_streak) or 0) + 1
 		if st.incident == nil then
@@ -723,6 +728,8 @@ function close_block(run: Run, cb: (() -> ())?)
 	end)
 end
 
+type Cand = { run: Run, key: number }
+
 -- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest first. A pane someone is looking
 -- at waits (tern_state.user_focus), and only such a pane keeps the slow tick re-reading state (cap_over): nothing
 -- else that holds the count over the limit changes by waiting.
@@ -746,7 +753,7 @@ local function enforce_cap(st: tern_state.State)
 		S.cap_over = false
 		return
 	end
-	local cands: { { run: Run, key: number } } = {}
+	local cands: { Cand } = {}
 	local watched = false
 	for _, f in ipairs(finished) do
 		local run = f.run
@@ -758,7 +765,7 @@ local function enforce_cap(st: tern_state.State)
 			end
 		end
 	end
-	table.sort(cands, function(a, b)
+	table.sort(cands, function(a: Cand, b: Cand)
 		if a.key ~= b.key then
 			return a.key < b.key
 		end
@@ -1869,7 +1876,7 @@ local function publish(now: number, hb_only: boolean?)
 		end
 	end
 	local inflight: { Run } = {}
-	local view = {
+	local view: snapshot.View = {
 		inflight = inflight,
 		managers = S.managers,
 		setup_ok = setup_ok(),
@@ -2299,7 +2306,8 @@ end
 
 -- Dry run of a job's conditions (nothing is recorded or changed). `job` may be an unsaved draft.
 function runner.check_draft(job: { [string]: any }, cb: (any) -> ())
-	if type(job.conditions) ~= "table" or #job.conditions == 0 then
+	local conds = job.conditions
+	if type(conds) ~= "table" or #conds == 0 then
 		return cb(empty_verdict(true, nil, nil))
 	end
 	local others: { Run } = {}
@@ -2411,7 +2419,11 @@ end
 function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ())?, origin: Origin?)
 	local run = S.runs[run_id] or ledger.get(run_id)
 	local found = bins.get()
-	local done = cb or function(_ok: boolean, _err: string?, _elsewhere: boolean?) end
+	local done: (boolean, string?, boolean?) -> () = cb or function(_ok: boolean, _err: string?, _elsewhere: boolean?) end
+	-- a resumed session opens in the requesting window, so never elsewhere
+	local function resumed(ok: boolean, err: string?)
+		done(ok, err, nil)
+	end
 	if run == nil then
 		return done(false, "That run no longer exists.", nil)
 	end
@@ -2426,11 +2438,11 @@ function runner.open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ()
 				-- its pane may well be open: resuming it too would run two omp on one session
 				return done(false, "Couldn't reach Tern's session service. Try again.", nil)
 			end
-			return launcher.resume(run, found, from, done)
+			return launcher.resume(run, found, from, resumed)
 		end
 		local blk = run_pane(run, st)
 		if blk == nil then
-			return launcher.resume(run, found, from, done)
+			return launcher.resume(run, found, from, resumed)
 		end
 		show_pane(found.tern, blk, function(r)
 			if r.status ~= 0 then
@@ -2514,9 +2526,9 @@ export type SetupRow = { id: string, label: string, ok: boolean?, text: string }
 -- This copy's version, and the one that last used the data folder (the rows without `ok` only inform).
 local meta = require("./meta")
 
-local function version_at_least(v: string, major: number, minor: number, patch: number): boolean
-	local n = meta.version_key(v)
-	return n ~= nil and n >= major * 1000000 + minor * 1000 + patch
+local function version_at_least(v: string, min: string): boolean
+	local n, m = meta.version_key(v), meta.version_key(min)
+	return n ~= nil and m ~= nil and n >= m
 end
 
 -- Start at login (Tern Settings › Sessions) decides whether jobs run after a restart before Tern is opened. Read in
@@ -2536,12 +2548,13 @@ end
 setup_rows = function(): { SetupRow }
 	local f = bins.found()
 	local rows: { SetupRow } = {}
-	local tern_ok = f.tern ~= nil and version_at_least(f.tern_version or "", 1, 0, 8)
+	local tern_ok = f.tern ~= nil and version_at_least(f.tern_version or "", const.TESTED_TERN)
 	table.insert(rows, {
 		id = "tern",
 		label = "Tern version",
 		ok = tern_ok,
-		text = tern_ok and (f.tern_version or "") or "Agent Scheduler is built and tested on Tern 1.0.8. Update Tern.",
+		text = tern_ok and (f.tern_version or "")
+			or "Agent Scheduler is built and tested on Tern " .. const.TESTED_TERN .. ". Update Tern.",
 	})
 	-- jobs whose own settings need a newer omp than the one found (bins.lacks): they are blocked at every run
 	local omp_text: string? = nil
@@ -2885,10 +2898,10 @@ function runner.load()
 			end
 			S.dirty_runs = {}
 			pcall(jobs.save_state)
-			pcall(publish, wall())
+			pcall(publish, wall(), nil)
 			-- Writes started here land, but this VM's `:next` callbacks never run: finish what is queued now, so
 			-- nothing is lost and the next VM reads no file mid-write. Tern allows unload 2 s.
-			pcall(store.drain, 1000)
+			pcall(store.drain, 1000, nil)
 		end)
 	end)
 	S.last_house = now

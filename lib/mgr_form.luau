@@ -40,6 +40,7 @@ export type Seed = {
 	window_s: number?,
 	only_when: conditions.Input?,
 	quiet_ok: boolean?,
+	notify_results: boolean?,
 	max_cost: number?,
 	untrusted_project: boolean?,
 }
@@ -58,6 +59,7 @@ local ROW_ORDER = {
 	"untrusted",
 	"active",
 	"quiet",
+	"notify",
 	"c_now",
 	"c_commits",
 	"c_branch",
@@ -92,6 +94,7 @@ local ROW_LABEL: { [string]: string } = {
 	untrusted = "Ignore this folder's omp settings",
 	active = "Active",
 	quiet = "Quiet when nothing to report",
+	notify = "Notify me when it has something to report",
 	c_now = "Right now",
 	c_commits = "Only when there are new commits",
 	c_branch = "Branch",
@@ -111,6 +114,10 @@ local ROW_LABEL: { [string]: string } = {
 	c_ask_prompt = "Question",
 	c_ask_role = "Model",
 }
+-- Notify's label follows Quiet: with Quiet on only runs that report something notify, else every finished run does.
+local function notify_label(form: Form): string
+	return if form.quiet_ok then ROW_LABEL.notify else "Notify me after every finished run"
+end
 -- The rows of the Only when page.
 local C_ROWS: { [string]: boolean } = {
 	c_now = true,
@@ -145,7 +152,7 @@ local NUM_ROWS: { [string]: boolean } = { c_runs = true, c_usd = true, max_cost 
 local TIME_ROWS: { [string]: boolean } = { c_from = true, c_to = true }
 local DAY_ORDER = { 1, 2, 3, 4, 5, 6, 0 }
 local DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
-local SWITCH_ROWS: { [string]: boolean } = { active = true, quiet = true, untrusted = true, c_commits = true, c_window = true, c_limits = true, c_check = true, c_ask = true }
+local SWITCH_ROWS: { [string]: boolean } = { active = true, quiet = true, notify = true, untrusted = true, c_commits = true, c_window = true, c_limits = true, c_check = true, c_ask = true }
 local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = true, folder = true, c_paths = true, c_script = true, c_ask_prompt = true }
 -- Text rows edited in the multi-line overlay editor (Enter adds a line, ctrl+Enter finishes). The overlay sits at the
 -- top of the page, so only rows near the top may use it.
@@ -164,6 +171,7 @@ local ERROR_ROW: { [string]: string } = {
 	["only_when.ask"] = "c_ask_prompt",
 	["only_when.ask_role"] = "c_ask_role",
 	untrusted_project = "untrusted",
+	notify_results = "notify",
 }
 
 local function error_row(field: string): string
@@ -221,6 +229,7 @@ local function snapshot_of(form: Form): { [string]: any }
 		stop_s = form.stop_s,
 		enabled = form.enabled,
 		quiet_ok = form.quiet_ok,
+		notify_results = form.notify_results,
 		max_cost = form.max_cost or 0,
 		untrusted = form.untrusted,
 		c_commits = form.c_commits,
@@ -286,6 +295,7 @@ function F.new(seed: Seed, id: string?, title: string): Form
 		stop_s = seed.stop_s or (type(d.max_runtime_s) == "number" and d.max_runtime_s) or const.MAXRUN_DEFAULT_S,
 		enabled = seed.enabled ~= false,
 		quiet_ok = seed.quiet_ok == true,
+		notify_results = seed.notify_results == true,
 		max_cost = if type(seed.max_cost) == "number" and seed.max_cost > 0 then seed.max_cost else nil,
 		untrusted = seed.untrusted_project == true,
 		page = "job",
@@ -492,6 +502,7 @@ function F.input(form: Form): validate.JobInput
 		enabled = form.enabled,
 		only_when = F.only_when_input(form),
 		quiet_ok = form.quiet_ok,
+		notify_results = form.notify_results,
 		catch_up = form.catch_up,
 		catch_up_window_s = form.catch_up_window_s,
 		allow_home = home ~= "" and cwd == validate.strip_slashes(home),
@@ -1009,7 +1020,7 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 	local folder_warning = warn("folder")
 	local folder_hint: string? = "Runs start in this folder. Enter to edit the path."
 	if folder_warning == nil and folder_path ~= "" and C.home() ~= "" and folder_path == validate.strip_slashes(C.home()) then
-		folder_warning = "omp may work in a temporary folder instead of your home folder. Pick a project folder for predictable results."
+		folder_warning = validate.HOME_COPY
 	end
 
 	local role_hint = "Resolved each time the job runs."
@@ -1132,7 +1143,7 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 		{
 			id = "max_cost",
 			label = ROW_LABEL.max_cost,
-			hint = "omp stops sending requests once a run has spent this. The request in flight can still go past it, and a single request can cost more than a small cap.",
+			hint = "The agent stops sending requests once a run has spent this. The request in flight can still go past it, and a single request can cost more than a small cap.",
 			warning = warn("max_cost") or omp_too_old(form, "max_cost"),
 			changed = form.max_cost ~= nil,
 			defaultLabel = "No limit",
@@ -1157,19 +1168,33 @@ function F.sections(state: State, errs: { [string]: string }?): { P.Section }
 			defaultLabel = "On",
 			control = { k = "switch", on = form.enabled },
 		},
+	}
+	local results_rows: { P.Row } = {
 		{
 			id = "quiet",
 			label = ROW_LABEL.quiet,
-			hint = "The agent may end with RESULT: [quiet]; those runs show as ✓ quiet with nothing to read.",
+			hint = "The agent can say it has nothing to report; those runs show as ✓ quiet and stay silent.",
 			changed = form.quiet_ok,
 			defaultLabel = "Off",
 			control = { k = "switch", on = form.quiet_ok },
+		},
+		{
+			-- One setting (notify_results); its label says what it does with Quiet as it is now.
+			id = "notify",
+			label = notify_label(form),
+			hint = if form.quiet_ok
+				then "A run that reports something sends a notification with its summary. Quiet runs stay silent."
+				else "Each finished run sends a notification with its summary. Turn on Quiet when nothing to report to hear only about runs that report something.",
+			changed = form.notify_results,
+			defaultLabel = "Off",
+			control = { k = "switch", on = form.notify_results },
 		},
 	}
 	return {
 		{ id = "job", title = "Job", rows = job_rows },
 		{ id = "safety", title = "Safety", rows = safety_rows },
 		{ id = "state", title = nil, rows = state_rows },
+		{ id = "results", title = "Results", rows = results_rows },
 	}
 end
 
@@ -1231,6 +1256,8 @@ local function switch_get(form: Form, row: string): boolean
 		return form.enabled
 	elseif row == "quiet" then
 		return form.quiet_ok
+	elseif row == "notify" then
+		return form.notify_results
 	elseif row == "untrusted" then
 		return form.untrusted
 	elseif row == "c_commits" then
@@ -1252,6 +1279,8 @@ local function switch_set(state: State, row: string, on: boolean)
 		form.enabled = on
 	elseif row == "quiet" then
 		form.quiet_ok = on
+	elseif row == "notify" then
+		form.notify_results = on
 	elseif row == "untrusted" then
 		form.untrusted = on
 		form.touched.untrusted = true
@@ -1392,6 +1421,12 @@ local function choice_values(state: State, row: string): { string }
 		end
 	end
 	return {}
+end
+
+-- Whether `row` shows as changed from its default (its Reset applies).
+local function is_changed(state: State, row: string): boolean
+	local r = P.find(F.sections(state), row)
+	return r ~= nil and r.changed == true
 end
 
 local function reset_row(state: State, row: string)
@@ -1633,7 +1668,7 @@ local function saved_seed(job_id: string): Seed?
 		return nil
 	end
 	local sched: any = job.schedule
-	return {
+	local seed: Seed = {
 		name = job.name,
 		prompt = jobs.prompt(job_id) or "",
 		when = if type(sched) == "table" and type(sched.input) == "string" then sched.input else "manual",
@@ -1642,6 +1677,7 @@ local function saved_seed(job_id: string): Seed?
 		enabled = job.enabled ~= false,
 		only_when = conditions.to_input(job.conditions),
 		quiet_ok = job.quiet_ok == true,
+		notify_results = job.notify_results == true,
 		catch_up = job.catch_up,
 		approval = job.approval,
 		stop_s = job.max_runtime_s,
@@ -1649,6 +1685,7 @@ local function saved_seed(job_id: string): Seed?
 		max_cost = if type(job.max_cost) == "number" then job.max_cost else nil,
 		untrusted_project = job.untrusted_project == true,
 	}
+	return seed
 end
 
 -- The snapshot_of keys whose values differ between `a` and `b`.
@@ -1673,6 +1710,7 @@ local SAVE_FIELDS: { [string]: { string } } = {
 	stop_s = { "max_runtime_s" },
 	enabled = { "enabled" },
 	quiet_ok = { "quiet_ok" },
+	notify_results = { "notify_results" },
 	max_cost = { "max_cost" },
 	untrusted = { "untrusted_project" },
 }
@@ -1720,7 +1758,7 @@ end
 local function commit(state: State, form: Form, run_now: boolean, acks: { [string]: string })
 	local input = F.input(form)
 	input.check_acks = acks
-	local prompt: string? = form.prompt.text
+	local prompt = form.prompt.text
 	local now = C.now()
 	local was_empty = #jobs.list() == 0
 	local job: any, errs: any
@@ -1737,12 +1775,9 @@ local function commit(state: State, form: Form, run_now: boolean, acks: { [strin
 			local part: any = input
 			part.only_when, part.check_acks = full.only_when, acks
 		end
-		if not mine.prompt then
-			prompt = nil
-		end
 		-- Before saving: a manager save makes the user the job's last changer.
 		local pending = elsewhere_note(edit_id, theirs, mine)
-		job, errs = jobs.update(edit_id, input, prompt, now)
+		job, errs = jobs.update(edit_id, input, if mine.prompt then prompt else nil, now)
 		if job ~= nil then
 			note = pending
 		end
@@ -1813,7 +1848,7 @@ function F.save(state: State, run_now: boolean)
 	form.busy = true
 	check_folder(state, function(ok)
 		local fm = state.form
-		if fm ~= form then
+		if fm == nil or fm ~= form then
 			return
 		end
 		if not ok then
@@ -1830,7 +1865,9 @@ end
 
 -- Opening ------------------------------------------------------------------------------------------------
 
-local function start(state: State, form: Form, keep_focus: boolean?)
+-- A job without a name opens with Name focused, not edited, so no card covers the page and ↑↓ move between rows;
+-- typing starts its edit (key_inner).
+local function start(state: State, form: Form)
 	form.return_to = if state.mode == "detail" and state.detail ~= nil then state.detail.job_id else nil
 	state.form = form
 	state.mode = "form"
@@ -1839,10 +1876,6 @@ local function start(state: State, form: Form, keep_focus: boolean?)
 	F.refresh_roles(state)
 	F.refresh_branches(state)
 	check_folder(state, nil)
-	-- A job without a name opens ready to type it.
-	if form.focus == "name" and not keep_focus then
-		start_edit(state, "name")
-	end
 end
 
 -- A new job; `seed` pre-fills it (Folder from the focused pane, examples, duplicates).
@@ -1895,6 +1928,9 @@ local function apply_changes(seed: Seed, changes: { [string]: any })
 	if type(changes.quiet_ok) == "boolean" then
 		seed.quiet_ok = changes.quiet_ok
 	end
+	if type(changes.notify_results) == "boolean" then
+		seed.notify_results = changes.notify_results
+	end
 	-- a number sets the spend cap, false (or 0) clears it
 	if type(changes.max_cost) == "number" and changes.max_cost > 0 then
 		seed.max_cost = changes.max_cost
@@ -1917,7 +1953,7 @@ end
 function F.open_draft(state: State, fields: { [string]: any }, title: string?)
 	local seed: Seed = {}
 	apply_changes(seed, fields)
-	start(state, F.new(seed, nil, title or "New job"), true)
+	start(state, F.new(seed, nil, title or "New job"))
 end
 
 -- The form row each snapshot_of field is edited on, in form order: the first one that differs from the saved job
@@ -1936,6 +1972,7 @@ local CHANGE_ROWS: { { string } } = {
 	{ "untrusted", "untrusted" },
 	{ "enabled", "active" },
 	{ "quiet_ok", "quiet" },
+	{ "notify_results", "notify" },
 }
 
 local function first_changed(form: Form): string?
@@ -1974,7 +2011,7 @@ function F.open_edit(state: State, job_id: string, changes: { [string]: any }?)
 	local js: any = jobs.state(job_id)
 	form.was_done = type(js) == "table" and js.done == true
 	-- A filled-in change shows as a value, not as an open editor.
-	start(state, form, changes ~= nil)
+	start(state, form)
 end
 
 -- Each text field's caret, by row.
@@ -2023,6 +2060,7 @@ function F.snapshot(form: Form): { [string]: any }
 		c_ask_prompt = form.c_ask_prompt.text,
 		c_ask_role = form.c_ask_role,
 		quiet_ok = form.quiet_ok,
+		notify_results = form.notify_results,
 		max_cost = form.max_cost or 0,
 		untrusted = form.untrusted,
 		window_s = form.catch_up_window_s,
@@ -2086,6 +2124,7 @@ function F.restore(state: State, saved: any): boolean
 		role = str(s.role),
 		enabled = if type(s.enabled) == "boolean" then s.enabled else nil,
 		quiet_ok = if type(s.quiet_ok) == "boolean" then s.quiet_ok else nil,
+		notify_results = if type(s.notify_results) == "boolean" then s.notify_results else nil,
 		catch_up = str(s.catch_up),
 		approval = str(s.approval),
 		stop_s = if type(s.stop_s) == "number" then s.stop_s else nil,
@@ -2183,11 +2222,16 @@ end
 
 -- View -------------------------------------------------------------------------------------------------------
 
+-- Under this many columns the dock's buttons drop their keycaps (and Save & run now its "now").
+local NARROW_COLS = 70
+
+-- The key row under the dock's buttons names only keys nothing else on screen shows: the edit card carries Done,
+-- Revert and its own keys, and wide buttons carry theirs. "" draws no row.
 local function base_hints(cols: number, editing: string?): string
-	if editing == "prompt" then
-		return if cols < 56 then "^⏎ done · esc revert" else "⏎ newline · ^⏎ done · ⇥ next · esc revert"
-	elseif editing ~= nil then
-		return if cols < 56 then "⏎ done · ^⏎ save" else "⏎ done · ^⏎ save · esc revert"
+	if editing ~= nil then
+		return if cols < NARROW_COLS and editing ~= "prompt" then "^⏎ save" else ""
+	elseif cols >= NARROW_COLS then
+		return "↑↓ move · ←→ change · ⏎ edit"
 	elseif cols < 56 then
 		return "^⏎ save · esc cancel"
 	end
@@ -2197,7 +2241,8 @@ end
 function F.hints(cols: number, editing: string?, page: string?): string
 	local text = base_hints(cols, editing)
 	if page == "only_when" and editing == nil then
-		text = (string.gsub(text, "esc cancel$", "esc back to Job"))
+		-- Esc goes back to Job here, not what the Cancel button's esc says.
+		text = if string.find(text, "esc cancel$") ~= nil then (string.gsub(text, "esc cancel$", "esc back to Job")) else text .. " · esc back to Job"
 	end
 	return text
 end
@@ -2226,7 +2271,7 @@ function F.view(state: State): (Node, Node)
 		lead = if form.page == "only_when"
 			then "All enabled conditions must pass. A no skips the due run and records it in history without notifying you. Run now asks before ignoring a condition."
 			elseif form.id ~= nil then "Change this job. Saved changes apply from its next run."
-			else "Run an omp agent on a schedule.",
+			else "Run an agent on a schedule.",
 		pages = C.arr({
 			{ id = "job", label = "Job", icon = "timer" },
 			{ id = "only_when", label = "Only when", icon = "funnel" },
@@ -2245,7 +2290,7 @@ function F.view(state: State): (Node, Node)
 			table.insert(children, C.field_card(state, "editor", {
 				ui.span("Prompt", "strong"),
 				ui.span("  Markdown. Sent to the agent as an attached file.", "muted"),
-			}, ef, {
+			} :: Spans, ef, {
 				maxLines = 14,
 				placeholder = "What should the agent do? Say what to do if something is unclear.",
 			}, { done = "Done", done_keys = { "ctrl", "enter" }, revert = "Revert", keys = "⏎ newline · ⇥ next", low = low }))
@@ -2253,8 +2298,8 @@ function F.view(state: State): (Node, Node)
 			-- The row's own label, hint (or problem) and field look.
 			local row = P.find(sections, e.row)
 			local c: { [string]: any } = if row ~= nil then row.control else {}
-			local title: Spans = { ui.span(ROW_LABEL[e.row] or e.row, "strong") }
-			local note = if row ~= nil then row.warning or row.hint else nil
+			local title: { Span | string } = { ui.span(if row ~= nil then row.label else e.row, "strong") }
+			local note: string? = if row ~= nil then row.warning or row.hint else nil
 			if note ~= nil and note ~= "" then
 				table.insert(title, ui.span("  " .. note, if row ~= nil and row.warning ~= nil then "warning" else "muted"))
 			end
@@ -2268,7 +2313,7 @@ function F.view(state: State): (Node, Node)
 
 	-- Dock: status line, badges, hints.
 	local failing_rows = failing(state, errs)
-	local status: Spans
+	local status: { Span | string }? = nil
 	local discard = form.esc_at ~= nil and tern.now() - form.esc_at < 3000
 	if state.notice ~= nil and tern.now() - state.notice_at < 6000 then
 		status = { ui.span(state.notice, "warning") }
@@ -2280,21 +2325,32 @@ function F.view(state: State): (Node, Node)
 			table.insert(names, ROW_LABEL[row])
 		end
 		status = { ui.span("Fix: " .. table.concat(names, ", "), "warning") }
-	else
-		status = { ui.span("Save & run now uses these settings. If an Only when condition says no, you’ll be asked first. It can change files.", "muted") }
 	end
 	local blocked = next(errs) ~= nil
-	local narrow = cx.cols < 70
+	local narrow = cx.cols < NARROW_COLS
+	-- Buttons never take focus, so Save & run now's caveat is its tooltip rather than a permanent dock line.
+	local run_label = if narrow then "Save & run" else "Save & run now"
 	local acts: { Node } = {
 		C.action_button("Save", if narrow then {} else { "ctrl", "enter" }, if blocked then "default" else "primary", "save", "save"),
-		C.action_button(if narrow then "Run" else "Save & run now", if narrow then {} else { "ctrl", "shift", "enter" }, "default", "save_run", "save_run"),
+		ui.button(run_label, {
+			key = "save_run",
+			keys = if narrow then nil else { "ctrl", "shift", "enter" },
+			variant = "default",
+			title = run_label .. " uses these settings. If an Only when condition says no, you’ll be asked first. It can change files.",
+			actions = { click = "save_run" },
+		}),
 		C.action_button("Cancel", if narrow then {} else { "esc" }, "quiet", "cancel", "cancel"),
 	}
-	local dock = C.with(ui.col({
-		C.text(status, "status"),
-		C.with(ui.row(acts), { key = "acts" }),
-		C.text({ ui.span(F.hints(cx.cols, if e ~= nil then e.row else nil, form.page), "muted") }, "hints"),
-	}), { role = "tas.form-dock" })
+	local lines: { Node } = {}
+	if status ~= nil then
+		table.insert(lines, C.text(status :: Spans, "status"))
+	end
+	table.insert(lines, C.with(ui.row(acts), { key = "acts" }))
+	local hints = F.hints(cx.cols, if e ~= nil then e.row else nil, form.page)
+	if hints ~= "" then
+		table.insert(lines, C.text({ ui.span(hints, "muted") } :: Spans, "hints"))
+	end
+	local dock = C.with(ui.col(lines), { role = "tas.form-dock" })
 	return main, dock
 end
 
@@ -2342,6 +2398,11 @@ local function key_text(state: State, k: Key): boolean
 	elseif name == "tab" then
 		stop_edit(state, false)
 		set_focus(state, P.move(F.sections(state), e.row, if k.shift then -1 else 1) or e.row)
+		return true
+	elseif (name == "up" or name == "down") and not multi and not (k.shift or k.ctrl or k.meta or k.alt) then
+		-- A one-line field has no lines to move through: ↑↓ keep the text and move between rows, as ⇥ does.
+		stop_edit(state, false)
+		set_focus(state, P.move(F.sections(state), e.row, if name == "up" then -1 else 1) or e.row)
 		return true
 	elseif name == "p" and k.ctrl and e.row == "when" then
 		stop_edit(state, false)
@@ -2582,7 +2643,14 @@ local function key_inner(state: State, k: Key): boolean?
 		return false
 	elseif name == "enter" or name == "space" then
 		return activate(state, row)
-	elseif name == "R" or (name == "r" and k.shift) then
+	end
+	local reset_key = name == "R" or (name == "r" and k.shift)
+	-- Typing on a focused text row opens its edit with that character, so a New job's Name takes typing at once.
+	-- R stays Reset on a changed row.
+	if TEXT_ROWS[row] and k.text ~= nil and k.text ~= "" and not (reset_key and is_changed(state, row)) then
+		start_edit(state, row)
+		return key_text(state, k)
+	elseif reset_key then
 		reset_row(state, row)
 		return true
 	end

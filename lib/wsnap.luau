@@ -245,7 +245,7 @@ local function sync_entry(cx: WindowCx, e: Entry, cb: (boolean, WindowCx?) -> ()
 	end
 	e.busy = true
 	local host = e.info.id
-	local opts = { timeout_ms = SYNC_TIMEOUT_MS, no_retry = true }
+	local opts: link.Opts = { timeout_ms = SYNC_TIMEOUT_MS, no_retry = true }
 	local function done(changed: boolean, rcx: WindowCx?)
 		e.busy = false
 		cb(changed, rcx)

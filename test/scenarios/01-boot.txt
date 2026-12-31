@@ -5,7 +5,7 @@ run "sleep 1" done
 size 1280 1400
 plugins run plugin.tern-agent-scheduler.open-manager
 expect-node "[data-surface='plugin.tern-agent-scheduler.manager']"
-plugins expect "Run an omp agent on a schedule."
+plugins expect "Run an agent on a schedule."
 shot manager-empty
 key ","
 # `plugins expect` can't read sheets, so Setup is checked by its rows. The hermetic run has no omp.

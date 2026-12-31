@@ -7,17 +7,42 @@ local ledger = require("./ledger")
 local H = require("./mgr_history")
 local ui = tern.ui
 local T = {}
+type Obj = C.Obj
+type Row = C.Row
 local TERMINAL = { finished = true, failed = true, timed_out = true, blocked = true, skipped = true, missed = true, cancelled = true }
-local GLYPH = { finished = "✓", failed = "✗", timed_out = "✗", blocked = "✗", skipped = "↷", missed = "◌", cancelled = "■" }
+-- The one time a result is placed, shown and counted by: when it ended (a run that never started has only its slot).
+function T.result_at(r: any): number
+	return r.ended or r.slot or r.started or r.created or 0
+end
 function T.clear(state: any)
 	H.clear(C.now())
 	state.looked_at = C.now()
 	state.history_baseline = nil
 	state.seen_results = {}
-	C.notice(state, "All results marked seen.")
+	state.visited = {}
+	C.notice(state, "All results marked seen.", "muted")
+end
+-- The user acted in the manager, so the results it has shown count as seen: the next visit starts after them (and
+-- the status line stops counting them). This visit's rows keep their places and edges; under "Stay until marked
+-- seen" only Mark all seen does this.
+function T.looked(state: any)
+	state.touched = true
+	local at = state.shown_at
+	if at ~= nil and at ~= state.cleared_at and jobs.settings().manager_results ~= "stay" then
+		state.cleared_at = at
+		H.clear(at)
+	end
+end
+-- The manager is closing: what the user was shown and acted on counts as seen. A manager closed without a key or a
+-- click (Tern quitting with it in a background tab) leaves its results new for next time.
+function T.leave(state: any)
+	if state.touched then
+		T.looked(state)
+	end
 end
 function T.model(state: any, model: any, frame_now: number?): any
-	local results, nexts, bottom, live = {}, {}, {}, {}
+	-- Every results row has a job and a run.
+	local results: { Row }, nexts: { Row }, bottom: { Row }, live: { Row } = {}, {}, {}, {}
 	local since = state.looked_at or jobs.settings().last_looked or 0
 	local busy = {}
 	for _, sec in model.sections do
@@ -34,7 +59,7 @@ function T.model(state: any, model: any, frame_now: number?): any
 		end
 	end
 	state.history_baseline = state.history_baseline or {}
-	local counts, total = {}, 0
+	local counts: { [string]: { [string]: number } }, total = {}, 0
 	for _, j in jobs.list() do
 		local h = H.ensure(j.id)
 		local base = state.history_baseline[j.id]
@@ -43,7 +68,7 @@ function T.model(state: any, model: any, frame_now: number?): any
 			for k, n in h.totals do base[k] = n - (h.pending[k] or 0) end
 			state.history_baseline[j.id] = base
 		end
-		local c = {}
+		local c: { [string]: number } = {}
 		for k, n in h.totals do c[k] = math.max(0, n - (base[k] or 0)) end
 		counts[j.id] = c
 		total += c.total
@@ -53,19 +78,19 @@ function T.model(state: any, model: any, frame_now: number?): any
 			end
 		end
 	end
-	table.sort(results, function(a, b)
-		local x, y = a.run.ended or a.run.slot or 0, b.run.ended or b.run.slot or 0
+	table.sort(results, function(a: Row, b: Row)
+		local x: number, y: number = T.result_at(a.run), T.result_at(b.run)
 		return if x == y then a.key < b.key else x < y
 	end)
 	if total > 8 then
 		-- Failures keep their own rows (pinned above). Each other job folds into one summary row whose
 		-- "latest" names its newest result that isn't pinned, so a failure is never shown twice.
-		local folded, latest, singles = {}, {}, {}
+		local folded: { Row }, latest: { [string]: Row }, singles: { Row } = {}, {}, {}
 		for _, row in results do
 			if H.failed(row.run) then
 				table.insert(folded, row)
 			else
-				latest[row.job.id] = row
+				latest[(row.job :: Obj).id] = row
 			end
 		end
 		for _, j in jobs.list() do
@@ -75,24 +100,35 @@ function T.model(state: any, model: any, frame_now: number?): any
 				-- One new run: show it as itself; a summary of one reads oddly.
 				table.insert(singles, r)
 			elseif c.total > 1 then
-				local parts = {}
+				local parts: { string } = {}
 				local function add(n: number?, word: string)
-					if (n or 0) > 0 then table.insert(parts, string.format("%d %s", n, word)) end
+					if n ~= nil and n > 0 then table.insert(parts, string.format("%d %s", n, word)) end
 				end
 				add(c.ok, "finished")
 				add(c.skipped, "skipped")
 				add(c.missed, "missed")
 				add(c.failed, "failed, shown above")
 				local text = string.format("%d %s since %s: %s", c.total, if c.total == 1 then "run" else "runs", if since > 0 then timefmt.date("%a", since) else "your first visit", table.concat(parts, ", "))
-				if r then text ..= " · latest “" .. tostring(r.run.summary or r.run.reason or r.run.state) .. "”" end
+				if r then
+					local rr = r.run :: Obj
+					text ..= " · latest “" .. tostring(rr.summary or rr.reason or rr.state) .. "”"
+				end
 				table.insert(folded, { sec = "results", key = j.id, id = C.item_id("results", j.id), kind = "result", job = j, run = if r then r.run else {}, js = jobs.state(j.id), error = text })
 			end
 		end
 		for _, r in singles do table.insert(folded, r) end
 		results = folded
+	else
+		-- Failures lead the results at every count, each group still in time order toward now.
+		local pinned: { Row }, rest: { Row } = {}, {}
+		for _, row in results do
+			table.insert(if H.failed(row.run) then pinned else rest, row)
+		end
+		for _, row in rest do table.insert(pinned, row) end
+		results = pinned
 	end
 	model.sections, model.flat, model.by_id = {}, {}, {}
-	local function section(id, title, rows)
+	local function section(id: string, title: string, rows: { Row })
 		local sec = { id = id, title = title, rows = rows, collapsed = false, count = #rows }
 		table.insert(model.sections, sec)
 		for _, row in rows do
@@ -100,7 +136,7 @@ function T.model(state: any, model: any, frame_now: number?): any
 			table.insert(model.flat, row); model.by_id[row.id] = row
 		end
 	end
-	local needs, running = {}, {}
+	local needs: { Row }, running: { Row } = {}, {}
 	for _, r in live do table.insert(if r.sec == "needs" then needs else running, r) end
 	local now_at = frame_now or C.now()
 	model.unseen = #results > 0
@@ -120,41 +156,51 @@ function T.model(state: any, model: any, frame_now: number?): any
 	if #results > 0 or #live > 0 then section("now", "now · " .. timefmt.date("%H:%M", now_at), {}) end
 	if #needs > 0 then section("needs", "Needs you", needs) end
 	if #running > 0 then section("running", "Running", running) end
-	if #nexts > 0 then section("upcoming", "Next runs", nexts) end
+	if #nexts > 0 then section("upcoming", if jobs.paused_all() then "Paused: would run next" else "Next runs", nexts) end
 	if #bottom > 0 then section("rest", "Paused & needs fixing", bottom) end
 	return model
 end
-function T.result(state: any, row: any): Node
+-- A result row. Its edge marks it new until the user has selected it and moved on (or, under "Stay until marked
+-- seen", until Mark all seen); `picked` is whether it is the selected row now.
+function T.result(state: any, row: any, picked: boolean?, frame_now: number?): Node
 	local r = row.run
 	local seen = state.seen_results or {}
 	state.seen_results = seen
-	local stamp = row.key .. ":" .. tostring(r.ended or r.slot or 0)
+	local at = T.result_at(r)
+	local stamp = row.key .. ":" .. tostring(at)
+	local visited = state.visited or {}
+	state.visited = visited
+	if picked then
+		visited[stamp] = true
+	elseif visited[stamp] and jobs.settings().manager_results ~= "stay" then
+		seen[stamp] = true
+	end
+	if at > (state.shown_at or 0) then state.shown_at = at end
 	local fresh = not seen[stamp]
+	local look = C.state_look(C.run_kind(r))
 	local bad = H.failed(r)
+	local word_tone = if look.tone == "neutral" then "muted" else look.tone
 	local text = row.error or tostring(r.summary or r.reason or r.state or "No result recorded")
 	text = string.match(text, "^[^\r\n]*") or text
-	local status = if r.outcome_flag == "quiet" then "quiet" else string.gsub(r.state or "finished", "_", " ")
-	local time = if row.error then "" else timefmt.date("%a %H:%M", r.started or r.created or r.slot or C.now()) .. "  "
-	local node = ui.node("item", { key = row.key, role = if fresh then (if bad then "tas.new-failed" else "tas.new") else "tas.seen",
-		label = { ui.span(time, "mono"), ui.span((GLYPH[r.state] or "·") .. " " .. row.job.name, "strong"), ui.span(" · " .. status, if bad then "error" else "muted") },
-		detail = { ui.span(text, if bad then "error" else "muted") },
-		value = if not row.error and r.started and r.ended then { ui.span(C.duration_text(r.ended - r.started) .. " · " .. C.cost_text(r.cost), "mono") } else nil })
-	-- Tern has no block visibility/closed event. A host timer is the documented fallback.
-	-- Never clear while a form/sheet covers the list; fresh outcomes get their own timer.
-	state.seen_pending = state.seen_pending or {}
-	if fresh and not state.seen_pending[stamp] and state.sheet == nil and jobs.settings().manager_results ~= "stay" then
-		state.seen_pending[stamp] = true
-		local checkpoint = C.now()
-		tern.timer(3000, function()
-			state.seen_pending[stamp] = nil
-			if state.mode ~= "list" or state.sheet ~= nil or jobs.settings().manager_results == "stay" then return end
-			if state.unmounted then return end
-			seen[stamp] = true
-			-- Keep this visit's rows in place; the next visit starts from this checkpoint.
-			H.clear(checkpoint)
-			C.render(state)
-		end)
+	local label: { Span | string } = {}
+	if not row.error then
+		-- The day and the time are separate spans so a phone-width viewer can drop the day (manager.css).
+		local when = C.when_text(at, frame_now or C.now())
+		local hm = timefmt.date("%H:%M", at)
+		local day = string.sub(when, 1, #when - #hm)
+		if day ~= "" then table.insert(label, ui.span(day, "muted mono")) end
+		table.insert(label, ui.span(hm .. "  ", "mono"))
 	end
-	return node
+	table.insert(label, ui.span(look.glyph .. " " .. row.job.name, "strong"))
+	table.insert(label, ui.span(" · " .. look.word, word_tone))
+	-- The duration is its own span (with its separator) so a phone-width viewer can drop it and keep the cost.
+	local value: { Span | string }? = nil
+	if not row.error and r.started and r.ended then
+		value = { ui.span(C.duration_text(r.ended - r.started) .. " · ", "muted mono"), ui.span(C.cost_text(r.cost), "mono") }
+	end
+	return ui.node("item", { key = row.key, role = if fresh then (if bad then "tas.new-failed" else "tas.new") else "tas.seen",
+		label = label,
+		detail = { ui.span(text, if bad then "error" else "muted") },
+		value = value })
 end
 return T

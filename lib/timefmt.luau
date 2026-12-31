@@ -28,4 +28,9 @@ function timefmt.date(pattern: string, at: number?): string
 	return os.date(display, stamp) :: string
 end
 
+-- A concrete day and time, "Fri 1 Jan 09:00": the day of the month without a leading zero.
+function timefmt.stamp(at: number): string
+	return (string.gsub(timefmt.date("%a %d %b %H:%M", at), "^(%a+) 0", "%1 "))
+end
+
 return timefmt

@@ -14,6 +14,7 @@ export type JobInput = {
 	only_when: conditions.Input?,
 	check_acks: { [string]: string }?,
 	quiet_ok: boolean?,
+	notify_results: boolean?, -- notify when a finished run has something to report
 	role: string?,
 	cwd: string?,
 	approval: string?,
@@ -40,11 +41,14 @@ export type Ctx = {
 }
 
 local MIN_INTERVAL_COPY = "Agent runs shorter than 5 minutes apart tend to overlap. Use every 5m or more."
-local HOME_COPY = "omp may work in a temporary folder instead of your home folder. Pick a project folder for predictable results."
+-- Also the form's warning on a Folder row that is the home folder.
+local HOME_COPY = "The agent may work in a temporary folder instead of your home folder. Pick a project folder for predictable results."
+validate.HOME_COPY = HOME_COPY
 local UNSAFE_COPY = "Folder names can't contain control characters (like a newline)."
 local RUNTIME_COPY = "Use a time like 45m or 2h (up to 8h)."
 local COST_COPY = "Use a spend cap from $0.01 to $1000."
 local TRUST_COPY = "untrusted_project must be true or false."
+local NOTIFY_COPY = "Invalid notify setting."
 -- The spend cap's range, in USD.
 validate.MAX_COST_MIN = 0.01
 validate.MAX_COST_MAX = 1000
@@ -68,7 +72,7 @@ function validate.slug(name: string): string
 end
 
 -- A script_create `source`: 1..24 letters, digits, - or _; else nil.
-function validate.source(v: any): string?
+function validate.source(v: unknown): string?
 	if type(v) == "string" and #v >= 1 and #v <= 24 and v:match("^[%w_%-]+$") then
 		return v
 	end
@@ -182,7 +186,7 @@ local function int_in(v: any, lo: number, hi: number): number?
 end
 
 -- Returns ok, errors_by_field, normalized partial job (only the supplied fields; `schedule` is the record).
-function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string }, any?)
+function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string }, { [string]: any }?)
 	local errs: { [string]: string } = {}
 	local out: { [string]: any } = {}
 	local creating = ctx.creating == true
@@ -201,7 +205,7 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 			local lower, slug = name:lower(), validate.slug(name)
 			for _, j in ipairs(ctx.jobs) do
 				if j.id ~= ctx.self_id and type(j.name) == "string" then
-					local jl = j.name:lower()
+					local jl = string.lower(j.name)
 					if jl == lower or (slug ~= "" and validate.slug(j.name) == slug) then
 						errs.name = string.format("A job named “%s” already exists. Pick another name.", j.name)
 						break
@@ -292,6 +296,13 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 	end
 	if fields.quiet_ok ~= nil then
 		out.quiet_ok = fields.quiet_ok == true
+	end
+	if fields.notify_results ~= nil then
+		if type(fields.notify_results) == "boolean" then
+			out.notify_results = fields.notify_results
+		else
+			errs.notify_results = NOTIFY_COPY
+		end
 	end
 
 	-- role
@@ -535,7 +546,7 @@ function validate.stored(job: any): string?
 			end
 		end
 	end
-	if type(job.id) ~= "string" or not job.id:match("^j_[a-z0-9]+$") or #job.id ~= 10 then
+	if type(job.id) ~= "string" or not string.match(job.id, "^j_[a-z0-9]+$") or #job.id ~= 10 then
 		return "Invalid job id."
 	end
 	if type(job.name) ~= "string" or trim(job.name) == "" or #job.name > const.NAME_MAX * 4 then
@@ -543,11 +554,18 @@ function validate.stored(job: any): string?
 	end
 	local s = job.schedule
 	if type(s) ~= "table" or not KINDS[s.kind] then
-		return "Missing or invalid schedule."
+		-- Quote what the user wrote; the manager's line for the row says what to do next.
+		if type(s) == "table" and type(s.input) == "string" and trim(s.input) ~= "" then
+			return string.format("“%s” isn't a schedule Agent Scheduler can read.", trim(s.input))
+		end
+		return "It has no schedule Agent Scheduler can read."
 	end
 	if s.kind == "cron" then
 		if type(s.expr) ~= "string" or cron.parse(s.expr) == nil then
-			return "The cron expression can't be read."
+			if type(s.expr) == "string" and trim(s.expr) ~= "" then
+				return string.format("“%s” isn't a cron schedule Agent Scheduler can read.", trim(s.expr))
+			end
+			return "Its cron schedule is empty."
 		end
 	elseif s.kind == "interval" then
 		if type(s.secs) ~= "number" or s.secs < 300 or s.secs > 86400 or type(s.anchor_at) ~= "number" then
@@ -558,7 +576,7 @@ function validate.stored(job: any): string?
 			return "The one-time schedule is invalid."
 		end
 	end
-	if type(job.role) ~= "string" or not job.role:match("^[%w_%-]+$") then
+	if type(job.role) ~= "string" or not string.match(job.role, "^[%w_%-]+$") then
 		return "Missing or invalid role."
 	end
 	if type(job.cwd) ~= "string" or job.cwd == "" or #job.cwd > 1024 then
@@ -584,6 +602,9 @@ function validate.stored(job: any): string?
 	end
 	if job.quiet_ok ~= nil and type(job.quiet_ok) ~= "boolean" then
 		return "Invalid quiet setting."
+	end
+	if job.notify_results ~= nil and type(job.notify_results) ~= "boolean" then
+		return NOTIFY_COPY
 	end
 	if job.max_cost ~= nil and (type(job.max_cost) ~= "number" or job.max_cost < validate.MAX_COST_MIN or job.max_cost > validate.MAX_COST_MAX) then
 		return "Invalid spend cap."

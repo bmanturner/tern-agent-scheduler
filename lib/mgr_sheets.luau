@@ -330,7 +330,7 @@ end
 -- Small dialogs ------------------------------------------------------------------------------------------
 
 -- A modal dialog; `foot` (keyed `foot`) is drawn in the overlay's footer bar. A press on the backdrop sends `outside`.
-local function dialog(head: string, size: string, icon: string, body: { Node }, foot: Node, meta: string?, outside: string?): Node
+local function dialog(head: string | Spans, size: string, icon: string?, body: { Node }, foot: Node, meta: string?, outside: string?): Node
 	table.insert(body, C.with(foot, { key = "foot" }))
 	return ui.node("overlay", {
 		key = "dialog",
@@ -365,22 +365,26 @@ local function run_name(run_id: string?): string
 end
 
 local function confirm_stop_node(state: State, sheet: Sheet): Node
-	return dialog("Stop " .. run_name(sheet.run_id) .. "?", "sm", "stop", {
-		C.text({ ui.span("This closes the run's terminal. Its record stays, and Open run can resume the session.", "muted") }, "body"),
+	-- The design's filled ■ stopped mark in the error tone, not the kit's outline stop icon (it reads as a checkbox).
+	-- Its confirm key is the dock's Stop key (x again), as Delete's is d d.
+	local stop_keys = K.caps("manager-stop")
+	local head = "Stop " .. run_name(sheet.run_id) .. "?"
+	return C.with(dialog({ ui.span("■ ", "error"), head } :: Spans, "sm", nil, {
+		C.text({ ui.span("This closes the run's terminal. Its record stays, and Open run can resume the session.", "muted") } :: Spans, "body"),
 	}, foot_row({
 		C.action_button("Keep", { "esc" }, "quiet", "stop_no", "no"),
-		C.action_button("Stop run", { "y" }, "danger", "stop_yes", "yes"),
-	}))
+		C.action_button("Stop run", if #stop_keys > 0 then stop_keys else { "y" }, "danger", "stop_yes", "yes"),
+	})), { aria = head })
 end
 
 local function first_run_node(_state: State, _sheet: Sheet): Node
 	return dialog("Run it now and watch?", "md", "play", {
 		C.text({
 			ui.span(
-				"The first run shows you any permission prompts, so later runs go smoothly. It opens the run's terminal (an omp session) and takes you there; if it stops to ask, answer in that terminal.",
+				"The first run shows you any permission prompts, so later runs go smoothly. It opens the run's terminal (an agent session) and takes you there; if it stops to ask, answer in that terminal.",
 				"muted"
 			),
-		}, "body"),
+		} :: Spans, "body"),
 	}, foot_row({
 		C.action_button("Not now", { "esc" }, "quiet", "first_no", "no"),
 		C.action_button("Run now", { "enter" }, "primary", "first_yes", "yes"),
@@ -389,8 +393,8 @@ end
 
 local function run_anyway_node(_state: State, sheet: Sheet): Node
 	return dialog("Run anyway?", "md", "warn", {
-		C.text({ ui.span("Not running: " .. tostring(sheet.text or "a condition said no") .. ".") }, "body"),
-		C.text({ ui.span("Run anyway runs it once now without checking its conditions.", "muted") }, "note"),
+		C.text({ ui.span("Not running: " .. tostring(sheet.text or "a condition said no") .. ".") } :: Spans, "body"),
+		C.text({ ui.span("Run anyway runs it once now without checking its conditions.", "muted") } :: Spans, "note"),
 	}, foot_row({
 		C.action_button("Cancel", { "esc" }, "quiet", "anyway_no", "no"),
 		C.action_button("Run anyway", { "enter" }, "primary", "anyway_yes", "yes"),
@@ -414,11 +418,11 @@ local function conditions_node(_state: State, sheet: Sheet): Node
 	local body: { Node } = {}
 	local v: any = sheet.verdict
 	if sheet.checking == true or v == nil then
-		table.insert(body, C.text({ ui.span("Checking…", "muted") }, "wait"))
+		table.insert(body, C.text({ ui.span("Checking…", "muted") } :: Spans, "wait"))
 	else
 		for i, r in v.results do
 			local g = RESULT_GLYPH[r.result] or RESULT_GLYPH.skip
-			table.insert(body, C.text({ ui.span(g[1] .. " ", g[2]), ui.span(tostring(r.label), "strong"), ui.span(" — " .. tostring(r.text), "muted") }, "res" .. i))
+			table.insert(body, C.text({ ui.span(g[1] .. " ", g[2]), ui.span(tostring(r.label), "strong"), ui.span(" — " .. tostring(r.text), "muted") } :: Spans, "res" .. i))
 			if type(r.context) == "string" and r.context ~= "" then
 				local n = 0
 				for line in string.gmatch(r.context, "[^\r\n]+") do
@@ -426,15 +430,15 @@ local function conditions_node(_state: State, sheet: Sheet): Node
 					if n > 6 then
 						break
 					end
-					table.insert(body, C.text({ ui.span("    " .. line, "muted") }, string.format("ctx%d_%d", i, n)))
+					table.insert(body, C.text({ ui.span("    " .. line, "muted") } :: Spans, string.format("ctx%d_%d", i, n)))
 				end
 			end
 		end
-		table.insert(body, C.text({ ui.span(if v.ok == true then "A run would start now." else "A run would not start now.", "strong") }, "summary"))
+		table.insert(body, C.text({ ui.span(if v.ok == true then "A run would start now." else "A run would not start now.", "strong") } :: Spans, "summary"))
 	end
 	local seen: { string } = if job ~= nil then cond_eval.seen_lines(job) else {}
 	for i, line in seen do
-		table.insert(body, C.text({ ui.span(line, "muted") }, "seen" .. i))
+		table.insert(body, C.text({ ui.span(line, "muted") } :: Spans, "seen" .. i))
 	end
 	local acts: { Node } = { C.action_button("Close", { "esc" }, "quiet", "cond_close", "close") }
 	if sheet.job_id ~= nil and #seen > 0 then
@@ -478,7 +482,7 @@ local function help_node(_state: State, _sheet: Sheet): Node
 			ui.el("p", { text = C.NO_WINDOW }),
 		}),
 	}, C.with(ui.row({
-		C.text({ ui.span("Most of these are also buttons under the list. Change the keys in Settings › Keyboard.", "muted") }, "note"),
+		C.text({ ui.span("Most of these are also buttons under the list. Change the keys in Settings › Keyboard.", "muted") } :: Spans, "note"),
 		C.action_button("Close", { "esc" }, "quiet", "help_close", "close"),
 	}), { role = "tas.help-foot" }), nil, "help_close")
 end
@@ -644,7 +648,7 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 	local def: { [string]: any } = if type(d) == "table" then d else {}
 	local placement: any = def.placement
 	local where = if type(placement) == "table" and placement.where == "tab" then "tab" else "session"
-	local warn = sheet.warnings or {}
+	local warn: { [string]: string } = sheet.warnings or {}
 	local window_s = if type(s.catchup_window_s) == "number" then s.catchup_window_s else const.CATCHUP_DEFAULT_S
 	local window_h = math.max(1, window_s // 3600)
 	local panes = if type(s.max_finished_panes) == "number" then s.max_finished_panes else const.MAX_FINISHED_PANES
@@ -751,7 +755,7 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 				with_default({
 					id = "manager_results",
 					label = "New results",
-					hint = "Fade after three seconds in the manager, or keep highlights until you mark all seen.",
+					hint = "Fade once you've selected a result or left the manager, or keep highlights until you mark all seen.",
 					control = {
 						k = "choice",
 						style = "menu",
@@ -812,7 +816,7 @@ local function settings_sections(state: State, sheet: Sheet): { P.Section }
 				with_default({
 					id = "max_finished_panes",
 					label = "Finished run tabs to keep",
-					hint = "Each finished run keeps an omp process open, roughly 100–500 MB. Tern closes the oldest tabs past this number; Open run reopens any of them.",
+					hint = "Each finished run keeps an agent process open, roughly 100–500 MB. Tern closes the oldest tabs past this number; Open run reopens any of them.",
 					warning = warn.max_finished_panes,
 					control = number_control(sheet, "max_finished_panes", panes),
 				}, panes, tostring(const.MAX_FINISHED_PANES)),
@@ -892,8 +896,8 @@ local function settings_page(state: State, sheet: Sheet): (Node, Node)
 			-- the row's label with its problem (or hint) above the field.
 			local row = P.find(sections, e.row)
 			local c: { [string]: any } = if row ~= nil then row.control else {}
-			local title: Spans = { ui.span(if row ~= nil then row.label else e.row, "strong") }
-			local note = if row ~= nil then row.warning or row.hint else nil
+			local title: { Span | string } = { ui.span(if row ~= nil then row.label else e.row, "strong") }
+			local note: string? = if row ~= nil then row.warning or row.hint else nil
 			if note ~= nil and note ~= "" then
 				table.insert(title, ui.span("  " .. note, if row ~= nil and row.warning ~= nil then "warning" else "muted"))
 			end
@@ -906,7 +910,9 @@ local function settings_page(state: State, sheet: Sheet): (Node, Node)
 		ui.node("prefs", {
 			key = "prefs",
 			role = "tas.settings",
-			title = "Agent Scheduler Settings",
+			-- The brand row fits "Agent Scheduler" on one line (the page title says Settings); its one-page nav list is
+			-- hidden by manager.css, since a nav with a single page navigates nowhere.
+			title = "Agent Scheduler",
 			pages = C.arr({ { id = "settings", label = "Settings", icon = "sliders" } }),
 			page = "settings",
 			sections = P.node_sections(sections),
@@ -915,7 +921,7 @@ local function settings_page(state: State, sheet: Sheet): (Node, Node)
 		}, children),
 	})
 	local dock = C.with(ui.col({
-		C.with(C.text({ ui.span(keys_legend(sheet), "muted") }, "keys"), { role = "tas.settings-keys" }),
+		C.with(C.text({ ui.span(keys_legend(sheet), "muted") } :: Spans, "keys"), { role = "tas.settings-keys" }),
 	}), { role = "tas.settings-dock" })
 	return main, dock
 end
@@ -938,8 +944,8 @@ local function apply_setting(state: State, sheet: Sheet, id: string, value: any)
 	else
 		patch = { [id] = math.floor(tonumber(value) or 0) }
 	end
-	local ok, err = jobs.set_settings(patch)
-	local warnings = sheet.warnings or {}
+	local ok, err = jobs.set_settings(patch :: { [string]: any }) -- the solver widens `patch` to its literals' types
+	local warnings: { [string]: string } = sheet.warnings or {}
 	sheet.warnings = warnings
 	if ok then
 		warnings[id] = nil
@@ -1015,7 +1021,7 @@ local function save_field(state: State, sheet: Sheet)
 	if limits ~= nil and draft ~= e.initial then
 		local n = if string.match(C.trim(draft), "^%d+$") ~= nil then tonumber(C.trim(draft)) else nil
 		if n == nil or n < limits[1] or n > limits[2] then
-			local warnings = sheet.warnings or {}
+			local warnings: { [string]: string } = sheet.warnings or {}
 			sheet.warnings = warnings
 			warnings[e.row] = string.format("Type a whole number from %d to %d.", limits[1], limits[2])
 			return
@@ -1023,7 +1029,9 @@ local function save_field(state: State, sheet: Sheet)
 		value = n
 	end
 	if draft == e.initial then
-		(sheet.warnings or {})[e.row] = nil
+		if sheet.warnings ~= nil then
+			sheet.warnings[e.row] = nil
+		end
 		close_editing(sheet)
 	elseif apply_setting(state, sheet, e.row, value) then
 		close_editing(sheet)
@@ -1033,8 +1041,8 @@ end
 -- Esc (or Cancel) in a text or number row's field: drops the draft and its problem.
 local function cancel_field(sheet: Sheet)
 	local e = sheet.editing
-	if e ~= nil then
-		(sheet.warnings or {})[e.row] = nil
+	if e ~= nil and sheet.warnings ~= nil then
+		sheet.warnings[e.row] = nil
 	end
 	close_editing(sheet)
 end
@@ -1287,7 +1295,9 @@ function S.key(state: State, k: Key): boolean?
 	elseif kind == "settings" then
 		return key_settings(state, sheet, k)
 	elseif kind == "confirm_stop" then
-		if name == "y" or name == "enter" then
+		-- x again confirms, as d d deletes (a rebound Stop key arrives here as x); y and Enter still do.
+		local stop = K.key_of("manager-stop")
+		if name == "y" or name == "enter" or (stop ~= nil and name == stop.name and not (k.ctrl or k.meta or k.alt)) then
 			do_stop(state, sheet)
 			return true
 		elseif name == "escape" or name == "n" then

@@ -3,13 +3,19 @@
    Every state drawn in colour also has a glyph or words in the view, since Tern has no Differentiate Without Color hook. */
 /* Kit-internal classes ("inner, may change") still targeted, each because no prop does the job:
    - .pf-search: prefs has no prop to drop its search, and neither page filters, so the box would be a dead control.
+   - Settings' .pf-groups: prefs has no prop to drop its nav list, and Settings is one page, so its one row goes nowhere.
    - catch_up .pf-pick: the kit ellipsizes a popup button's label; this policy value must stay readable on the narrow rail.
    - .sf-item-value (below): the kit caps an item's value at 40% and truncates it; run times must stay whole.
+   - .sf-item-label, .sf-item-detail (picked and phone rules, below): the kit draws the detail in --t3, too faint on the
+     selection wash, and keeps an item on one line; a phone's result row needs its summary on a second line.
+   - .sf-agent-g (below): the kit draws the same hollow ring for a run that needs you and a queued one.
+   - .sf-badge (Increase Contrast, below): the kit keeps badge text in its tone colour, under 4.5:1 at 11px.
    - .pf-row, .pf-ctl, .pf-seg, .pf-pop, .pf-pick, .pf-in (narrow, below): the kit keeps label and control side by side at
      every width, leaving a phone's label about 70px; the page has no prop to stack them.
    - .sf-prefs, .pf-editor (below): in a plugin block the kit's page grows with its document instead of filling the
      region, and its edit card always sits at the page's top, over the page's first rows. */
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.job-form'], [data-role='tas.settings']) .pf-search { display: none; }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.settings'] .pf-groups { display: none; }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.job-form'] [data-row='catch_up'] .pf-pick { white-space: normal; height: auto; }
 
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.split'] { align-items: flex-start; min-width: 0; }
@@ -25,6 +31,13 @@
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick'],
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick']:hover,
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-list .sf-item[data-mark='pick']:hover { background: var(--accent-tint-strong); box-shadow: inset 0 0 0 1px var(--accent-ring); }
+/* Quiet text on the selection wash steps up to --t2: --t3 measures about 4:1 on it in light themes. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick'] :is(.sf-item-detail, .sf-t-muted) { color: var(--t2); }
+/* A run that needs you gets the needs-you glyph in place of the kit's hollow ring, which a queued run also draws. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-agent[data-tone='warning'] .sf-agent-g > * { display: none; }
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-agent[data-tone='warning'] .sf-agent-g::before { content: '⚠'; color: var(--warn-ink); }
+/* The header's "⚠ 1 needs you" button reads in the needs-you tone, as its rows do. */
+.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.needs-count'] { color: var(--warn-ink); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-t-mono,
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-t-num,
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-elapsed { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--t2); }
@@ -50,8 +63,10 @@
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest-failed'] { padding: 10px 12px; border-radius: var(--r-ctl); border: 1px solid var(--l2); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest-failed'] { background: var(--bad-tint); border-color: var(--bad-border); }
 .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail-settings'] { background: var(--fill-2); padding: 12px; border-radius: var(--r-ctl); }
-.sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.failure-badge'] { align-self: flex-start; flex: none; }
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] .sf-row { flex-wrap: wrap; row-gap: 6px; }
+/* An armed Delete ("Delete nightly-tests?") is the one filled danger button: --bad-fill is the ground for #fff text. */
+.sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.delete-armed'] { background: var(--bad-fill); color: #fff; }
+.sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.delete-armed']:hover { background: var(--bad-fill-hover); }
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-actions'] { gap: 20px; align-items: center; }
 /* Job and global actions are the same buttons; the 20px gap and the "<job> · selected job" caption above the job group show their scope. A tray or a divider on one group read as a second theme, and a divider dangled when the dock wrapped. */
 .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-job'],
@@ -85,7 +100,9 @@
 @media (prefers-contrast: more) {
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick'],
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-mark='pick']:hover,
- .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-list .sf-item[data-mark='pick']:hover { box-shadow: inset 0 0 0 2px var(--accent); }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-list .sf-item[data-mark='pick']:hover { background: transparent; box-shadow: inset 0 0 0 2px var(--accent); }
+ /* Badge text in the primary text colour; the badge's tinted ground still carries its tone. */
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-badge { color: var(--t1); }
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] :is(.sf-item, [data-role='tas.soon']) { border-left-width: 4px; }
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.detail'],
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.latest'] { border-color: var(--l4); }
@@ -131,6 +148,22 @@
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item[data-role='tas.job-row'] .sf-item-label { flex: 1 1 auto; min-width: 0; }
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.soon'] > .sf-text:nth-child(2) { flex: 1 1 auto; }
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.job-row'], [data-role='tas.fix-row']) .sf-item-value { max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+ /* A result is two lines: its time, glyph, name and outcome word, then its summary. The day and the duration go
+    (mgr_timeline draws each as its own muted mono span) so the outcome word keeps its room. */
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.new'], [data-role='tas.new-failed'], [data-role='tas.seen']) { flex-wrap: wrap; row-gap: 2px; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.new'], [data-role='tas.new-failed'], [data-role='tas.seen']) .sf-item-label { flex: 1 1 0; min-width: 0; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.new'], [data-role='tas.new-failed'], [data-role='tas.seen']) .sf-item-value { order: 1; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.new'], [data-role='tas.new-failed'], [data-role='tas.seen']) .sf-item-detail { order: 2; flex: 1 0 100%; min-width: 0; }
+ .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.new'], [data-role='tas.new-failed'], [data-role='tas.seen']) :is(.sf-item-label, .sf-item-value) .sf-t-muted.sf-t-mono { display: none; }
+}
+/* The dock is its own size container. Under 480px (a phone) it is Open, Run now and one More menu holding every
+   other action (tas.dock-phone, hidden wider), plus Undo while it lasts. */
+.sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] { container-type: inline-size; }
+@container (width >= 480px) {
+ .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-phone'] { display: none; }
+}
+@container (width < 480px) {
+ .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] :is([data-role='tas.dock-wide'], [data-role='tas.dock-global'] > :not([data-role='tas.dock-undo'])) { display: none; }
 }
 /* Settings and the job form under ~480px (a phone): each control goes under its label at full width, as the kit's
    stacked rows do, instead of squeezing the label into a 70px column. */

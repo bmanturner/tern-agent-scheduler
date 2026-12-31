@@ -29,17 +29,31 @@ local ASK_SCHEMA =
 	'{"type":"object","properties":{"answer":{"enum":["run","skip"]},"reason":{"type":"string"}},"required":["answer","reason"],"additionalProperties":false}'
 local ASK_OVERLAY = "fetch:\n  enabled: false\n"
 
-type Job = { [string]: any }
-type Run = { [string]: any }
 type Mark = { sig: string, sha: string?, tok: string?, at: number }
+export type Job = { conditions: { conditions.Cond }?, [string]: any }
+type Run = { cursor_next: { [string]: Mark }?, [string]: any } -- cursor_next: the verdict's proposals, by condition id
+-- A job's watermarks (state.json: watch.conditions): c[id] = {sig, sha?, tok?, at}; err = {n, code};
+-- skips = {code, text, n, since}.
+type Watermarks = {
+	c: { [string]: Mark },
+	err: { n: number?, code: string? }?,
+	skips: { code: string?, text: string?, n: number?, since: number? }?,
+}
+-- The fields read of the job's last run, as the runner records it (state.json: last_run).
+type LastRun = { state: string?, started: number?, ended: number?, summary: string?, quiet: boolean? }
+-- The fields read of omp's `agent_end` JSON line: the conversation, its messages' text parts.
+type AgentEnd = {
+	type: string,
+	messages: { { role: string?, content: string | { { type: string?, text: string? } } | nil } },
+}
 
 export type Verdict = {
 	ok: boolean,
 	code: string?, -- cond_window|cond_budget|cond_commits|cond_check|cond_baseline|cond_error
 	text: string?, -- the sentence fragment stored as run.cond_text
 	results: { { id: string, type: string, label: string, result: string, text: string, context: string? } }, -- result: pass|fail|error|skip
-	proposals: { [string]: { sig: string, sha: string?, tok: string?, at: number } },
-	baselines: { [string]: { sig: string, sha: string, at: number } },
+	proposals: { [string]: Mark },
+	baselines: { [string]: Mark }, -- sha always set
 	context: { { title: string, name: string, source: string, text: string } },
 	error_code: string?, -- set with code == "cond_error"
 	alert: string?, -- notification text overriding the default (check_changed only)
@@ -240,8 +254,7 @@ end
 
 -- ---------- watermarks (state.json: watch.conditions) ----------
 
--- c[id] = {sig, sha?, tok?, at}; err = {n, code}; skips = {code, text, n, since}
-local function watch(st: { [string]: any }): { [string]: any }
+local function watch(st: { [string]: any }): Watermarks
 	if type(st.watch) ~= "table" then
 		st.watch = { v = 1, conditions = { c = {} } }
 	end
@@ -252,15 +265,15 @@ local function watch(st: { [string]: any }): { [string]: any }
 	if type(w.conditions.c) ~= "table" then
 		w.conditions.c = {}
 	end
-	return w.conditions
+	return w.conditions :: Watermarks
 end
 
 -- Read-only view of the watermarks: nil when the job has none yet (never creates state).
-local function peek(st: { [string]: any }?): { [string]: any }?
+local function peek(st: { [string]: any }?): Watermarks?
 	if st == nil or type(st.watch) ~= "table" or type(st.watch.conditions) ~= "table" or type(st.watch.conditions.c) ~= "table" then
 		return nil
 	end
-	return st.watch.conditions
+	return st.watch.conditions :: Watermarks
 end
 
 -- ---------- gate (at most MAX_GATES script checks and AI checks at once, FIFO) ----------
@@ -510,17 +523,18 @@ local function eval_commits(job: Job, c: { [string]: any }, base: Mark?, opts: {
 				text = string.format("Watching %s from %s. The first run waits for something new.", ref_name(c), new:sub(1, 7)),
 			})
 		end
+		local base_sha: string, base_at = base.sha, base.at
 		local part = ""
 		if ref ~= "HEAD" then
 			part = " on " .. ref
 		elseif #paths > 0 then
 			part = " touching " .. table.concat(paths, " ")
 		end
-		local since = ledger.day_time(tonumber(base.at) or now)
+		local since = ledger.day_time(tonumber(base_at) or now)
 		local function none(note: string): Out
 			return { result = "fail", code = "cond_commits", text = "no new commits" .. part .. " since " .. since .. note }
 		end
-		if base.sha == new then
+		if base_sha == new then
 			return done(none(""))
 		end
 		local function conclude(n: number, fallback: boolean)
@@ -530,7 +544,7 @@ local function eval_commits(job: Job, c: { [string]: any }, base: Mark?, opts: {
 			end
 			v.proposals[tostring(c.id)] = { sig = sig, sha = new, at = now }
 			local text = string.format("%d new %s since %s%s", n, plural(n, "commit", "commits"), since, note)
-			local range = (base.sha :: string) .. ".." .. new
+			local range = base_sha .. ".." .. new
 			proc(git_with_paths(cwd, paths, "log", "--no-color", "--format=%h %an %s", "-n", "30", range), { timeout_ms = GIT_TIMEOUT_MS }, function(lr: any)
 				local function finish(diff_text: string)
 					local log_text = if lr.status == 0 then tostring(lr.stdout or "") else ""
@@ -547,16 +561,16 @@ local function eval_commits(job: Job, c: { [string]: any }, base: Mark?, opts: {
 				if fallback then
 					return finish("")
 				end
-				proc(git_with_paths(cwd, paths, "diff", "--no-color", "--stat", base.sha :: string, new), { timeout_ms = GIT_TIMEOUT_MS }, function(dr: any)
+				proc(git_with_paths(cwd, paths, "diff", "--no-color", "--stat", base_sha, new), { timeout_ms = GIT_TIMEOUT_MS }, function(dr: any)
 					finish(if dr.status == 0 then tostring(dr.stdout or "") else "")
 				end)
 			end)
 		end
-		proc(git_with_paths(cwd, paths, "rev-list", "--count", (base.sha :: string) .. ".." .. new), { timeout_ms = GIT_TIMEOUT_MS }, function(r: any)
+		proc(git_with_paths(cwd, paths, "rev-list", "--count", base_sha .. ".." .. new), { timeout_ms = GIT_TIMEOUT_MS }, function(r: any)
 			if r.status == 0 and r.timed_out ~= true then
 				return conclude(tonumber(tostring(r.stdout or ""):match("%d+")) or 0, false)
 			end
-			local since_iso = os.date("!%Y-%m-%dT%H:%M:%SZ", tonumber(base.at) or now)
+			local since_iso = os.date("!%Y-%m-%dT%H:%M:%SZ", tonumber(base_at) or now)
 			proc(git_with_paths(cwd, paths, "rev-list", "--count", "--since=" .. since_iso, new), { timeout_ms = GIT_TIMEOUT_MS }, function(r2: any)
 				if r2.timed_out == true then
 					return done({ result = "error", text = "git took longer than 5 s", error_code = "git_timeout" })
@@ -598,7 +612,7 @@ local function eval_check(job: Job, c: { [string]: any }, base: Mark?, opts: { [
 			local null = T().json.null
 			local last: any = null
 			if st ~= nil and type(st.last_run) == "table" then
-				local lr = st.last_run
+				local lr = st.last_run :: LastRun
 				last = {
 					state = lr.state,
 					started = lr.started,
@@ -736,7 +750,7 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 	local last_line = "never ran"
 	local summary: string? = nil
 	if st ~= nil and type(st.last_run) == "table" then
-		local lr = st.last_run
+		local lr = st.last_run :: LastRun
 		local at = tonumber(lr.ended) or tonumber(lr.started)
 		if lr.state ~= nil and at ~= nil then
 			last_line = string.format("%s %s", tostring(lr.state), ledger.day_time(at))
@@ -945,13 +959,13 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 					end
 					return decide(nil, nil)
 				end
-				local end_msg: any = nil
+				local end_msg: AgentEnd? = nil
 				for i = #lines_out, 1, -1 do
 					local ok, d = pcall(function()
 						return T().json.decode(lines_out[i])
 					end)
 					if ok and type(d) == "table" and d.type == "agent_end" then
-						end_msg = d
+						end_msg = d :: AgentEnd
 						break
 					end
 				end
@@ -1016,7 +1030,8 @@ function cond_eval.evaluate(job: Job, opts: { [string]: any }, cb: (Verdict) -> 
 		if W ~= nil then
 			consider(W.c[id])
 		end
-		for _, r in ipairs(opts.others or {}) do
+		local others: { Run } = opts.others or {}
+		for _, r in ipairs(others) do
 			if type(r) == "table" and type(r.cursor_next) == "table" then
 				consider(r.cursor_next[id])
 			end

@@ -7,6 +7,7 @@
 -- or `{ok = false, code = <code>, error = <one sentence>}`. Every op answers exactly once, a raise included. Files
 -- carry only the file kinds (const.INTENT_KINDS: script_create), which messages never run; intents.luau turns the
 -- answer into its reply file.
+local cond_eval = require("./cond_eval")
 local conditions = require("./conditions")
 local const = require("./const")
 local jobs = require("./jobs")
@@ -31,7 +32,7 @@ export type Handlers = {
 	roles_request: (string, (({ string }?, string?) -> ())?) -> (),
 	focus_manager: (string?, string?) -> (),
 	changed: () -> (),
-	check_conditions: (string, (any) -> ()) -> (),
+	check_conditions: (string, (cond_eval.Verdict) -> ()) -> (),
 }
 
 -- Where a request came from: the sending window, and the transport ("message" or "file").
@@ -55,12 +56,6 @@ local FIELD_ORDER = {
 	"role", "cwd", "approval", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
 }
 
-local APPROVAL_LABEL: { [string]: string } = {
-	yolo = "Hands-off",
-	write = "Ask before commands",
-	always_ask = "Ask for everything",
-}
-
 local NOTICE_OUTCOMES: { [string]: boolean } = { posted = true, toasted = true, skipped = true, removed = true }
 
 -- runner.run_now's refusals: the code a caller can act on, and the sentence it shows.
@@ -76,13 +71,21 @@ local RUN_REFUSED: { [string]: { string } } = {
 local FIX_REASONS: { [string]: boolean } = { blocked = true, failures = true, conditions = true }
 
 -- job_edit: the fields changed directly, and the type each takes. Any other field needs the manager.
-local EDIT_TYPES: { [string]: string } = { enabled = "boolean", name = "string", when = "string", role = "string", quiet_ok = "boolean" }
+local EDIT_TYPES: { [string]: string } = {
+	enabled = "boolean",
+	name = "string",
+	when = "string",
+	role = "string",
+	quiet_ok = "boolean",
+	notify_results = "boolean",
+}
 local EDIT_TYPE_COPY: { [string]: string } = {
 	enabled = "enabled must be true or false.",
 	name = "name must be text.",
 	when = "when must be text.",
 	role = "role must be text.",
 	quiet_ok = "quiet_ok must be true or false.",
+	notify_results = "notify_results must be true or false.",
 }
 -- job_edit: the fields that restrict a run apply at once only when the change restricts it further
 -- (validate.restricts_only); clearing or raising the spend cap, or trusting the folder again, needs the manager.
@@ -121,7 +124,7 @@ local function home(): string
 	return ((tern :: any).getenv("HOME") :: string?) or ""
 end
 
-local function str(v: any, max: number): string?
+local function str(v: unknown, max: number): string?
 	if type(v) ~= "string" then
 		return nil
 	end
@@ -237,7 +240,7 @@ end
 -- The job's row in the snapshot as last published.
 local function snapshot_row(id: string): any?
 	local snap = snapshot.published()
-	for _, row in ipairs(snap and snap.jobs or {}) do
+	for _, row: any in ipairs(snap and snap.jobs or {}) do
 		if row.id == id then
 			return row
 		end
@@ -279,7 +282,8 @@ end
 type Creator = { created_by: string, source: string?, who: string }
 
 -- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), only_when, quiet_ok,
--- max_cost, untrusted_project (raw request values). Always answers, now or once the folder check returns.
+-- notify_results, max_cost, untrusted_project (raw request values). Always answers, now or once the folder check
+-- returns.
 local function create_job(f: { [string]: any }, creator: Creator, respond: Respond, h: Handlers)
 	local function failed(err: any)
 		log_warn("ops: " .. creator.created_by .. "_create failed", tostring(err))
@@ -311,6 +315,12 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 				return respond(fail("invalid", "quiet_ok must be true or false."))
 			end
 			input.quiet_ok = f.quiet_ok
+		end
+		if f.notify_results ~= nil then
+			if type(f.notify_results) ~= "boolean" then
+				return respond(fail("invalid", "notify_results must be true or false."))
+			end
+			input.notify_results = f.notify_results
 		end
 		for _, k in { "max_cost", "untrusted_project" } do
 			local v, verr = restriction_value(k, f[k])
@@ -350,14 +360,14 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 					local nxt = "manual only"
 					if type(st.next_run) == "number" then
 						local dok, d = pcall(function()
-							return timefmt.date("%a %d %b %H:%M", st.next_run)
+							return timefmt.stamp(st.next_run)
 						end)
 						if dok and type(d) == "string" then
 							nxt = d
 						end
 					end
 					local folder_label = validate.tilde(job.cwd, home())
-					local approval = APPROVAL_LABEL[tostring(job.approval)] or tostring(job.approval)
+					local approval = const.APPROVAL_LABEL[tostring(job.approval)] or tostring(job.approval)
 					-- a banner works without any window open; the job is live and may run commands. It
 					-- follows the new job's system_notification (defaults already applied), as run banners do.
 					if job.system_notification ~= false and creator.who ~= "" then
@@ -375,6 +385,7 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 						approval = approval,
 						only_when = if #conditions.describe(job.conditions) > 0 then conditions.describe(job.conditions) else "always",
 						quiet_ok = job.quiet_ok == true,
+						notify_results = if job.notify_results == true then true else nil, -- only when on
 						source = creator.source,
 						max_cost = job.max_cost, -- only when set
 						untrusted_project = if job.untrusted_project == true then true else nil,
@@ -443,7 +454,7 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 			if fixing or not validate.restricts_only(job, k, changes[k]) then
 				return respond(needs_form(job, changes))
 			end
-		elseif EDIT_TYPES[k] == nil or (fixing and k ~= "enabled") then
+		elseif EDIT_TYPES[k :: string] == nil or (fixing and k ~= "enabled") then
 			return respond(needs_form(job, changes))
 		end
 	end
@@ -475,6 +486,9 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 	if changes.quiet_ok ~= nil and changes.quiet_ok ~= (job.quiet_ok == true) then
 		input.quiet_ok = changes.quiet_ok
 	end
+	if changes.notify_results ~= nil and changes.notify_results ~= (job.notify_results == true) then
+		input.notify_results = changes.notify_results
+	end
 	if changes.max_cost ~= nil then
 		local v = if changes.max_cost == 0 then false else changes.max_cost
 		if v ~= (if type(job.max_cost) == "number" then job.max_cost else false) then
@@ -495,7 +509,7 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 			defaults = jobs.settings().defaults,
 		})
 		if verrs.role == nil and input.role ~= nil and input.role ~= "default" then
-			verrs.role = role_problem(tostring(job.cwd), input.role) :: any -- a role the folder doesn't have, when known
+			verrs.role = role_problem(tostring(job.cwd), input.role :: string) :: any -- a role the folder doesn't have, when known
 		end
 		local errs: { [string]: string }? = verrs
 		local saved: any = nil
@@ -671,7 +685,7 @@ local OPS: { [string]: Op } = {
 		if type(block) == "number" then
 			block = string.format("%.0f", block)
 		end
-		h.focus_manager(if type(block) == "string" and block:match("^%d+$") and #block <= 24 then block else nil, origin.window)
+		h.focus_manager(if type(block) == "string" and string.match(block, "^%d+$") and #block <= 24 then block else nil, origin.window)
 		respond({ ok = true })
 	end,
 
@@ -689,6 +703,7 @@ local OPS: { [string]: Op } = {
 			role = str(p.role, 100) or "",
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
+			notify_results = p.notify_results,
 			max_cost = p.max_cost,
 			untrusted_project = p.untrusted_project,
 		}, { created_by = "carly", who = "Carly" }, respond, h)
@@ -723,6 +738,7 @@ local OPS: { [string]: Op } = {
 			role = p.role or "",
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
+			notify_results = p.notify_results,
 			max_cost = p.max_cost,
 			untrusted_project = p.untrusted_project,
 		}, { created_by = "script", source = source, who = source or "A script" }, respond, h)
@@ -755,7 +771,7 @@ local OPS: { [string]: Op } = {
 		if job == nil then
 			return respond(fail("no_job", "That job no longer exists."))
 		end
-		h.check_conditions(job.id, guarded("check_conditions", respond, function(v: any)
+		h.check_conditions(job.id, guarded("check_conditions", respond, function(v: cond_eval.Verdict)
 			local list: { any } = {}
 			for _, r in ipairs(v.results or {}) do
 				table.insert(list, { condition = r.label, result = r.result, text = r.text })
