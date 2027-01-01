@@ -2,6 +2,19 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.19.0 (2027-01-01)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. A job with an omp profile shows as needing fixing in 0.18.3 and earlier, so it never runs under the wrong profile after a downgrade.
+
+### Added
+
+- **Profile** in the job form: each job can run under one of your omp profiles (`~/.omp/profiles/<name>`), with that profile's logins, settings and roles. The role list, the **Ask an AI** check and your `APPEND_SYSTEM.md` follow the profile, and the job's details show it. Carly and **Change a job… › Change role** (`work @smol`) can set it too. A job whose profile is removed is blocked with the reason until you pick another.
+- `script_create` requests can set `profile`, `approval` (no looser than your default approval) and `overlap` (`skip`, `queue` or `parallel`); the reply includes `profile` and `overlap`. Job files accept the same fields.
+
+### Changed
+
+- A role missing from a job's omp profile is reported with the profile's name.
+
 ## 0.18.3 (2027-01-01)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update.
