@@ -60,7 +60,7 @@ for id, b in pairs(fake.blocks) do
 end
 assert(lost_block_id, "orphan pane exists")
 fake.blocks[tonumber(block_restart)].args = { "-l" } -- command still shows the old line, but ownership is by args[3]
-for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted", "daemon_events", "run_state", "run_outcome", "run_finish", "run_live", "run_track", "run_launch", "run_due", "run_clock", "run_house", "run_setup", "run_focus" }) do
+for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted", "daemon_events", "run_state", "run_outcome", "run_finish", "run_live", "run_track", "run_launch", "run_due", "run_clock", "run_house", "run_setup", "run_focus", "run_panes" }) do
 	rawset(__mods, name, nil)
 end
 jobs, runner, ledger = modules()

@@ -13,11 +13,13 @@ local run_state = require("./run_state")
 local run_outcome = require("./run_outcome")
 local run_finish = require("./run_finish")
 local run_live = require("./run_live")
+local run_panes = require("./run_panes")
 
 type Run = run_state.Run
 type RT = run_state.RT
 
 local S = run_state.S
+local T = run_state.T
 local wall = run_state.wall
 local log_error = run_state.log_error
 local sorted_runs = run_state.sorted_runs
@@ -44,58 +46,94 @@ local refresh_live_one = run_live.refresh_live_one
 
 -- ---------- the pane cap ----------
 
-type Cand = { run: Run, key: number }
+type CapPane = { block: tern_state.Block, run: Run, key: number }
 
--- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest first. A pane someone is looking
--- at waits (tern_state.user_focus), and only such a pane keeps the slow tick re-reading state (cap_over): nothing
--- else that holds the count over the limit changes by waiting.
+-- The pane cap (and a deleted job's files) looks again `secs` from now, unless a look is due sooner.
+local function recheck_in(secs: number)
+	local at = wall() + math.max(1, secs)
+	local cur = S.cap_recheck
+	if cur == nil or at < cur then
+		S.cap_recheck = at
+	end
+end
+
+-- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest first. Only a pane nobody uses is
+-- closed (run_panes.in_use); while one the cap would close is in use it looks again after CAP_RECHECK_S. A close that
+-- fails ends the pass (a newer pane is never closed in its place) and it looks again then too. A pane whose omp moved
+-- on to another conversation is the user's: neither counted nor closed. One pass at a time (S.cap_busy): each pane is
+-- checked, then closed, before the next.
 local function enforce_cap(st: tern_state.State)
 	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
-	local finished: { { block: tern_state.Block, run: Run } } = {}
+	local list: { CapPane } = {}
+	local count = 0
 	for id, blk in pairs(st.blocks) do
 		local key = blk.run_key
 		local run_id = if key ~= nil then key:match("/(r_[%w_]+)$") else nil
 		-- a pane known only from `tern inspect` lives in a window that isn't attached: left as 0.12 left it
-		if run_id ~= nil and S.runs[run_id] == nil and blk.elsewhere ~= true then
+		if run_id ~= nil and S.runs[run_id] == nil and blk.elsewhere ~= true and not run_panes.moved_on(blk) then
 			local run = ledger.get(run_id)
-			-- the run's own pane: a copy someone reopened from its session is theirs
+			-- the run's own pane: a copy someone reopened from its session is theirs. A pane Tern lists is open, whatever
+			-- the record says (0.18.2 recorded a failed close as closed).
 			if run ~= nil and tostring(run.block) == id then
-				table.insert(finished, { block = blk, run = run })
+				count += 1
+				if const.TERMINAL[tostring(run.state)] == true then
+					table.insert(list, { block = blk, run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
+				end
 			end
 		end
 	end
-	local over = #finished - limit
+	local over = count - limit
 	if over <= 0 then
-		S.cap_over = false
 		return
 	end
-	local cands: { Cand } = {}
-	local watched = false
-	for _, f in ipairs(finished) do
-		local run = f.run
-		if const.TERMINAL[tostring(run.state)] == true and run.pane_closed_at == nil then
-			if tern_state.visible(st, f.block) then
-				watched = true
-			else
-				table.insert(cands, { run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
-			end
-		end
-	end
-	table.sort(cands, function(a: Cand, b: Cand)
+	table.sort(list, function(a: CapPane, b: CapPane)
 		if a.key ~= b.key then
 			return a.key < b.key
 		end
 		return tostring(a.run.run_id) < tostring(b.run.run_id)
 	end)
-	local n = 0
-	for _, c in ipairs(cands) do
-		if n >= over then
-			break
+	S.cap_busy = true
+	local held = false -- a pane the cap would close stays open: in use
+	local i = 0
+	local function guarded(fn: () -> ())
+		local ok, err = pcall(fn)
+		if not ok then
+			S.cap_busy = false
+			log_error("runner: pane cap", tostring(err))
 		end
-		n += 1
-		close_block(c.run)
 	end
-	S.cap_over = n < over and watched
+	local step: () -> ()
+	step = function()
+		i += 1
+		local p = list[i]
+		if p == nil or over <= 0 then
+			S.cap_busy = false
+			if held and over > 0 then
+				recheck_in(const.CAP_RECHECK_S)
+			end
+			return
+		end
+		run_panes.in_use(st, p.block, p.run, function(used)
+			guarded(function()
+				if used then
+					held = true
+					return step()
+				end
+				close_block(p.run, p.block.id, function(closed)
+					guarded(function()
+						if closed then
+							over -= 1
+							return step()
+						end
+						-- not closed: end the pass rather than close a newer pane in its place; look again later
+						S.cap_busy = false
+						recheck_in(const.CAP_RECHECK_S)
+					end)
+				end)
+			end)
+		end)
+	end
+	guarded(step)
 end
 
 -- ---------- tern state: liveness and reconcile (EN §5.4, LA §8.2) ----------
@@ -185,6 +223,12 @@ local function process_liveness(st: tern_state.State, asked_at: number)
 end
 
 -- Re-reads every window's tern state, then runs liveness and the pane cap. Single flight; cb(State?) afterwards.
+-- After a load the pane cap waits for the event stream's first replay (run_panes.in_use's rule 3 needs each pane's
+-- state), at most CAP_STREAM_WAIT_S: a stream that never comes up can't keep the cap off for good.
+local function cap_ready(): boolean
+	return daemon_events.replayed() or T().now() - S.loaded_mono >= const.CAP_STREAM_WAIT_S * 1000
+end
+
 local function refresh_state(cb: ((tern_state.State?) -> ())?)
 	local b = tern_bin()
 	if b == nil then
@@ -205,7 +249,7 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 	S.last_inspect = asked
 	-- `tern inspect` alone covers liveness; each window's `tern ls` is read only when the cap needs to know who
 	-- looks at a pane
-	local lean = not (S.cap_check_due or S.cap_over)
+	local lean = not S.cap_check_due
 	tern_state.snapshot_all(b, function(st)
 		S.ls_busy = false
 		S.ls_failed = st == nil
@@ -222,17 +266,30 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 			end
 			S.tstate = st
 			pcall(daemon_events.note_clients, st.clients)
+			local full = false -- this read runs the pane cap: every window read, and no pass at work
 			local ok, err = pcall(function()
 				process_liveness(st, asked)
-				if st.all_windows then
+				-- a pass still at work leaves cap_check_due set: a pump looks again once it is over
+				full = st.all_windows and not S.cap_busy and cap_ready()
+				if st.all_windows and not S.cap_busy and not full then
+					S.cap_check_due = true -- held for the stream's first replay after a load: a pump looks again
+				end
+				if full then
+					S.cap_check_due = false
+					S.cap_recheck = nil -- this look decides whether another one is due
+				end
+				if full then
 					enforce_cap(st)
 				end
 			end)
 			if not ok then
+				if full then
+					S.cap_busy = false -- this read's own pass broke off; a pass an earlier read started is left alone
+				end
+				if st.all_windows and not S.cap_busy then
+					S.cap_check_due = false -- as on main: a throwing liveness pass isn't retried on every pump
+				end
 				log_error("runner: liveness", tostring(err))
-			end
-			if st.all_windows then
-				S.cap_check_due = false
 			end
 		end
 		if cb then

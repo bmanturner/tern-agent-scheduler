@@ -40,6 +40,7 @@ export type Facts = {
 	injected: number, -- see Transcript.injected
 	replied: boolean?, -- the user replied to the run's answer; the facts stop at that answer
 	answered_at: number?, -- with `replied`: when that answer was written (epoch seconds)
+	user_at: number?, -- when the user last wrote in the session (a message they typed, a command they ran), epoch seconds
 }
 
 -- `ask`: what the call would wait for as a question (the question text, `ask` calls only); `args`: the argument that
@@ -66,6 +67,7 @@ type Transcript = {
 	last_at: number?, -- when the newest assistant reply was written (epoch seconds), nil when omp recorded no time
 	replied: boolean, -- the user replied to a complete answer: the facts stop at that answer
 	answered_at: number?, -- with `replied`: that answer's last_at
+	user_at: number?, -- the newest message the user wrote (from_user), epoch seconds; it keeps moving after a reply
 }
 
 -- How far one file has been read, and the cost found in it.
@@ -522,8 +524,8 @@ local function on_injected(t: Transcript)
 	t.injected += 1
 end
 
--- Roles whose message may be the user's reply to an answer: what they typed, or ran with ! or $.
-local REPLY_ROLES: { [string]: boolean } = { user = true, bashExecution = true, pythonExecution = true }
+-- Roles of what the user puts in a session: what they typed, or ran with ! or $.
+local USER_ROLES: { [string]: boolean } = { user = true, bashExecution = true, pythonExecution = true }
 
 -- True for what the user typed or ran; omp marks the user messages it writes itself with another `attribution`.
 local function from_user(msg: any): boolean
@@ -533,15 +535,49 @@ local function from_user(msg: any): boolean
 		or role == "pythonExecution"
 end
 
+-- A message's time in epoch seconds: its own `timestamp` (milliseconds), else the entry's ISO time; nil when neither.
+local function entry_time(m: any, msg: any): number?
+	local ms = tonumber(msg.timestamp)
+	if ms ~= nil then
+		return ms // 1000
+	end
+	return if type(m.timestamp) == "string" then fmt.epoch(m.timestamp) else nil
+end
+
+-- A message the user wrote (from_user) in entry `m`: moves t.user_at to its time when that is newer. No time, no move,
+-- so such a message never counts as recent.
+local function note_user(t: Transcript, m: any, msg: any)
+	local at = entry_time(m, msg)
+	local cur = t.user_at
+	if at ~= nil and (cur == nil or at > cur) then
+		t.user_at = at
+	end
+end
+
 -- One complete line, text[i..j]. omp writes `{"type":"<kind>"` first, so that prefix tells what a line is and only
 -- lines that can matter are decoded. A tool result (most of a transcript's bytes) is read from its head alone. A
--- line in another key order is decoded whole.
+-- line in another key order is decoded whole. What the user writes is decoded whole too: its `attribution` comes
+-- after the content, and its time moves user_at. After a complete answer it is the user's reply (t.replied): from
+-- then on the file changes nothing but user_at.
 local function take(fs: FileState, text: string, i: number, j: number)
 	local t = fs.t
-	if t ~= nil and t.replied then
-		return -- the user replied to the run's answer: the rest of this file is their own chat
-	end
 	local kind = string.match(text, '^{"type":"([%w_]+)"', i)
+	if t ~= nil and t.replied then
+		-- the user replied to the run's answer: the rest of this file is their own chat. Only a message whose head names
+		-- a user role is decoded, for when they last wrote; every other line (one in another key order too) is skipped.
+		if kind == "message" then
+			local role = string.match(string.sub(text, i, math.min(j, i + HEAD_BYTES - 1)), '"message":{"role":"(%a+)"')
+			if role ~= nil and USER_ROLES[role] == true then
+				local ok, m = pcall(function()
+					return (tern :: any).json.decode(string.sub(text, i, j))
+				end)
+				if ok and type(m) == "table" and type(m.message) == "table" and from_user(m.message) then
+					note_user(t, m, m.message)
+				end
+			end
+		end
+		return
+	end
 	if kind == "message" then
 		local head = string.sub(text, i, math.min(j, i + HEAD_BYTES - 1))
 		local role = string.match(head, '"message":{"role":"(%a+)"')
@@ -558,11 +594,11 @@ local function take(fs: FileState, text: string, i: number, j: number)
 			if t == nil then
 				return
 			end
-			if not (t.last_is_final and REPLY_ROLES[role]) then
+			if USER_ROLES[role] ~= true then
 				on_message(t, role, nil, nil)
 				return
 			end
-			-- after a complete answer, a user message is decoded whole: its `attribution` comes after the content
+			-- the user's (or a user-role message omp wrote itself): decoded whole below
 		end
 	elseif kind == "custom" then
 		if t == nil then
@@ -596,9 +632,13 @@ local function take(fs: FileState, text: string, i: number, j: number)
 				on_assistant(t, msg, if type(m.timestamp) == "string" then fmt.epoch(m.timestamp) else nil)
 			end
 		elseif t ~= nil then
-			if t.last_is_final and from_user(msg) then
-				t.replied, t.answered_at = true, t.last_at
-				return
+			if from_user(msg) then
+				note_user(t, m, msg)
+				if t.last_is_final then
+					-- the user's reply to a complete answer: the facts stop at that answer
+					t.replied, t.answered_at = true, t.last_at
+					return
+				end
 			end
 			on_message(
 				t,
@@ -652,6 +692,7 @@ local function facts_from(file: string, t: Transcript, cost: number?, approx: bo
 		injected = t.injected,
 		replied = if t.replied then true else nil,
 		answered_at = if t.replied then t.answered_at else nil,
+		user_at = t.user_at,
 	}
 	local top = t.pending[#t.pending]
 	if top ~= nil then

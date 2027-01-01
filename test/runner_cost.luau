@@ -69,7 +69,7 @@ assert(near(f.cost, 0.961), "cost: " .. tostring(f.cost))
 assert(f.cost_scope == "all" and f.cost_approx == false, "whole scope, exact")
 assert(f.summary == "tests pass" and f.completed_turn == true and f.requests == 2 and f.tools == 1 and f.tool == nil, "transcript facts")
 assert(f.session_id == "sess0001" and f.session_file == main, "session file and id")
-assert(decodes == 10, "decoded only replies, side requests and the session header, got " .. decodes)
+assert(decodes == 11, "decoded only replies, side requests, the user's message and the session header, got " .. decodes)
 print("PASS cost counts replies and side requests in the session and its subagent transcripts, not changes.jsonl")
 
 -- 2. later reads take only the new bytes, starting just before where the last read ended

@@ -139,7 +139,7 @@ jobs.save_state()
 
 fake.settle() -- the writes land; the restart drops only timers and callbacks
 fake.events = {}
-for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted", "run_state", "run_outcome", "run_finish", "run_live", "run_track", "run_launch", "run_due", "run_clock", "run_house", "run_setup", "run_focus" }) do
+for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted", "run_state", "run_outcome", "run_finish", "run_live", "run_track", "run_launch", "run_due", "run_clock", "run_house", "run_setup", "run_focus", "run_panes" }) do
 	rawset(__mods, name, nil)
 end
 jobs, runner, ledger = modules()

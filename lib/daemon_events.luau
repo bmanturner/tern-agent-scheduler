@@ -424,6 +424,21 @@ function daemon_events.gen(): number
 	return generation
 end
 
+-- What the stream last said of `pane`'s agent: "working", "waiting" (needs its user), "done", "error" or "idle". nil when
+-- nothing was heard of it, or the stream isn't running.
+function daemon_events.agent_state(pane: string): string?
+	if not running then
+		return nil
+	end
+	local f = facts[pane]
+	return if f ~= nil then f.state else nil
+end
+
+-- True once the running child has been up REPLAY_MS: every pane's current state has been replayed (agent_changed).
+function daemon_events.replayed(): boolean
+	return running and T().now() - spawned_at >= REPLAY_MS
+end
+
 -- The clients `tern inspect` listed (`{conn, kind}`): the attached set as of that read, kept current by the stream.
 function daemon_events.note_clients(list: { any }?)
 	if not running or type(list) ~= "table" then

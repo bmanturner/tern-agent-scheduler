@@ -9,7 +9,7 @@
 --   run_due (claims, due scan), run_launch (preflight, admission, launch), run_track (liveness, event stream,
 --   advancing runs), run_finish (session facts, how a run ends), run_live (live view), run_outcome (transitions,
 --   outcome, notifications), run_clock (gaps, sleep), run_house (housekeeping), run_setup (Setup rows),
---   run_focus (showing a run's pane).
+--   run_focus (showing a run's pane), run_panes (whether a finished run's pane is in use).
 local const = require("./const")
 local ids = require("./ids")
 local jobs = require("./jobs")
@@ -182,7 +182,12 @@ local function slow_tick(now: number, gap: boolean)
 	if S.ready then
 		due_scan(now)
 	end
-	if S.cap_check_due or S.cap_over or poll_due(now) then
+	local recheck = S.cap_recheck
+	if recheck ~= nil and now >= recheck then
+		S.cap_recheck = nil
+		S.cap_check_due = true -- a full read: the cap needs every window's focus
+	end
+	if S.cap_check_due or poll_due(now) then
 		refresh_state(nil)
 	end
 	if now - S.last_house >= HOUSEKEEPING_S then
@@ -228,7 +233,7 @@ function pump()
 			slow_tick(now, gap)
 		elseif exited_any or S.refresh_due then
 			refresh_state(nil)
-		elseif S.cap_check_due and not S.ls_failed then -- after a failed read the slow tick retries
+		elseif S.cap_check_due and not S.ls_failed and not S.cap_busy then -- after a failed read the slow tick retries; a pane-cap pass at work is left to end
 			refresh_state(nil)
 		end
 		-- A slot that came due since the last slow tick is claimed now, so its run starts within a pump of its minute.

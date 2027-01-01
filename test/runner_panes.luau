@@ -70,6 +70,7 @@ print("PASS a failed close is not recorded as done")
 
 -- ---------- the finished-pane cap ----------
 
+local MIN = 60000
 local function session_dir(r)
 	return "/d/" .. r.run_dir .. "/session"
 end
@@ -95,6 +96,19 @@ end
 local function set_cap(n)
 	assert(jobs.set_settings({ max_finished_panes = n }))
 	runner.changed()
+end
+-- omp appends an entry to the session, dated now; `message` nil for one of its own (a side request's cost).
+local function add_entry(r, message)
+	if message ~= nil then
+		message.timestamp = fake.wall() * 1000
+	end
+	fake.omp_append(session_dir(r) .. "/s_1.jsonl", { if message ~= nil then { type = "message", message = message } else { type = "model_usage" } })
+end
+local function user_says(r)
+	add_entry(r, { role = "user", content = { { type = "text", text = "and then?" } } })
+end
+local function iso(t)
+	return os.date("!%Y-%m-%dT%H:%M:%S.000Z", t)
 end
 -- Only run panes go; every tab and pane is hidden and unfocused. "Default" (block 1's) stays the shown session: Open
 -- run's resume (`tern new tab` with no session name, lib/launcher.luau) opens in the window's shown session. Its tabs
@@ -160,6 +174,182 @@ do
 	fake.remove_block(shell)
 end
 print("PASS a visible pane without the focus stays")
+
+-- Only a pane on screen is spared; with nothing over the limit nothing polls.
+reset(20)
+do
+	local a, b, c = finished_run(job), finished_run(job), finished_run(job)
+	fake.show(tonumber(a.block), true)
+	set_cap(1)
+	fake.advance(20000)
+	assert(open(a), "the pane on screen stays")
+	assert(not open(b) and not open(c), "the panes nobody sees go")
+	assert(record(b).pane_closed_at ~= nil, "recorded as closed")
+end
+reset(20)
+do
+	local inspects = #fake.calls_of("inspect")
+	fake.advance(4 * MIN)
+	assert(#fake.calls_of("inspect") == inspects, "nothing to do: no polling")
+end
+print("PASS the cap closes panes that are not on screen")
+
+-- A working omp keeps its pane; over the limit with every pane in use is looked at again slowly.
+reset(20)
+do
+	local a, b, c = finished_run(job), finished_run(job), finished_run(job)
+	fake.set_working(tonumber(a.block))
+	set_cap(2)
+	fake.advance(20000)
+	assert(open(a) and not open(b) and open(c), "the working pane stays, the idle one goes")
+	fake.set_working(tonumber(c.block))
+	set_cap(1)
+	local inspects = #fake.calls_of("inspect")
+	fake.advance(20 * MIN)
+	assert(open(a) and open(c), "both in use")
+	assert(#fake.calls_of("inspect") - inspects <= 6, "held back is polled slowly: " .. #fake.calls_of("inspect") - inspects)
+	fake.set_working(tonumber(a.block), false)
+	fake.advance(6 * MIN)
+	assert(not open(a) and open(c), "closed once idle; a working omp stays")
+	fake.set_working(tonumber(c.block), false)
+end
+print("PASS the cap spares panes in use")
+
+-- The user writing in a finished run's pane keeps it for half an hour.
+reset(20)
+do
+	local a, b = finished_run(job), finished_run(job)
+	fake.advance(MIN)
+	user_says(a)
+	set_cap(1)
+	fake.advance(20000)
+	assert(open(a) and not open(b), "the pane the user wrote in stays")
+	fake.advance(31 * MIN)
+	local c = finished_run(job)
+	fake.advance(20000)
+	assert(not open(a) and open(c), "closed half an hour later")
+end
+print("PASS a pane the user wrote in stays for half an hour")
+
+-- What omp writes itself (a side request's cost, a user message it attributes to itself, a recap) keeps nothing.
+reset(20)
+do
+	local a, b = finished_run(job), finished_run(job)
+	fake.advance(MIN)
+	add_entry(a)
+	add_entry(a, { role = "user", attribution = "agent", content = {} })
+	add_entry(a, { role = "assistant", content = { { type = "text", text = "recap" } } })
+	set_cap(1)
+	fake.advance(20000)
+	assert(not open(a) and open(b), "omp's own writes don't keep a pane")
+end
+print("PASS omp's own writes don't keep a pane")
+
+-- A question omp asked after the run ended keeps its pane.
+reset(20)
+do
+	local a, b = finished_run(job), finished_run(job)
+	fake.advance(MIN)
+	fake.omp_append(session_dir(a) .. "/s_1.jsonl", {
+		{
+			type = "message",
+			timestamp = iso(fake.wall()),
+			message = { role = "assistant", content = { { type = "toolCall", id = "q1", name = "ask", arguments = { question = "Which one?" } } } },
+		},
+	})
+	set_cap(1)
+	fake.advance(20000)
+	assert(open(a) and not open(b), "the pane waiting for the user stays")
+end
+print("PASS a pane that waits for the user stays")
+
+-- omp in the run's pane moved on to another conversation: the user's pane, neither counted nor closed.
+reset(20)
+do
+	local a, b, c = finished_run(job), finished_run(job), finished_run(job)
+	fake.blocks[tonumber(a.block)].omp_session_file = "/home/u/.omp/agent/sessions/x/s_2.jsonl"
+	set_cap(1)
+	fake.advance(20000)
+	assert(open(a) and not open(b) and open(c), "the user's conversation is neither closed nor counted")
+end
+print("PASS a pane showing another conversation is left alone")
+
+-- `after = close` closes a finished pane nobody uses.
+reset(20)
+do
+	local closing = jobs.create({ name = "closing", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	jobs.get(closing.id).after = "close"
+	local a = finished_run(closing)
+	fake.advance(6000)
+	assert(not open(a), "closed when done")
+	a = finished_run(closing)
+	fake.advance(2000)
+	add_entry(a)
+	fake.advance(4000)
+	assert(not open(a), "omp's own entries don't count as an answer")
+	local b = finished_run(closing)
+	fake.advance(2000)
+	user_says(b)
+	fake.advance(6000)
+	assert(open(b), "answered: kept")
+	local c = finished_run(closing)
+	fake.advance(2000)
+	fake.show(tonumber(c.block), false)
+	fake.advance(6000)
+	assert(open(c), "visible without the focus: kept")
+	local d = finished_run(closing)
+	fake.override.tail = function()
+		return { status = 1, stdout = "", stderr = "tail: denied", timed_out = false }
+	end
+	fake.advance(6000)
+	fake.override.tail = nil
+	assert(open(d), "a session that can't be read: kept")
+end
+print("PASS after = close")
+
+-- The user replied to the run's answer and went on: each message they write keeps the pane for half an hour.
+reset(20)
+do
+	local a = finished_run(job)
+	add_entry(a, { role = "assistant", content = { { type = "text", text = "Done." } } })
+	fake.advance(MIN)
+	user_says(a)
+	add_entry(a, { role = "assistant", content = { { type = "text", text = "Sure." } } })
+	fake.advance(20 * MIN)
+	user_says(a)
+	fake.advance(15 * MIN)
+	set_cap(1)
+	local b = finished_run(job)
+	fake.advance(20000)
+	assert(open(a) and not open(b), "35 minutes after the reply, 15 after the last message: kept")
+	fake.advance(16 * MIN)
+	local c = finished_run(job)
+	fake.advance(20000)
+	assert(not open(a) and open(c), "half an hour after the last message: closed")
+end
+print("PASS a pane the user went on chatting in stays")
+
+-- A replied chat whose agent waits on the user (the event stream says so) stays past the half hour.
+reset(20)
+do
+	local a = finished_run(job)
+	add_entry(a, { role = "assistant", content = { { type = "text", text = "Done." } } })
+	fake.advance(MIN)
+	local summary, ended = record(a).summary, record(a).ended
+	user_says(a)
+	fake.set_status(tonumber(a.block), "waiting_input")
+	fake.advance(31 * MIN)
+	set_cap(1)
+	local b = finished_run(job)
+	fake.advance(20000)
+	assert(open(a) and not open(b), "its agent waits for the user: kept")
+	assert(record(a).summary == summary and record(a).ended == ended, "the cap's read leaves the record as it was")
+	fake.set_status(tonumber(a.block), "idle", "done")
+	local c = finished_run(job)
+	fake.advance(20000)
+	assert(not open(a) and open(c), "once it no longer waits: closed")
+end
+print("PASS a replied chat waiting on the user stays")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

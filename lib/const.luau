@@ -59,6 +59,9 @@ local const = {
 	MAX_FINISHED_PANES = 5,
 	MAX_FINISHED_PANES_MIN = 1,
 	MAX_FINISHED_PANES_MAX = 20,
+	PANE_QUIET_S = 1800, -- a finished run's pane the user wrote in this recently (after the run ended) is in use
+	CAP_RECHECK_S = 300, -- the pane cap (and a deleted job's files) looks again this often while held back
+	CAP_STREAM_WAIT_S = 60, -- after a load the pane cap waits at most this long for the event stream's first replay
 	-- storage / intents
 	INTENT_RETRY_S = 60,
 	INTENT_MAX_BYTES = 16384,

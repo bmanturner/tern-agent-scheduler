@@ -13,6 +13,7 @@ local cond_eval = require("./cond_eval")
 local keepawake = require("./keepawake")
 local triggers = require("./triggers")
 local run_state = require("./run_state")
+local run_panes = require("./run_panes")
 
 type Run = run_state.Run
 
@@ -204,9 +205,14 @@ local function maybe_close_after(run: Run)
 					return
 				end
 				local blk = st.blocks[tostring(run.block)]
-				if blk ~= nil and not tern_state.visible(st, blk) and blk.run_key == tostring(run.job_id) .. "/" .. tostring(run.run_id) then
-					close_block(run)
+				if blk == nil or blk.run_key ~= tostring(run.job_id) .. "/" .. tostring(run.run_id) or run_panes.moved_on(blk) then
+					return
 				end
+				run_panes.in_use(st, blk, run, function(used)
+					if not used then
+						close_block(run)
+					end
+				end)
 			end)
 		end)
 	end)

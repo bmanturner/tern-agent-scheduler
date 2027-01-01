@@ -3,4 +3,13 @@ PASS a close that times out is retried once
 PASS a failed close is not recorded as done
 PASS a pane the cap couldn't close is closed on a later pass, not a newer one
 PASS a visible pane without the focus stays
+PASS the cap closes panes that are not on screen
+PASS the cap spares panes in use
+PASS a pane the user wrote in stays for half an hour
+PASS omp's own writes don't keep a pane
+PASS a pane that waits for the user stays
+PASS a pane showing another conversation is left alone
+PASS after = close
+PASS a pane the user went on chatting in stays
+PASS a replied chat waiting on the user stays
 PASS no errors
