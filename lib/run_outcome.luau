@@ -204,7 +204,7 @@ local function maybe_close_after(run: Run)
 					return
 				end
 				local blk = st.blocks[tostring(run.block)]
-				if blk ~= nil and not tern_state.user_focus(st, blk) and blk.run_key == tostring(run.job_id) .. "/" .. tostring(run.run_id) then
+				if blk ~= nil and not tern_state.visible(st, blk) and blk.run_key == tostring(run.job_id) .. "/" .. tostring(run.run_id) then
 					close_block(run)
 				end
 			end)

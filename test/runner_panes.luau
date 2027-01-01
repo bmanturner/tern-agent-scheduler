@@ -136,5 +136,30 @@ do
 end
 print("PASS a pane the cap couldn't close is closed on a later pass, not a newer one")
 
+-- A pane beside the focused one in a split is on screen too; in a zoomed tab only the focused pane is.
+reset(20)
+do
+	local a = finished_run(job)
+	fake.show(tonumber(a.block), true)
+	local shell = fake.split(tonumber(a.block))
+	local b = finished_run(job)
+	set_cap(1)
+	fake.advance(20000)
+	assert(open(a), "visible without the focus: kept")
+	assert(not open(b), "the pane nobody sees goes instead")
+	for _, s in ipairs(fake.sessions) do
+		for _, t in ipairs(s.tabs) do
+			if table.find(t.blocks, shell) ~= nil then
+				t.zoomed = true -- the shell fills the tab
+			end
+		end
+	end
+	local c = finished_run(job)
+	fake.advance(20000)
+	assert(not open(a) and open(c), "hidden by a zoomed pane: closed")
+	fake.remove_block(shell)
+end
+print("PASS a visible pane without the focus stays")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

@@ -74,7 +74,7 @@ local function enforce_cap(st: tern_state.State)
 	for _, f in ipairs(finished) do
 		local run = f.run
 		if const.TERMINAL[tostring(run.state)] == true and run.pane_closed_at == nil then
-			if tern_state.user_focus(st, f.block) then
+			if tern_state.visible(st, f.block) then
 				watched = true
 			else
 				table.insert(cands, { run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })

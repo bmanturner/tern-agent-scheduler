@@ -16,6 +16,7 @@ export type Block = {
 	session: string?, -- nil for a detached pane
 	tab: string?, -- nil for a parked or detached pane
 	tab_shown: boolean,
+	tab_zoomed: boolean?, -- its tab is zoomed: only the tab's focused block shows
 	session_shown: boolean,
 	parked: boolean?, -- among its session's parked panes: in no tab, its program still running
 	detached: boolean?, -- the daemon runs it, but no tab holds it and no session parks it
@@ -96,6 +97,17 @@ function tern_state.user_focus(st: State, b: Block): boolean
 	return b.focused == true and b.tab_shown and b.session_shown and b.window ~= nil and table.find(st.windows, b.window) ~= nil
 end
 
+-- True when `b` is on screen: a pane of the shown tab of the shown session, in an attached window, with or without
+-- the focus (a split shows every pane of its tab). In a zoomed tab only the focused pane shows. As for user_focus,
+-- with no window attached no pane counts.
+function tern_state.visible(st: State, b: Block): boolean
+	return b.tab_shown
+		and b.session_shown
+		and (b.tab_zoomed ~= true or b.focused == true)
+		and b.window ~= nil
+		and table.find(st.windows, b.window) ~= nil
+end
+
 -- `tern inspect`'s facts about a pane, onto its block.
 local function annotate(b: Block, p: any)
 	if type(p) ~= "table" then
@@ -171,7 +183,7 @@ end
 
 -- What parse reads of `tern ls --json` / `tern inspect --json`, ids already strings. Its blocks become Blocks once
 -- parse adds what Tern doesn't print (tab_shown, session_shown, …).
-type JsonTab = { id: string?, shown: boolean?, blocks: { Block }? }
+type JsonTab = { id: string?, shown: boolean?, zoomed: boolean?, blocks: { Block }? }
 type JsonSession = { id: string?, name: string?, shown: boolean?, tabs: { JsonTab }?, parked: { Block }? }
 type JsonState = {
 	sessions: { JsonSession },
@@ -218,6 +230,7 @@ function tern_state.parse(stdout: string, window: string?): State?
 		for _, tab in ipairs(se.tabs or {}) do
 			for _, b in ipairs(tab.blocks or {}) do
 				b.session, b.tab, b.tab_shown, b.session_shown = se.name, tostring(tab.id), tab.shown == true, se.shown == true
+				b.tab_zoomed = tab.zoomed == true
 				b.window = window
 				st.blocks[b.id] = b
 			end

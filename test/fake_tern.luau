@@ -542,7 +542,7 @@ function fake.ls_json(window)
 					blocks[#blocks + 1] = block_entry(b, b.focused == true or (alone and #t.blocks == 1))
 				end
 			end
-			tabs[#tabs + 1] = { id = t.id, number = n, name = t.name, shown = t.shown == true, zoomed = false, blocks = blocks }
+			tabs[#tabs + 1] = { id = t.id, number = n, name = t.name, shown = t.shown == true, zoomed = t.zoomed == true, blocks = blocks }
 		end
 		local parked = json.array({})
 		for _, id in ipairs(s.parked or {}) do
@@ -602,6 +602,43 @@ function fake.set_session_file(id, path)
 end
 function fake.set_working(id, on)
 	fake.blocks[id].working = on ~= false
+end
+-- Shows block `id` as its window would: its session and tab become the shown ones of that window (the window's
+-- others are hidden); `focused` gives it its tab's focus, else it loses it.
+function fake.show(id, focused)
+	for _, s in ipairs(fake.sessions) do
+		for _, t in ipairs(s.tabs) do
+			if table.find(t.blocks, id) ~= nil then
+				for _, s2 in ipairs(fake.sessions) do
+					if (s2.window or "") == (s.window or "") then
+						s2.shown = s2 == s
+					end
+				end
+				for _, t2 in ipairs(s.tabs) do
+					t2.shown = t2 == t
+				end
+				fake.blocks[id].focused = focused == true
+				return
+			end
+		end
+	end
+end
+-- Splits block `id`'s tab: a new shell pane beside it takes the tab's focus. Returns its id.
+function fake.split(id)
+	for _, s in ipairs(fake.sessions) do
+		for _, t in ipairs(s.tabs) do
+			if table.find(t.blocks, id) ~= nil then
+				local b = { id = new_id(), title = "zsh", cwd = "/home/u/proj", program = "/bin/zsh", args = {}, command = "zsh", keep_open = true, live = true }
+				fake.blocks[b.id] = b
+				table.insert(t.blocks, b.id)
+				for _, other in ipairs(t.blocks) do
+					fake.blocks[other].focused = other == b.id
+				end
+				return b.id
+			end
+		end
+	end
+	return nil
 end
 -- Parks block `id` as Park pane does: it leaves its tab (an emptied tab closes) for its session's parked panes.
 function fake.park(id)
