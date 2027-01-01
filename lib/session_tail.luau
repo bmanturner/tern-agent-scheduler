@@ -402,7 +402,7 @@ local function on_assistant(t: Transcript, msg: any, at: number?)
 	t.last_is_final = (not tool) and text ~= ""
 	t.model_error = nil
 	t.unsettled = false
-	if msg.stopReason == "error" or (msg.stopReason == "aborted" and text == "") then
+	if msg.stopReason == "error" or msg.stopReason == "aborted" then -- a cut-off reply is never the answer
 		local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
 		t.model_error = clip(if why ~= "" then why else "the model request failed", const.SUMMARY_MAX)
 		t.last_is_final = false

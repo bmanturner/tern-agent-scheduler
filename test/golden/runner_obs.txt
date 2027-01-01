@@ -14,4 +14,5 @@ PASS outcome error => failed/agent_failed
 PASS unknown outcome waits for the idle hold
 PASS an unobserved answer ends the run after a minute of quiet
 PASS unobserved runs wait out retries and injected messages
+PASS an interrupted answer is not the outcome
 PASS no errors

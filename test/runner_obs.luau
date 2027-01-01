@@ -278,6 +278,11 @@ end
 local function injected(kind)
 	return { type = "custom_message", customType = kind, content = "x", display = false }
 end
+local function interrupted(text)
+	local e = fake.omp_reply(text, 0.01)
+	e.message.stopReason, e.message.errorMessage = "aborted", "Interrupted by user"
+	return e
+end
 
 -- 13. nobody watching: a completed answer ends the run after TAIL_QUIET_S of nothing new, not sooner
 do
@@ -338,6 +343,19 @@ do
 	assert(finished(r).state == "finished" and finished(r).summary == "Waiting for the background job.", "nothing came of it: " .. finished(r).state)
 end
 print("PASS unobserved runs wait out retries and injected messages")
+
+-- 15. nobody watching: an answer cut off with Esc is not the outcome; omp waits for the user, then the run failed
+do
+	local r = unwatched("esc")
+	add(interrupted("I will start with"))
+	fake.advance(100000)
+	assert(r.state == "running", "the user may still say how to go on: " .. r.state)
+	fake.advance(140000)
+	local rec = finished(r)
+	assert(rec.state == "failed" and rec.reason_code == "agent_failed" and rec.detail == "Interrupted by user", "interrupted: " .. rec.state .. "/" .. tostring(rec.detail))
+	assert(rec.summary == "Interrupted by user", "the cut-off text is not the result: " .. tostring(rec.summary))
+end
+print("PASS an interrupted answer is not the outcome")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
