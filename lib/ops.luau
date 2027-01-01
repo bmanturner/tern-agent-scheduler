@@ -54,7 +54,7 @@ local FIELD_ORDER = {
 	"name", "prompt", "when", "on.job", "on.pattern", "on",
 	"only_when.branch", "only_when.folders", "only_when.days", "only_when.hours", "only_when.limits", "only_when.script",
 	"only_when.ask", "only_when.ask_role",
-	"role", "profile", "cwd", "approval", "overlap", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
+	"role", "profile", "extensions", "cwd", "approval", "overlap", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
 }
 
 local NOTICE_OUTCOMES: { [string]: boolean } = { posted = true, toasted = true, skipped = true, removed = true }
@@ -136,6 +136,15 @@ local function str(v: unknown, max: number): string?
 		return v:sub(1, max)
 	end
 	return v
+end
+
+-- `s` cut to `n` characters (UTF-8), never mid-character.
+local function clip_chars(s: string, n: number): string
+	local cut = utf8.offset(s, n + 1)
+	if cut == nil or cut > #s then
+		return s
+	end
+	return s:sub(1, cut - 1)
 end
 
 local function trim(s: string): string
@@ -330,7 +339,7 @@ end
 type Creator = { created_by: string, source: string?, who: string }
 
 -- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), on, only_when, quiet_ok,
--- notify_results, max_cost, untrusted_project, profile, approval, overlap (raw request values). `approval` may be no
+-- notify_results, max_cost, untrusted_project, profile, approval, overlap, extensions (raw request values). `approval` may be no
 -- looser than the user's default approval. A job with `on` runs on that event instead of a
 -- schedule, so its `when` stays empty. Always answers, now or once the folder check returns.
 local function create_job(f: { [string]: any }, creator: Creator, respond: Respond, h: Handlers)
@@ -390,6 +399,7 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 		end
 		input.profile = f.profile
 		input.overlap = f.overlap
+		input.extensions = f.extensions
 		if f.approval ~= nil then
 			local default = tostring((jobs.settings().defaults or {}).approval or "yolo")
 			local rank = APPROVAL_RANK[tostring(f.approval)]
@@ -405,6 +415,7 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 			creating = true,
 			defaults = jobs.settings().defaults,
 			profile_exists = profiles.exists,
+			path_exists = store.exists,
 		})
 		if not vok or norm == nil then
 			return respond(fail("invalid", (first_error(errs, "Couldn't create the job."))))
@@ -455,6 +466,7 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 						folder = folder_label,
 						role = "@" .. tostring(job.role),
 						profile = job.profile, -- only for a named omp profile
+						extensions = job.extensions, -- only when set
 						approval = approval,
 						overlap = job.overlap,
 						only_when = if #conditions.describe(job.conditions) > 0 then conditions.describe(job.conditions) else "always",
@@ -867,7 +879,62 @@ local OPS: { [string]: Op } = {
 			notify_results = p.notify_results,
 			max_cost = p.max_cost,
 			untrusted_project = p.untrusted_project,
+			extensions = p.extensions,
 		}, { created_by = "script", source = source, who = source or "A script" }, respond, h)
+	end,
+
+	-- The public request (docs/script-api.md); intents.luau has already refused unknown and mistyped fields. The runs
+	-- of job `job_id`, or of every job a script made with `source` (both: that job, if that source made it), newest
+	-- first, from the ledger only.
+	script_runs = function(p, _origin, respond, _h)
+		local id: string? = p.job_id
+		local source: string? = p.source
+		local ids: { string } = {}
+		if id ~= nil then
+			local job = jobs.get(id)
+			if job == nil or (source ~= nil and job.created_source ~= source) then
+				return respond(fail("no_job", string.format("No job %s%s.", id, if source ~= nil then " from " .. source else "")))
+			end
+			table.insert(ids, id)
+		elseif source ~= nil then
+			for _, job in ipairs(jobs.list()) do
+				if job.created_by == "script" and job.created_source == source then
+					table.insert(ids, job.id)
+				end
+			end
+		else
+			return respond(fail("invalid", "Give job_id or source."))
+		end
+		local since = tonumber(p.since)
+		local limit = tonumber(p.limit) or const.SCRIPT_RUNS_DEFAULT
+		local list: { any } = {}
+		for _, r in ipairs(ledger.recent_of(ids, math.huge)) do
+			if #list >= limit then
+				break
+			end
+			local at = math.max(tonumber(r.created) or 0, tonumber(r.ended) or 0)
+			if since == nil or at >= since then
+				table.insert(list, {
+					run_id = r.run_id,
+					job_id = r.job_id,
+					job_name = r.job_name,
+					state = r.state,
+					reason_code = r.reason_code,
+					trigger = r.trigger,
+					slot = r.slot,
+					created = r.created,
+					started = r.started,
+					ended = r.ended,
+					session_id = r.session_id,
+					session_file = r.session_file,
+					profile = r.profile,
+					extensions = if type(r.extensions) == "table" then array(table.clone(r.extensions :: { any })) else nil,
+					cost = r.cost,
+					summary = if type(r.summary) == "string" then clip_chars(r.summary, const.SCRIPT_RUNS_SUMMARY_MAX) else nil,
+				})
+			end
+		end
+		respond({ ok = true, runs = array(list) })
 	end,
 
 	-- Carly's job_runs: the job's newest runs (1–20, default 5), from its ledger, newest first.

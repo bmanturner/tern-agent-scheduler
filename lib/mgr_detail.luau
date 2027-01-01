@@ -325,6 +325,14 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	if job.untrusted_project == true then
 		table.insert(facts, if type(job.max_cost) == "number" then 5 else 4, kv("Folder settings", "Ignores this folder's omp settings"))
 	end
+	-- right under Agent: the omp extensions its runs load, by file or folder name
+	if type(job.extensions) == "table" and #job.extensions > 0 then
+		local names: { string } = {}
+		for _, path in job.extensions do
+			table.insert(names, string.match(tostring(path), "([^/]+)/*$") or tostring(path))
+		end
+		table.insert(facts, 4, kv("Extensions", table.concat(names, ", ")))
+	end
 	-- An event job: the last event that started a run and the last one skipped, and why, right under When.
 	if on ~= nil then
 		local skipped: any = js.last_skipped

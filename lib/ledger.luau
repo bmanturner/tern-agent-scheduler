@@ -394,6 +394,9 @@ function ledger.reason_text(code: string?, run: Run): string
 			"Blocked: there's no omp profile named %s any more. Edit the job and pick another profile.",
 			tostring(run.profile or "default")
 		)
+	elseif c == "extension_missing" then
+		-- detail: the extension's path (run_launch preflight)
+		return string.format("Blocked: the extension %s is gone. Edit the job or restore it.", tostring(detail or "?"))
 	elseif c == "invalid_job" then
 		return "Blocked: this job's settings are invalid. Open it in Agent Scheduler to fix it."
 	elseif c == "omp_missing" then
@@ -474,6 +477,7 @@ function ledger.new(job: any, fields: { [string]: any }): Run
 		run_dir = string.format("runs/%s/%s", job.id, run_id),
 		role = job.role,
 		profile = if type(job.profile) == "string" then job.profile else nil,
+		extensions = if type(job.extensions) == "table" and #job.extensions > 0 then table.clone(job.extensions) else nil,
 		cwd = job.cwd,
 		allow_home = job.allow_home == true,
 		approval = job.approval,
@@ -628,27 +632,8 @@ function ledger.blocks(job_id: string): { string }
 	return out
 end
 
--- Newest first. job_id nil = every job (ledger/_drafts included).
-function ledger.recent(job_id: string?, n: number): { Run }
-	local out: { Run } = {}
-	local function collect(id: string)
-		local f = load_file(id)
-		for _, item in ipairs(f.items) do
-			if item.run ~= nil then
-				table.insert(out, item.run)
-			end
-		end
-	end
-	if job_id ~= nil then
-		collect(job_id)
-	else
-		for _, name in ipairs(store.list("ledger")) do
-			local id = name:match("^(.+)%.jsonl$")
-			if id ~= nil and removed_jobs[id] ~= true then
-				collect(id)
-			end
-		end
-	end
+-- `out`'s runs newest first, cut to `n`; returns `out`.
+local function newest(out: { Run }, n: number): { Run }
 	table.sort(out, function(a, b)
 		local ka, kb = sort_key(a), sort_key(b)
 		if ka ~= kb then
@@ -662,6 +647,39 @@ function ledger.recent(job_id: string?, n: number): { Run }
 		end
 	end
 	return out
+end
+
+local function collect(out: { Run }, id: string)
+	for _, item in ipairs(load_file(id).items) do
+		if item.run ~= nil then
+			table.insert(out, item.run)
+		end
+	end
+end
+
+-- Newest first. job_id nil = every job (ledger/_drafts included).
+function ledger.recent(job_id: string?, n: number): { Run }
+	local out: { Run } = {}
+	if job_id ~= nil then
+		collect(out, job_id)
+	else
+		for _, name in ipairs(store.list("ledger")) do
+			local id = name:match("^(.+)%.jsonl$")
+			if id ~= nil and removed_jobs[id] ~= true then
+				collect(out, id)
+			end
+		end
+	end
+	return newest(out, n)
+end
+
+-- Newest first, the runs of the jobs `job_ids` together, as ledger.recent orders one job's.
+function ledger.recent_of(job_ids: { string }, n: number): { Run }
+	local out: { Run } = {}
+	for _, id in ipairs(job_ids) do
+		collect(out, id)
+	end
+	return newest(out, n)
 end
 
 -- Runs for the in-flight ids kept in state.json; registers them as live.

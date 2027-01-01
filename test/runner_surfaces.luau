@@ -454,3 +454,63 @@ do
 	assert(saved.profile == "work" and saved.role == "review", "saved: " .. tostring(saved.profile) .. " @" .. tostring(saved.role))
 end
 print("PASS the form's Profile row lists profiles, reloads the role list, is kept across a reload and saved")
+
+-- A job's extensions have no form row: an Edit form keeps them on Save, a reload keeps them, a copy takes them, and the
+-- details show them under Agent.
+do
+	fake.write("/home/u/ext/guard.ts", "export default function () {}")
+	fake.dirs["/home/u/ext/pack"] = true
+	local xj = assert(jobs.create({ name = "Extended", prompt = "x", when = "manual", cwd = "/home/u/proj", extensions = { "/home/u/ext/guard.ts", "/home/u/ext/pack" } }, "x", "user", os.time()))
+	local s = manager.init(scx, { "edit", "/home/u/proj", xj.id, "{}" }, nil)
+	assert(table.concat(s.form.extensions, ",") == "/home/u/ext/guard.ts,/home/u/ext/pack" and not F.dirty(s.form), "carried, unchanged")
+	local back = { cx = s.cx }
+	assert(F.restore(back, F.snapshot(s.form)) and table.concat(back.form.extensions, ",") == "/home/u/ext/guard.ts,/home/u/ext/pack", "kept across a reload")
+	-- a file gone since doesn't hold up saving another field: its run is blocked and says why
+	fake.files["/home/u/ext/guard.ts"] = nil
+	textfield.set(s.form.name, "Extended v2")
+	F.save(s, false)
+	fake.run_until(function()
+		return s.mode ~= "form"
+	end, 5000)
+	local saved: any = jobs.get(xj.id)
+	assert(saved.name == "Extended v2" and table.concat(saved.extensions, ",") == "/home/u/ext/guard.ts,/home/u/ext/pack", "saved with its extensions: " .. tostring(saved.name))
+	fake.write("/home/u/ext/guard.ts", "export default function () {}")
+	__mods.mgr_actions.duplicate(s, xj.id)
+	assert(s.mode == "form" and s.form.id == nil and #s.form.extensions == 2, "the copy takes them")
+	F.save(s, false)
+	fake.run_until(function()
+		return s.mode ~= "form"
+	end, 5000)
+	local copy: any = nil
+	for _, j in jobs.list() do
+		if j.name == "Extended v2 copy" then
+			copy = j
+		end
+	end
+	assert(copy ~= nil and copy.id ~= xj.id and #copy.extensions == 2 and table.find(copy.requires, "extensions") ~= nil, "the copy saved with them")
+	s.mode, s.detail = "detail", { job_id = xj.id }
+	local texts = {}
+	local function walk(n)
+		if type(n) ~= "table" then
+			return
+		end
+		if type(n.t) == "string" then
+			table.insert(texts, n.t)
+		end
+		for _, c in pairs(n) do
+			walk(c)
+		end
+	end
+	-- the ui calls the details make that this file doesn't stub: a node holding their arguments
+	local ui_mt = getmetatable(tern.ui)
+	setmetatable(tern.ui, { __index = function(_, name)
+		return function(...)
+			return { k = name, p = {}, c = table.pack(...) }
+		end
+	end })
+	walk(table.pack(__mods.mgr_detail.view(s)))
+	setmetatable(tern.ui, ui_mt)
+	local at = table.find(texts, "Extensions")
+	assert(at ~= nil and texts[at + 1] == "guard.ts, pack", "details: " .. tostring(at and texts[at + 1]))
+end
+print("PASS extensions: kept by the Edit form, a reload and a copy; the details list them")

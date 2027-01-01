@@ -304,12 +304,26 @@ type RunRec = {
 	cost?: number;
 	block?: string;
 	session_file?: string;
+	session_id?: string;
 	trigger?: string;
 	created?: number;
 	ended?: number;
 	notified?: Record<string, number>;
 };
-type Reply = { ok?: boolean; error?: string; job_id?: string; link?: string; next_at?: number; untrusted_project?: boolean };
+type Reply = {
+	ok?: boolean;
+	error?: string;
+	job_id?: string;
+	link?: string;
+	next_at?: number;
+	untrusted_project?: boolean;
+	extensions?: string[];
+};
+type RunsReply = {
+	ok?: boolean;
+	error?: string;
+	runs?: { run_id?: string; job_id?: string; state?: string; session_id?: string; session_file?: string; extensions?: string[] }[];
+};
 type JobState = { last_event?: { at?: number; text?: string; run_id?: string }; last_skipped?: { why?: string; text?: string; pane?: number } };
 type Pane = { pane?: string; args?: string[]; hibernated?: boolean; omp_session_file?: string };
 
@@ -382,18 +396,19 @@ async function panes(): Promise<Map<string, Pane>> {
 }
 
 let seq = 0;
-// Drops a script_create request (docs/script-api.md) and waits for its reply.
-async function scriptCreate(fields: Record<string, unknown>): Promise<Reply> {
+// Drops a request of `kind` (docs/script-api.md) and waits for its reply.
+async function scriptRequest<T extends { ok?: boolean; error?: string }>(kind: string, fields: Record<string, unknown>): Promise<T> {
 	const id = Array.from({ length: 12 }, () => "abcdefghijklmnopqrstuvwxyz0123456789"[Math.floor(Math.random() * 36)]).join("");
 	mkdirSync(dataPath("intents"), { recursive: true });
 	seq += 1;
 	const f = dataPath("intents", `${Date.now()}-e2e-${seq}.json`);
-	writeFileSync(`${f}.tmp`, JSON.stringify({ format: 1, kind: "script_create", reply: id, source: "e2e", ...fields }));
+	writeFileSync(`${f}.tmp`, JSON.stringify({ format: 1, kind, reply: id, ...fields }));
 	renameSync(`${f}.tmp`, f);
 	const reply = dataPath("replies", `${id}.json`);
 	await waitFor(() => readJson(reply) !== undefined, 30_000);
-	return readJson<Reply>(reply) ?? { ok: false, error: "no reply within 30 s" };
+	return readJson<T>(reply) ?? ({ ok: false, error: "no reply within 30 s" } as T);
 }
+const scriptCreate = (fields: Record<string, unknown>) => scriptRequest<Reply>("script_create", { source: "e2e", ...fields });
 
 async function installPlugin(from: string) {
 	const dest = join(plugins, PLUGIN);
@@ -544,11 +559,15 @@ try {
 	// The jobs for the runs, all due in the same minute.
 	const prompt = (name: string, hold = false) =>
 		`${real && !hold ? "Reply with exactly one line, starting with RESULT:, saying the end-to-end check ran." : "End-to-end check."} E2E-NAME=${name}${hold ? " E2E-HOLD" : ""}`;
-	const [basic, notifyJob, hold, untrusted] = await Promise.all([
+	// An omp extension for e2e-ext's runs (`-e`): a module that registers nothing, so the real omp loads it too.
+	const extFile = join(mk("work", "ext"), "e2e-ext.ts");
+	writeFileSync(extFile, "export default function () {}\n");
+	const [basic, notifyJob, hold, untrusted, extJob] = await Promise.all([
 		scriptCreate({ name: "e2e-basic", prompt: prompt("basic"), when: "in 1m", folder: project }),
 		scriptCreate({ name: "e2e-notify", prompt: prompt("notify"), when: "in 1m", folder: project, notify_results: true }),
 		scriptCreate({ name: "e2e-hold", prompt: prompt("hold", true), when: "in 1m", folder: project }),
 		scriptCreate({ name: "e2e-untrusted", prompt: prompt("untrusted", true), when: "in 1m", folder: project, untrusted_project: true }),
+		scriptCreate({ name: "e2e-ext", prompt: prompt("ext"), when: "in 1m", folder: project, extensions: [extFile] }),
 	]);
 	const notifyMissing = notifyJob.ok !== true && /notify_results/.test(String(notifyJob.error));
 
@@ -599,7 +618,7 @@ try {
 		evSetup = e instanceof Error ? e.message : String(e);
 	}
 
-	const due = Math.max(...[basic, notifyJob, hold, untrusted].map((r) => r.next_at ?? 0));
+	const due = Math.max(...[basic, notifyJob, hold, untrusted, extJob].map((r) => r.next_at ?? 0));
 	const waitMs = Math.max(0, due * 1000 - Date.now()) + (real ? 180_000 : 60_000);
 	console.log(`… waiting for the runs due at ${new Date(due * 1000).toLocaleTimeString()}`);
 
@@ -633,6 +652,31 @@ try {
 		check(r.notified?.result, `no result notice sent for ${r.run_id} (notified: ${JSON.stringify(r.notified)})`);
 		const plain = runOf(basic.job_id);
 		check(!plain?.notified?.result, "the run without notify_results sent a result notice too");
+	});
+
+	await step("script_create with an extension: its run loads it with -e, and script_runs returns the run with its session id", async () => {
+		check(extJob.ok === true, `request refused: ${extJob.error}`);
+		check(extJob.extensions?.length === 1 && extJob.extensions[0] === extFile, `the reply's extensions: ${JSON.stringify(extJob.extensions)}`);
+		await waitFor(() => ended(runOf(extJob.job_id)), waitMs, 1000);
+		const r = runOf(extJob.job_id);
+		check(r, "the run never started");
+		check(r.state === "finished", `run ${r.state}: ${r.reason ?? ""} ${r.detail ?? ""}`);
+		check(r.session_id, "the run has no session id in the ledger");
+		const launch = stubCalls().find((c) => c.kind === "run" && c.argv.includes(`${runDir(r)}/session`));
+		if (!real) {
+			check(launch, "no omp launch logged for the run");
+			const at = launch.argv.indexOf("-e");
+			check(at > launch.argv.indexOf("--config") && launch.argv[at + 1] === extFile, `omp's arguments: ${launch.argv.join(" ")}`);
+			check(launch.argv.includes("--session-id") && launch.argv[launch.argv.indexOf("--session-id") + 1] === r.session_id, "omp wasn't given the run's session id");
+		}
+		const byJob = await scriptRequest<RunsReply>("script_runs", { job_id: extJob.job_id });
+		check(byJob.ok === true, `script_runs refused: ${byJob.error}`);
+		const got = byJob.runs?.[0];
+		check(got && byJob.runs?.length === 1 && got.run_id === r.run_id, `script_runs by job_id: ${JSON.stringify(byJob.runs)}`);
+		check(got.session_id === r.session_id && got.session_file === r.session_file, `the run's session: ${JSON.stringify(got)}`);
+		check(got.state === "finished" && got.extensions?.[0] === extFile, `the run's fields: ${JSON.stringify(got)}`);
+		const bySource = await scriptRequest<RunsReply>("script_runs", { source: "e2e", limit: 50 });
+		check(bySource.ok === true && bySource.runs?.some((x) => x.run_id === r.run_id), `script_runs by source misses the run: ${bySource.error ?? ""}`);
 	});
 
 	if (linux && bannerWhyNot) report("the notice's banner goes through notify-send", "SKIP", bannerWhyNot);

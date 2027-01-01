@@ -89,12 +89,19 @@ local const = {
 	BACKUP_FILE_MAX = 16777216, -- read cap per copied file; a file tern.fs can't read is copied by /bin/cp
 	BACKUP_STEP_FILES = 16, -- files copied per timer tick, so a backup never holds the host for long
 	BACKUP_STEP_MS = 20,
+	-- omp extensions a job's runs load (`-e <path>`, docs/script-api.md)
+	EXTENSIONS_MAX = 8,
+	-- script_runs (docs/script-api.md): runs per reply, and each run's summary cut to this many bytes
+	SCRIPT_RUNS_DEFAULT = 20,
+	SCRIPT_RUNS_MAX = 50,
+	SCRIPT_RUNS_SUMMARY_MAX = 500,
 }
 
 -- The kinds an intent file may carry (lib/intents.luau): only scripts use files (docs/script-api.md). Windows send
 -- plugin messages (lib/ops.luau), which never take these kinds.
 const.INTENT_KINDS = {
 	script_create = true,
+	script_runs = true,
 } :: { [string]: boolean }
 
 -- Run states (EN §7.2)

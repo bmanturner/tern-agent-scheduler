@@ -39,6 +39,7 @@ export type Form = {
 	role: string,
 	profile: string, -- the omp profile runs use; "default" for omp's default profile
 	overlap: string, -- skip | queue | parallel; no row yet, kept from the job or a job file
+	extensions: { string }, -- omp extension paths runs load (`-e`); no row yet, kept from the job, a copy or a job file
 	catch_up: string,
 	approval: string,
 	stop_s: number,

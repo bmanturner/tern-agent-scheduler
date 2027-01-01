@@ -1,8 +1,8 @@
 --!strict
 -- lib/intents.luau : the file channel from a script to the host (EN §2.3 + plan overrides 8-9).
 -- Files `intents/<t_ms13>-<win8>-<seq4>.json`, applied in name order inside a time budget and removed
--- after applying. Only `script_create` (const.INTENT_KINDS) is applied: it runs lib/ops.luau's op and answers
--- through `replies/<reply>.json`. It is a public contract (docs/script-api.md): add fields only as optional,
+-- after applying. Only `script_create` and `script_runs` (const.INTENT_KINDS) are applied: each runs lib/ops.luau's op
+-- and answers through `replies/<reply>.json`. It is a public contract (docs/script-api.md): add fields only as optional,
 -- never rename or remove one. Windows reach the host by plugin messages (lib/ops.luau); files of any other
 -- kind come from a window on an older version (0.13 and before) or are stale, and are dropped.
 local const = require("./const")
@@ -77,20 +77,44 @@ local SCRIPT_FIELDS: { [string]: boolean } = {
 	format = true, kind = true, reply = true, expires = true, source = true,
 	name = true, prompt = true, when = true, folder = true, role = true, quiet_ok = true, only_when = true,
 	max_cost = true, untrusted_project = true, notify_results = true, on = true,
-	profile = true, approval = true, overlap = true,
+	profile = true, approval = true, overlap = true, extensions = true,
 }
 local SCRIPT_TEXT = { "name", "prompt", "when", "folder", "role", "source", "profile", "approval", "overlap" }
 
-local function script_problem(p: { [string]: any }): string?
+-- A JSON array of strings (an empty one too).
+local function text_list(v: unknown): boolean
+	if type(v) ~= "table" then
+		return false
+	end
+	local t = v :: { [any]: any }
+	local n = 0
+	for _, s in pairs(t) do
+		if type(s) ~= "string" then
+			return false
+		end
+		n += 1
+	end
+	return n == #t
+end
+
+local function unknown_field(p: { [string]: any }, allowed: { [string]: boolean }): string?
 	local keys: { string } = {}
 	for k in pairs(p) do
 		table.insert(keys, tostring(k))
 	end
 	table.sort(keys)
 	for _, k in ipairs(keys) do
-		if not SCRIPT_FIELDS[k] then
+		if not allowed[k] then
 			return string.format("Unknown field “%s”.", k)
 		end
+	end
+	return nil
+end
+
+local function script_problem(p: { [string]: any }): string?
+	local unknown = unknown_field(p, SCRIPT_FIELDS)
+	if unknown ~= nil then
+		return unknown
 	end
 	for _, k in ipairs(SCRIPT_TEXT) do
 		if p[k] ~= nil and type(p[k]) ~= "string" then
@@ -112,6 +136,9 @@ local function script_problem(p: { [string]: any }): string?
 	if p.on ~= nil and (type(p.on) ~= "table" or p.on[1] ~= nil) then
 		return "on must be an object, like {\"event\": \"command\", \"pattern\": \"npm test\"}."
 	end
+	if p.extensions ~= nil and not text_list(p.extensions) then
+		return "extensions must be a list of full paths."
+	end
 	if p.source ~= nil and validate.source(p.source) == nil then
 		return "source: use 1 to 24 letters, digits, - or _."
 	end
@@ -121,31 +148,78 @@ end
 -- Job files (lib/jobfile.luau) are held to the same checks.
 intents.script_problem = script_problem
 
+-- ---------- script_runs ----------
+
+-- The public request (docs/script-api.md), as strict as script_create's. Which job and the run list are lib/ops.luau's.
+local RUNS_FIELDS: { [string]: boolean } = {
+	format = true, kind = true, reply = true, expires = true,
+	job_id = true, source = true, since = true, limit = true,
+}
+
+local function runs_problem(p: { [string]: any }): string?
+	local unknown = unknown_field(p, RUNS_FIELDS)
+	if unknown ~= nil then
+		return unknown
+	end
+	if p.job_id ~= nil and type(p.job_id) ~= "string" then
+		return "job_id must be text."
+	end
+	if p.source ~= nil and validate.source(p.source) == nil then
+		return "source: use 1 to 24 letters, digits, - or _."
+	end
+	if p.since ~= nil and type(p.since) ~= "number" then
+		return "since must be a number (unix seconds)."
+	end
+	local limit = p.limit
+	if limit ~= nil and (type(limit) ~= "number" or limit % 1 ~= 0 or limit < 1 or limit > const.SCRIPT_RUNS_MAX) then
+		return string.format("limit must be a whole number from 1 to %d.", const.SCRIPT_RUNS_MAX)
+	end
+	if p.expires ~= nil and type(p.expires) ~= "number" then
+		return "expires must be a number (unix seconds)."
+	end
+	return nil
+end
+
 -- ---------- applying ----------
 
--- One script_create request: without a valid reply id it is dropped; a refused field answers in the reply.
-local function apply(p: { [string]: any }, h: Handlers)
+-- Per kind: the field check, the reply when it fails unexpectedly, and the reply when it came too late.
+local KIND_COPY: { [string]: { problem: ({ [string]: any }) -> string?, failed: string, expired: string } } = {
+	script_create = {
+		problem = script_problem,
+		failed = "Agent Scheduler couldn't create the job.",
+		expired = "Timed out before Agent Scheduler could create it.",
+	},
+	script_runs = {
+		problem = runs_problem,
+		failed = "Agent Scheduler couldn't read the runs.",
+		expired = "Timed out before Agent Scheduler could read the runs.",
+	},
+}
+
+-- One request of an accepted kind: without a valid reply id it is dropped; a refused field answers in the reply.
+local function apply(kind: string, p: { [string]: any }, h: Handlers)
 	local rid = reply_id(p.reply)
 	if rid == nil then
-		log_warn("intents: script_create without a valid reply id")
+		log_warn("intents: " .. kind .. " without a valid reply id")
 		return
 	end
 	local reply: string = rid
-	local ok, problem = pcall(script_problem, p)
+	local copy = KIND_COPY[kind]
+	local ok, problem = pcall(copy.problem, p)
 	if not ok then
-		log_warn("intents: script_create failed", tostring(problem))
-		pcall(reply_error, reply, "Agent Scheduler couldn't create the job.")
+		log_warn("intents: " .. kind .. " failed", tostring(problem))
+		pcall(reply_error, reply, copy.failed)
 		return
 	elseif problem ~= nil then
 		pcall(reply_error, reply, problem)
 		return
 	end
-	ops.run("script_create", p, { window = nil, via = "file" }, function(r: ops.Reply)
+	ops.run(kind, p, { window = nil, via = "file" }, function(r: ops.Reply)
 		-- the reply file's fields: no code or rev
 		local out = table.clone(r)
 		out.code = nil
 		out.rev = nil
-		if out.ok == true then
+		if kind == "script_create" and out.ok == true then
 			out.link = deeplink.build("job", out.job_id) -- opens the job in the manager; it never runs it
 		end
 		write_reply(reply, out)
@@ -199,7 +273,7 @@ function intents.drain(deadline_ms: number, h: Handlers): number
 						local label = kind_label(kind)
 						if not dropped_logged[label] then
 							dropped_logged[label] = true
-							log_warn("intents: dropping " .. label .. " request files; only script_create is accepted")
+							log_warn("intents: dropping " .. label .. " request files; only script_create and script_runs are accepted")
 						end
 					elseif p.format ~= 1 then
 						log_warn("intents: dropping intent", name, kind)
@@ -207,10 +281,10 @@ function intents.drain(deadline_ms: number, h: Handlers): number
 						log_warn("intents: dropping expired intent", name, kind)
 						local reply = reply_id(p.reply)
 						if reply ~= nil then
-							pcall(reply_error, reply, "Timed out before Agent Scheduler could create it.")
+							pcall(reply_error, reply, KIND_COPY[kind].expired)
 						end
 					else
-						local aok, aerr = pcall(apply, p, h)
+						local aok, aerr = pcall(apply, kind, p, h)
 						if not aok then
 							log_warn("intents: apply failed", name, tostring(aerr))
 						end

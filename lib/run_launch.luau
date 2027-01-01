@@ -82,6 +82,13 @@ local function preflight(run: Run, job: { [string]: any }, done: (string?, PreRe
 			if profile ~= nil and not profiles.exists(profile) then
 				return done("profile_missing", nil)
 			end
+			-- an extension omp can't load would fail the run at start: block it and name the path
+			for _, path in (if type(job.extensions) == "table" then job.extensions else {}) :: { string } do
+				if not T().fs.exists(path) then
+					run.detail = path
+					return done("extension_missing", nil)
+				end
+			end
 			local function with_list(list: { string }?)
 				local unverified = list == nil
 				if list ~= nil then
@@ -394,6 +401,7 @@ local function take_job(run: Run, job: { [string]: any })
 	run.job_name = job.name
 	run.role = job.role
 	run.profile = if type(job.profile) == "string" then job.profile else nil
+	run.extensions = if type(job.extensions) == "table" and #job.extensions > 0 then table.clone(job.extensions) else nil
 	run.cwd = job.cwd
 	run.allow_home = job.allow_home == true
 	run.approval = job.approval

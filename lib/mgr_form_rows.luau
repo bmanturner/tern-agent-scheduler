@@ -158,6 +158,7 @@ local ON_ROWS: { [string]: boolean } = { on_event = true, on_job = true, on_patt
 -- Validation field -> form row, for the fields that don't share their row's name.
 local ERROR_ROW: { [string]: string } = {
 	cwd = "folder",
+	extensions = "profile", -- no row of their own: shown with the omp profile
 	max_runtime_s = "stop",
 	["only_when.branch"] = "c_branch",
 	["only_when.folders"] = "c_paths",

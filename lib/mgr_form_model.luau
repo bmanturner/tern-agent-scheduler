@@ -23,6 +23,7 @@ export type Seed = {
 	role: string?,
 	profile: string?, -- the omp profile ("default" or nil: omp's default)
 	overlap: string?, -- skip | queue | parallel (no row yet: a job file's or the saved job's, kept)
+	extensions: { string }?, -- omp extension paths (no row yet: a job file's, a copy's or the saved job's, kept)
 	enabled: boolean?,
 	catch_up: string?,
 	approval: string?,
@@ -84,6 +85,7 @@ local function snapshot_of(form: Form): { [string]: any }
 		role = form.role,
 		profile = form.profile,
 		overlap = form.overlap,
+		extensions = table.concat(form.extensions, "\n"), -- text, so a snapshot compares by value
 		catch_up = form.catch_up,
 		approval = form.approval,
 		stop_s = form.stop_s,
@@ -162,6 +164,7 @@ function M.new(seed: Seed, id: string?, title: string): Form
 		role = seed.role or (type(d.role) == "string" and d.role) or "default",
 		profile = if type(seed.profile) == "string" and seed.profile ~= "" then seed.profile else "default",
 		overlap = seed.overlap or (type(d.overlap) == "string" and d.overlap) or "skip",
+		extensions = if type(seed.extensions) == "table" then table.clone(seed.extensions) else {},
 		catch_up = seed.catch_up or (type(d.catch_up) == "string" and d.catch_up) or "within",
 		approval = seed.approval or (type(d.approval) == "string" and d.approval) or "yolo",
 		stop_s = seed.stop_s or (type(d.max_runtime_s) == "number" and d.max_runtime_s) or const.MAXRUN_DEFAULT_S,
@@ -258,6 +261,7 @@ local function saved_seed(job_id: string): Seed?
 		role = job.role,
 		profile = if type(job.profile) == "string" then job.profile else nil,
 		overlap = job.overlap,
+		extensions = if type(job.extensions) == "table" then table.clone(job.extensions) else nil,
 		enabled = job.enabled ~= false,
 		only_when = conditions.to_input(job.conditions),
 		quiet_ok = job.quiet_ok == true,

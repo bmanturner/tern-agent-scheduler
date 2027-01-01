@@ -1,0 +1,6 @@
+PASS extensions: full paths that exist, each once, up to 8; none stored as absent; requires lists them
+PASS argv: -e <path> after --config for each extension; unchanged without any
+PASS a run, its record and Tern's reopen carry the extensions
+PASS a missing extension blocks the run: Blocked: the extension /home/u/ext/guard.ts is gone. Edit the job or restore it.
+PASS the AI check loads no extensions
+PASS no errors

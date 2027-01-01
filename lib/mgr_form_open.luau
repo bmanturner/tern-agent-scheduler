@@ -92,6 +92,15 @@ local function apply_changes(seed: Seed, changes: { [string]: any })
 	if overlap == "skip" or overlap == "queue" or overlap == "parallel" then
 		seed.overlap = overlap
 	end
+	if type(changes.extensions) == "table" then
+		local list: { string } = {}
+		for _, p in ipairs(changes.extensions) do
+			if type(p) == "string" then
+				table.insert(list, p)
+			end
+		end
+		seed.extensions = list -- checked (and `~` expanded) on Save
+	end
 	local approval = text("approval")
 	if approval ~= nil then
 		seed.approval = APPROVAL_WORDS[string.lower(C.trim(approval))] or seed.approval
@@ -149,6 +158,7 @@ local CHANGE_ROWS: { { string } } = {
 	{ "catch_up", "catch_up" },
 	{ "folder", "folder" },
 	{ "profile", "profile" },
+	{ "extensions", "profile" }, -- no row of their own
 	{ "role", "role" },
 	{ "approval", "approval" },
 	{ "stop_s", "stop" },

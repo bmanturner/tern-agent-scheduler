@@ -671,6 +671,7 @@ local function validation_ctx(self_id: string?, now: number, creating: boolean):
 		creating = creating,
 		defaults = settings_tbl.defaults,
 		profile_exists = profiles.exists,
+		path_exists = store.exists,
 	}
 end
 

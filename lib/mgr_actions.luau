@@ -71,6 +71,7 @@ function A.duplicate(state: State, job_id: string)
 		role = job.role,
 		profile = if type(job.profile) == "string" then job.profile else nil,
 		overlap = job.overlap,
+		extensions = if type(job.extensions) == "table" then table.clone(job.extensions) else nil,
 		enabled = false,
 		catch_up = job.catch_up,
 		approval = job.approval,

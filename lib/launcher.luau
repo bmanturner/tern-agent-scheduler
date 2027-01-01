@@ -109,6 +109,22 @@ local function req_profile(req: LaunchRequest): string?
 	return launcher.profile(req.run)
 end
 
+-- `-e <path>` for each omp extension a run loads (ledger.new and take_job copy the job's), appended to `argv`. Not
+-- through the run's omp.yml: a settings array there would replace the profile's own extensions, and omp adds explicit
+-- `-e` paths to the ones it discovers. Nothing without extensions, so such an argv is as before.
+local function add_extensions(argv: { string }, run: { [string]: any })
+	local list = run.extensions
+	if type(list) ~= "table" then
+		return
+	end
+	for _, path in list do
+		if type(path) == "string" and path ~= "" then
+			table.insert(argv, "-e")
+			table.insert(argv, path)
+		end
+	end
+end
+
 -- `list` appended to `head`, in place; returns `head`.
 local function append(head: { string }, list: { string }): { string }
 	for _, s in ipairs(list) do
@@ -136,6 +152,7 @@ function launcher.omp_argv(req: LaunchRequest): { string }
 		"--config",
 		dir .. "/omp.yml",
 	})
+	add_extensions(a, req.run)
 	local cap = tonumber(field(req, "max_cost"))
 	if cap ~= nil and cap > 0 then
 		table.insert(a, "--max-cost")
@@ -924,7 +941,7 @@ function launcher.queued(): number
 end
 
 -- omp's argv for reopening a run's chat, without the flag and the session: the run's omp profile, session dir,
--- approval mode and config, and no `@…/prompt.md`. Shared by "Open run" and the `reopen` filter (lib/reopen.luau). Never
+-- approval mode, config and extensions, and no `@…/prompt.md`. Shared by "Open run" and the `reopen` filter (lib/reopen.luau). Never
 -- `--session-id`: omp refuses it next to `--resume`, `--restore` and `--fork`.
 function launcher.resume_args(run: { [string]: any }, bins: Bins): { string }
 	local dir = store.path(tostring(run.run_dir))
@@ -936,6 +953,7 @@ function launcher.resume_args(run: { [string]: any }, bins: Bins): { string }
 		"--config",
 		dir .. "/omp.yml",
 	})
+	add_extensions(argv, run)
 	if run.allow_home == true then
 		table.insert(argv, "--allow-home")
 	end

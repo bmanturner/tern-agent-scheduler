@@ -92,6 +92,7 @@ local SAVE_FIELDS: { [string]: { string } } = {
 	role = { "role" },
 	profile = { "profile" },
 	overlap = { "overlap" },
+	extensions = { "extensions" },
 	catch_up = { "catch_up", "catch_up_window_s" },
 	approval = { "approval" },
 	stop_s = { "max_runtime_s" },

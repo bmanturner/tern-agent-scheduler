@@ -5,6 +5,7 @@ local C = require("./mgr_common")
 local validate = require("./validate")
 local jobs = require("./jobs")
 local profiles = require("./profiles")
+local store = require("./store")
 local Rows = require("./mgr_form_rows")
 local Model = require("./mgr_form_model")
 local When = require("./mgr_form_when")
@@ -35,6 +36,7 @@ function M.input(form: Form): validate.JobInput
 		role = form.role,
 		profile = form.profile,
 		overlap = form.overlap,
+		extensions = form.extensions, -- an empty list: none
 		cwd = form.folder.text,
 		approval = form.approval,
 		max_runtime_s = form.stop_s,
@@ -60,6 +62,8 @@ function M.errors(state: State): { [string]: string }
 		home = C.home(),
 		creating = form.id == nil,
 		profile_exists = profiles.exists,
+		-- a saved job's extensions are checked when the run starts (extension_missing); new or changed ones here
+		path_exists = if form.id == nil or form.orig.extensions ~= table.concat(form.extensions, "\n") then store.exists else nil,
 	})
 	local out: { [string]: string } = {}
 	for field, msg in errs do

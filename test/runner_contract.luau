@@ -208,6 +208,14 @@ for k in ow_block:gmatch('"([%w_]+)"') do
 end
 table.sort(ow_keys)
 print("script_create only_when " .. table.concat(ow_keys, " "))
+local runs_block = __src.intents:match("\nlocal RUNS_FIELDS[^\n]*\n(.-)\n}")
+assert(runs_block, "RUNS_FIELDS found in lib/intents.luau")
+local runs_fields = {}
+for f in runs_block:gmatch("([%w_]+) = true") do
+	table.insert(runs_fields, f)
+end
+table.sort(runs_fields)
+print("script_runs fields " .. table.concat(runs_fields, " "))
 
 -- the run-pane marker and the reopen session pattern
 local MARKER = __src.tern_state:match('\nlocal MARKER = "([^"]+)"')
@@ -416,7 +424,7 @@ assert(fake.reply("oldcarly0001") == nil and fake.reply("oldcheck0001") == nil, 
 assert(#fake.calls_of("new") == new_before and #fake.calls_of("focus") == focus_before, "no run launched, nothing focused")
 local dropped = {}
 for i = warns_before + 1, #fake.warns do
-	if fake.warns[i]:match("^intents: dropping .+ request files; only script_create is accepted$") then
+	if fake.warns[i]:match("^intents: dropping .+ request files; only script_create and script_runs are accepted$") then
 		assert(dropped[fake.warns[i]] == nil, "logged once: " .. fake.warns[i])
 		dropped[fake.warns[i]] = true
 	end
@@ -464,6 +472,16 @@ if sj == nil then
 	sj, sr = (tostring(session_dir) .. "/2026-10-14T14-00-05-000Z_x.jsonl"):match(SESSION_PAT)
 end
 print("reopen pattern finds the run's sessions: " .. tostring(sj == run.job_id and sr == run.run_id))
+
+request(3, { format = 1, kind = "script_runs", reply = "contract0003", job_id = mine.id, limit = 5 })
+local runs_reply = fake.reply("contract0003")
+assert(runs_reply and runs_reply.ok == true and #runs_reply.runs == 1, "script_runs ok: " .. tern.json.encode(runs_reply))
+print("script_runs reply " .. table.concat(sorted_keys(runs_reply), " "))
+print("script_runs run " .. table.concat(sorted_keys(runs_reply.runs[1]), " "))
+request(4, { format = 1, kind = "script_runs", reply = "contract0004", source = "contract", state = "running" })
+local runs_bad = fake.reply("contract0004")
+assert(runs_bad and runs_bad.ok == false, "unknown field refused")
+print("script_runs error reply " .. table.concat(sorted_keys(runs_bad), " ") .. ": " .. tostring(runs_bad.error))
 
 -- data file names (ids, times and scratch names replaced), then the kv keys
 local function norm(rel)

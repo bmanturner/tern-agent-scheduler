@@ -21,6 +21,8 @@ export type JobInput = {
 	role: string?,
 	-- the omp profile runs use: a name, or "default"/"" (or false) for omp's default profile
 	profile: any,
+	-- omp extensions runs load (`-e`): a list of full paths (or `~/…`); an empty list (or false) clears them
+	extensions: any,
 	cwd: string?,
 	approval: string?,
 	overlap: string?, -- skip | queue | parallel: what a run due while the job's previous run is active does
@@ -48,6 +50,8 @@ export type Ctx = {
 	defaults: { [string]: any }?,
 	-- true when omp profile `p` exists (lib/profiles.luau); nil skips that check (the name rule still applies)
 	profile_exists: ((string) -> boolean)?,
+	-- true when an absolute path is a file or folder (an extension); nil skips that check (the other rules apply)
+	path_exists: ((string) -> boolean)?,
 }
 
 local MIN_INTERVAL_COPY = "Agent runs shorter than 5 minutes apart tend to overlap. Use every 5m or more."
@@ -55,6 +59,16 @@ local MIN_INTERVAL_COPY = "Agent runs shorter than 5 minutes apart tend to overl
 local HOME_COPY = "The agent may work in a temporary folder instead of your home folder. Pick a project folder for predictable results."
 validate.HOME_COPY = HOME_COPY
 local PROFILE_COPY = "Profile names use lowercase letters, numbers, ., - and _."
+local EXTENSIONS_COPY = "extensions must be a list of full paths."
+
+-- True for a non-empty table whose keys are exactly 1..#t (a JSON array).
+local function is_list(t: { [any]: any }): boolean
+	local n = 0
+	for _ in pairs(t) do
+		n += 1
+	end
+	return n > 0 and n == #t
+end
 local UNSAFE_COPY = "Folder names can't contain control characters (like a newline)."
 local RUNTIME_COPY = "Use a time like 45m or 2h (up to 8h)."
 local COST_COPY = "Use a spend cap from $0.01 to $1000."
@@ -498,6 +512,45 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 		end
 	end
 
+	-- omp extensions: full paths, each once, that exist; stored as the list, none as absent (false clears it)
+	if fields.extensions ~= nil then
+		local list = fields.extensions
+		if list == false or (type(list) == "table" and next(list) == nil) then
+			out.extensions = false
+		elseif type(list) ~= "table" or not is_list(list) then
+			errs.extensions = EXTENSIONS_COPY
+		elseif #list > const.EXTENSIONS_MAX then
+			errs.extensions = string.format("Use up to %d extensions.", const.EXTENSIONS_MAX)
+		else
+			local paths: { string } = {}
+			for _, raw in ipairs(list) do
+				if type(raw) ~= "string" then
+					errs.extensions = EXTENSIONS_COPY
+					break
+				end
+				local p = strip_trailing_slashes(expand_home(trim(raw), ctx.home))
+				if p:sub(1, 1) ~= "/" then
+					errs.extensions = string.format("Use a full path starting with / or ~ for the extension %s.", trim(raw))
+				elseif #p > 1024 then
+					errs.extensions = "That extension path is too long."
+				elseif p:find("%c") ~= nil then
+					errs.extensions = "Extension paths can't contain control characters (like a newline)."
+				elseif table.find(paths, p) ~= nil then
+					errs.extensions = string.format("The extension %s is listed twice.", p)
+				elseif ctx.path_exists ~= nil and not ctx.path_exists(p) then
+					errs.extensions = string.format("There's no extension at %s.", p)
+				end
+				if errs.extensions ~= nil then
+					break
+				end
+				table.insert(paths, p)
+			end
+			if errs.extensions == nil then
+				out.extensions = paths
+			end
+		end
+	end
+
 	-- cwd
 	if fields.cwd ~= nil or creating then
 		local raw = trim(fields.cwd or "")
@@ -620,11 +673,11 @@ local KINDS = { manual = true, cron = true, interval = true, once = true }
 
 -- The features a stored job's `requires` list may name. A newer Agent Scheduler lists one there when a job depends
 -- on it (anything that limits or redirects its runs); a version that doesn't know it never runs the job.
-validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true, on = true, profile = true } :: { [string]: boolean }
+validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true, on = true, profile = true, extensions = true } :: { [string]: boolean }
 -- The job fields that restrict a run, each listed in `requires` (under its own name) while it is set. `on` is listed
--- because an older version would read an event job as one it can run on a schedule, and `profile` because an older
--- version would run the job under omp's default profile.
-local RESTRICTIONS = { "max_cost", "untrusted_project", "on", "profile" }
+-- because an older version would read an event job as one it can run on a schedule, `profile` because an older
+-- version would run the job under omp's default profile, and `extensions` because it would run the job without them.
+local RESTRICTIONS = { "max_cost", "untrusted_project", "on", "profile", "extensions" }
 
 local function restricted(job: any, key: string): boolean
 	if key == "max_cost" then
@@ -633,6 +686,8 @@ local function restricted(job: any, key: string): boolean
 		return type(job.on) == "table"
 	elseif key == "profile" then
 		return type(job.profile) == "string"
+	elseif key == "extensions" then
+		return type(job.extensions) == "table"
 	end
 	return job[key] == true
 end
@@ -652,6 +707,9 @@ function validate.sync_requires(job: { [string]: any })
 	end
 	if type(job.profile) ~= "string" or job.profile == "" or job.profile == "default" then
 		job.profile = nil
+	end
+	if type(job.extensions) ~= "table" or next(job.extensions) == nil then
+		job.extensions = nil
 	end
 	local list: { string } = {}
 	if type(job.requires) == "table" then
@@ -799,6 +857,17 @@ function validate.stored(job: any): string?
 	end
 	if job.overlap ~= nil and job.overlap ~= "skip" and job.overlap ~= "queue" and job.overlap ~= "parallel" then
 		return "Invalid overlap setting."
+	end
+	if job.extensions ~= nil then
+		local list = job.extensions
+		if type(list) ~= "table" or #list < 1 or #list > const.EXTENSIONS_MAX then
+			return "Invalid extensions."
+		end
+		for _, p in list do
+			if type(p) ~= "string" or p:sub(1, 1) ~= "/" or #p > 1024 or p:find("%c") ~= nil then
+				return "Invalid extensions."
+			end
+		end
 	end
 	if job.max_runtime_s ~= nil and int_in(job.max_runtime_s, const.MAXRUN_MIN_S, const.MAXRUN_MAX_S) == nil then
 		return "Invalid time limit."

@@ -49,6 +49,7 @@ function M.snapshot(form: Form): { [string]: any }
 		role = form.role,
 		profile = form.profile,
 		overlap = form.overlap,
+		extensions = if #form.extensions > 0 then form.extensions else nil,
 		catch_up = form.catch_up,
 		approval = form.approval,
 		stop_s = form.stop_s,
@@ -139,6 +140,18 @@ function M.restore(state: State, saved: any): boolean
 	local function str(v: any): string?
 		return if type(v) == "string" then v else nil
 	end
+	local function strs(v: any): { string }?
+		if type(v) ~= "table" then
+			return nil
+		end
+		local out: { string } = {}
+		for _, x in ipairs(v) do
+			if type(x) == "string" then
+				table.insert(out, x)
+			end
+		end
+		return if #out > 0 then out else nil
+	end
 	local seed: Seed = {
 		name = str(s.name),
 		prompt = str(s.prompt),
@@ -147,6 +160,7 @@ function M.restore(state: State, saved: any): boolean
 		role = str(s.role),
 		profile = str(s.profile),
 		overlap = str(s.overlap),
+		extensions = strs(s.extensions),
 		enabled = if type(s.enabled) == "boolean" then s.enabled else nil,
 		quiet_ok = if type(s.quiet_ok) == "boolean" then s.quiet_ok else nil,
 		notify_results = if type(s.notify_results) == "boolean" then s.notify_results else nil,

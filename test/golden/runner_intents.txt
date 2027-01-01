@@ -1,16 +1,16 @@
-log intents: dropping (no kind) request files; only script_create is accepted
-log intents: dropping carly_create request files; only script_create is accepted
-log intents: dropping check_conditions request files; only script_create is accepted
-log intents: dropping create request files; only script_create is accepted
-log intents: dropping delete request files; only script_create is accepted
-log intents: dropping focus_manager request files; only script_create is accepted
-log intents: dropping obs request files; only script_create is accepted
-log intents: dropping pause request files; only script_create is accepted
-log intents: dropping pause_all request files; only script_create is accepted
-log intents: dropping run_now request files; only script_create is accepted
-log intents: dropping session_ended request files; only script_create is accepted
-log intents: dropping settings request files; only script_create is accepted
-log intents: dropping update request files; only script_create is accepted
+log intents: dropping (no kind) request files; only script_create and script_runs are accepted
+log intents: dropping carly_create request files; only script_create and script_runs are accepted
+log intents: dropping check_conditions request files; only script_create and script_runs are accepted
+log intents: dropping create request files; only script_create and script_runs are accepted
+log intents: dropping delete request files; only script_create and script_runs are accepted
+log intents: dropping focus_manager request files; only script_create and script_runs are accepted
+log intents: dropping obs request files; only script_create and script_runs are accepted
+log intents: dropping pause request files; only script_create and script_runs are accepted
+log intents: dropping pause_all request files; only script_create and script_runs are accepted
+log intents: dropping run_now request files; only script_create and script_runs are accepted
+log intents: dropping session_ended request files; only script_create and script_runs are accepted
+log intents: dropping settings request files; only script_create and script_runs are accepted
+log intents: dropping update request files; only script_create and script_runs are accepted
 PASS other kinds dropped unapplied, one log line per kind
 PASS a later drain logs its kinds again, once each
 PASS script_create in another format dropped without a reply
@@ -30,5 +30,7 @@ PASS script_create sets profile, approval and overlap; approval no looser than t
 PASS script_create expired
 PASS carly_create still marked by Carly
 PASS creation banner only when the job's system notification is on
+PASS script_create extensions: full paths that exist, each once, up to 8, echoed
+PASS script_runs by job_id or source, since and limit, newest first, with each run's session id
 PASS replies pruned
 PASS no errors

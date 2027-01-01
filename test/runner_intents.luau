@@ -1,5 +1,6 @@
--- The allowlist (script_create only), every other kind's file dropped and logged once per kind per drain, retry of
--- undecodable files, script_create and its replies; focus_manager, roles_request and carly_create by message.
+-- The allowlist (script_create and script_runs), every other kind's file dropped and logged once per kind per drain,
+-- retry of undecodable files, script_create, script_runs and their replies; focus_manager, roles_request and
+-- carly_create by message.
 local jobs, runner, intents, ops = __mods.jobs, __mods.runner, __mods.intents, __mods.ops
 
 fake.dirs["/home/u/proj"] = true
@@ -41,7 +42,7 @@ end
 local function drop_lines(from)
 	local out = {}
 	for i = from + 1, #fake.warns do
-		if fake.warns[i]:match("^intents: dropping .+ request files; only script_create is accepted$") then
+		if fake.warns[i]:match("^intents: dropping .+ request files; only script_create and script_runs are accepted$") then
 			table.insert(out, fake.warns[i])
 		end
 	end
@@ -92,7 +93,7 @@ send({ format = 1, kind = "pause", job_id = base.id })
 send({ format = 1, kind = "pause", job_id = base.id })
 settle()
 local again = drop_lines(warns1)
-assert(#again == 1 and again[1] == "intents: dropping pause request files; only script_create is accepted", "later drain: " .. table.concat(again, "; "))
+assert(#again == 1 and again[1] == "intents: dropping pause request files; only script_create and script_runs are accepted", "later drain: " .. table.concat(again, "; "))
 assert(jobs.get(base.id).enabled ~= false and pending() == 0, "still dropped")
 print("PASS a later drain logs its kinds again, once each")
 
@@ -298,6 +299,127 @@ assert(cq and cq.ok == true and jobs.get(cq.job_id).system_notification == false
 assert(#fake.calls_of("osascript") == n_banners, "no creation banner while system notifications are off")
 assert(jobs.set_settings({ defaults = { system_notification = true } }))
 print("PASS creation banner only when the job's system notification is on")
+
+-- extensions: full paths that exist, each once, up to 8; echoed in the reply; also for an untrusted folder
+do
+	fake.write("/home/u/ext/guard.ts", "export default function () {}")
+	fake.dirs["/home/u/ext/pack"] = true
+	local before = #jobs.list()
+	local r = script("eeeeeeeeee01", { name = "with-ext", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", extensions = { "/home/u/ext/guard.ts", "~/ext/pack/" } })
+	assert(r and r.ok == true and #r.extensions == 2 and r.extensions[1] == "/home/u/ext/guard.ts" and r.extensions[2] == "/home/u/ext/pack", "reply echoes them as saved: " .. tern.json.encode(r))
+	local j = jobs.get(r.job_id)
+	assert(#j.extensions == 2 and table.find(j.requires, "extensions") ~= nil, "job fields")
+	local u = script("eeeeeeeeee02", { name = "untrusted-ext", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", untrusted_project = true, extensions = { "/home/u/ext/guard.ts" } })
+	assert(u and u.ok == true and u.untrusted_project == true and u.extensions[1] == "/home/u/ext/guard.ts", "an untrusted folder takes the caller's extensions: " .. tern.json.encode(u))
+	local e = script("eeeeeeeeee03", { name = "empty-ext", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", extensions = {} })
+	assert(e and e.ok == true and e.extensions == nil and jobs.get(e.job_id).extensions == nil and jobs.get(e.job_id).requires == nil, "an empty list: none")
+	local nine = {}
+	for i = 1, 9 do
+		nine[i] = "/home/u/ext/guard.ts"
+	end
+	for _, c in ipairs({
+		{ "eeeeeeeeee04", { "/home/u/ext/nope.ts" }, "There's no extension at /home/u/ext/nope.ts." },
+		{ "eeeeeeeeee05", { "ext/guard.ts" }, "Use a full path starting with / or ~ for the extension ext/guard.ts." },
+		{ "eeeeeeeeee06", nine, "Use up to 8 extensions." },
+		{ "eeeeeeeeee07", { "/home/u/ext/guard.ts", "~/ext/guard.ts" }, "The extension /home/u/ext/guard.ts is listed twice." },
+		{ "eeeeeeeeee08", "/home/u/ext/guard.ts", "extensions must be a list of full paths." },
+		{ "eeeeeeeeee09", { 5 }, "extensions must be a list of full paths." },
+	}) do
+		local rr = script(c[1], { name = "refused-" .. c[1], prompt = "p", when = "daily 09:00", folder = "/home/u/proj", extensions = c[2] })
+		assert(rr and rr.ok == false and rr.error == c[3], "refused " .. c[1] .. ": " .. tern.json.encode(rr))
+	end
+	assert(#jobs.list() == before + 3, "only the valid ones made")
+end
+print("PASS script_create extensions: full paths that exist, each once, up to 8, echoed")
+
+-- script_runs: a job's runs by job_id, or every job one source made, newest first, from the ledger
+do
+	local ledger = __mods.ledger
+	fake.write(fake.omp_bin, "binary")
+	fake.set_omp_version("19.9.0")
+	__mods.bins.invalidate() -- resolved again: this omp pins each run's session id
+	local function runs(reply, fields)
+		local p = { format = 1, kind = "script_runs", reply = reply }
+		for k, v in pairs(fields) do
+			p[k] = v
+		end
+		send(p)
+		settle()
+		return fake.reply(reply)
+	end
+	local a = script("rrrrrrrrrr01", { source = "runs-bot", name = "runs-a", prompt = "p", when = "manual", folder = "/home/u/proj" })
+	local b = script("rrrrrrrrrr02", { source = "runs-bot", name = "runs-b", prompt = "p", when = "manual", folder = "/home/u/proj" })
+	local c = script("rrrrrrrrrr03", { source = "other-bot", name = "runs-c", prompt = "p", when = "manual", folder = "/home/u/proj" })
+	local function run_once(job_id, stop)
+		assert(runner.run_now(job_id))
+		local rec
+		assert(fake.run_until(function()
+			rec = ledger.recent(job_id, 1)[1]
+			return rec ~= nil and rec.state == "running"
+		end, 30000, 500), "running")
+		if stop then
+			runner.stop(rec.run_id)
+			fake.advance(60000)
+		end
+		return ledger.get(rec.run_id)
+	end
+	local a1 = run_once(a.job_id, true)
+	local b1 = run_once(b.job_id, true)
+	run_once(c.job_id, true)
+	local a2 = run_once(a.job_id, false)
+	assert(type(a2.session_id) == "string" and a2.session_pinned == true, "the run has its pinned session id")
+
+	local byjob = runs("rrrrrrrrrr04", { job_id = a.job_id })
+	assert(byjob and byjob.ok == true and #byjob.runs == 2, "by job_id: " .. tern.json.encode(byjob))
+	local top = byjob.runs[1]
+	assert(top.run_id == a2.run_id and byjob.runs[2].run_id == a1.run_id, "newest first")
+	assert(top.session_id == a2.session_id and top.job_id == a.job_id and top.job_name == "runs-a" and top.state == "running"
+		and top.trigger == "manual" and top.slot == a2.slot and top.created == a2.created and top.started == a2.started and top.ended == nil,
+		"the run's fields: " .. tern.json.encode(top))
+	local done = byjob.runs[2]
+	assert(done.state == "cancelled" and done.reason_code == a1.reason_code and done.ended == a1.ended and done.session_id == a1.session_id, "an ended run: " .. tern.json.encode(done))
+
+	local bysource = runs("rrrrrrrrrr05", { source = "runs-bot" })
+	local got = {}
+	for _, r in ipairs(bysource.runs) do
+		table.insert(got, r.run_id)
+	end
+	assert(table.concat(got, ",") == table.concat({ a2.run_id, b1.run_id, a1.run_id }, ","), "by source, not another's: " .. tern.json.encode(bysource))
+	local since = runs("rrrrrrrrrr06", { source = "runs-bot", since = b1.created })
+	assert(#since.runs == 2 and since.runs[2].run_id == b1.run_id, "since: " .. tern.json.encode(since))
+	local one = runs("rrrrrrrrrr07", { source = "runs-bot", limit = 1 })
+	assert(#one.runs == 1 and one.runs[1].run_id == a2.run_id, "limit")
+	local both = runs("rrrrrrrrrr08", { job_id = b.job_id, source = "runs-bot" })
+	assert(#both.runs == 1 and both.runs[1].run_id == b1.run_id, "job_id and source: that job")
+
+	local long = ledger.get(a1.run_id)
+	long.summary = string.rep("\u{00E9}", 600)
+	ledger.save(long)
+	local clipped = runs("rrrrrrrrrr09", { job_id = a.job_id, since = a1.created, limit = 2 })
+	assert(utf8.len(clipped.runs[2].summary) == 500, "summary cut to 500 characters: " .. tostring(utf8.len(clipped.runs[2].summary)))
+
+	local empty = runs("rrrrrrrrrr10", { source = "nobody" })
+	assert(empty and empty.ok == true and #empty.runs == 0, "no jobs from that source: no runs")
+	assert(fake.read("/d/replies/rrrrrrrrrr10.json"):find('"runs":[]', 1, true) ~= nil, "an empty list, not an object")
+
+	for _, e in ipairs({
+		{ "rrrrrrrrrr11", { job_id = a.job_id, state = "running" }, "Unknown field \u{201C}state\u{201D}." },
+		{ "rrrrrrrrrr12", { job_id = "j_zzzzzzzz" }, "No job j_zzzzzzzz." },
+		{ "rrrrrrrrrr13", { job_id = a.job_id, source = "other-bot" }, "No job " .. a.job_id .. " from other-bot." },
+		{ "rrrrrrrrrr14", {}, "Give job_id or source." },
+		{ "rrrrrrrrrr15", { source = "runs-bot", limit = 51 }, "limit must be a whole number from 1 to 50." },
+		{ "rrrrrrrrrr16", { source = "runs-bot", limit = 2.5 }, "limit must be a whole number from 1 to 50." },
+		{ "rrrrrrrrrr17", { source = "runs-bot", since = "today" }, "since must be a number (unix seconds)." },
+		{ "rrrrrrrrrr18", { job_id = 7 }, "job_id must be text." },
+		{ "rrrrrrrrrr19", { source = "runs-bot", expires = os.time() - 1 }, "Timed out before Agent Scheduler could read the runs." },
+	}) do
+		local rr = runs(e[1], e[2])
+		assert(rr and rr.ok == false and rr.error == e[3], "refused " .. e[1] .. ": " .. tern.json.encode(rr))
+	end
+	runner.stop(a2.run_id)
+	fake.advance(5000)
+end
+print("PASS script_runs by job_id or source, since and limit, newest first, with each run's session id")
 
 -- replies are pruned after REPLY_TTL_S
 assert(#tern.fs.list("/d/replies") > 0, "replies exist")
