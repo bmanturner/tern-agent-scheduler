@@ -300,3 +300,73 @@ jobs.pause(q.id, "user")
 runner.stop(queued.run_id)
 fake.advance(5000)
 print("PASS a recurring or queued run that waited launches with the job as it is now")
+
+-- A claim that reached the ledger but not state.json comes back after Tern stops between the writes: with jobs.json
+-- lost too (the job comes back on) and with jobs.json written (the job comes back off). Last: it replaces every module.
+local function restart()
+	fake.events, fake.handlers = {}, {}
+	for name in pairs(table.clone(__mods)) do
+		if name ~= "fake" then
+			rawset(__mods, name, nil)
+		end
+	end
+	__mods.cron.clock = __mods.fake
+	jobs, runner, ledger = __mods.jobs, __mods.runner, __mods.ledger
+	runner.load()
+end
+local function half_claim(name, lost_files)
+	assert(jobs.set_settings({ max_concurrent = 1 }))
+	local hold = assert(jobs.create({ name = "hold-" .. name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	assert(runner.run_now(hold.id))
+	fake.advance(10000)
+	local lost = one_shot(name, "in 2m", { catch_up = "always" })
+	fake.advance(60000)
+	local write = tern.fs.write
+	tern.fs.write = function(path, text)
+		for _, f in ipairs(lost_files) do
+			if path:find("^/d/" .. f) then
+				error("disk full")
+			end
+		end
+		return write(path, text)
+	end
+	fake.advance(150000)
+	assert(runs(lost)[1].state == "scheduled" and fake.read("/d/ledger/" .. lost.id .. ".jsonl") ~= nil, "claimed, waiting for a slot")
+	tern.fs.write = write
+	restart()
+	local launches = #fake.calls_of("new")
+	assert(jobs.set_settings({ max_concurrent = 2 }))
+	fake.advance(60000)
+	local r = runs(lost)
+	assert(#fake.calls_of("new") == launches + 1 and #r == 1 and r[1].state == "running", "launched once: " .. tostring(r[1] and r[1].state))
+	assert(jobs.state(lost.id).done == true and jobs.get(lost.id).enabled == false, "then finished")
+	runner.stop(r[1].run_id)
+	runner.stop(runs(hold)[1].run_id)
+	fake.advance(5000)
+end
+half_claim("half-ledger", { "state%.json", "jobs%.json" })
+half_claim("half-ledger-jobs", { "state%.json" })
+print("PASS a claim state.json never listed comes back after a restart")
+
+-- A run a delete dropped stays dropped after the delete is undone and Tern restarts: the undo re-armed the job.
+do
+	assert(jobs.set_settings({ max_concurrent = 1 }))
+	local hold = assert(jobs.create({ name = "hold-undo", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	assert(runner.run_now(hold.id))
+	fake.advance(10000)
+	local undone = one_shot("undone", "in 2m", { catch_up = "always" })
+	fake.advance(200000)
+	assert(runs(undone)[1].state == "scheduled", "claimed, waiting for a slot")
+	assert(jobs.delete(undone.id, os.time()))
+	fake.advance(3000) -- drop_deleted takes it out of S
+	assert(jobs.undo_delete(os.time()) ~= nil, "undone")
+	fake.settle()
+	restart()
+	local launches = #fake.calls_of("new")
+	assert(jobs.set_settings({ max_concurrent = 2 }))
+	fake.advance(60000)
+	assert(#fake.calls_of("new") == launches and jobs.state(undone.id).done ~= true, "the dropped run isn't taken back")
+	runner.stop(runs(hold)[1].run_id)
+	fake.advance(5000)
+end
+print("PASS a run a delete dropped stays dropped after an undo and a restart")

@@ -47,6 +47,23 @@ local function claim(job: { [string]: any }, run_id: string, trigger: string, sl
 	return run
 end
 
+-- A run the ledger has in flight that S doesn't track: its claim reached the ledger but state.json's in-flight list
+-- never did (Tern stopped between the two writes). It comes back as a restart brings back a listed run.
+local function adopt(rec: Run)
+	local id = tostring(rec.run_id)
+	ledger.load_inflight({ id }) -- registers it as live in the ledger
+	S.runs[id] = rec
+	S.rt[id] = {}
+	if rec.block ~= nil then
+		S.by_block[tostring(rec.block)] = id
+	end
+	if table.find(jobs.inflight(), id) == nil then
+		table.insert(jobs.inflight(), id)
+	end
+	mark(rec)
+	log_warn("runner: took back a run state.json didn't list", id)
+end
+
 -- A run record that never launches (skipped / missed): created and terminal at once.
 local function record_only(job: { [string]: any }, run_id: string, trigger: string, slot: number, now: number, state: string, code: string, fields: { [string]: any })
 	if ledger.get(run_id) ~= nil then
@@ -150,7 +167,10 @@ local function due_scan(now: number)
 			end
 			if res.fire ~= nil then
 				local run_id = ids.run_id(job.id, res.fire.slot)
-				if S.runs[run_id] == nil and ledger.get(run_id) == nil then
+				local known = if S.runs[run_id] == nil then ledger.get(run_id) else nil
+				if known ~= nil and const.INFLIGHT[tostring(known.state)] == true then
+					adopt(known) -- claimed before Tern stopped, but state.json never listed it
+				elseif S.runs[run_id] == nil and known == nil then
 					local run = claim(job, run_id, res.fire.catchup and "catchup" or "schedule", res.fire.slot, now, nil)
 					if run == nil then
 						st.cursor, st.next_run = old_cursor, old_next
@@ -210,6 +230,21 @@ local function restore_runs(now: number)
 	end
 	for _, id in ipairs(kept) do
 		table.insert(list, id)
+	end
+	-- A one-shot whose claim reached the ledger but not state.json: its run comes back and the job is finished, as the
+	-- claim finished it. Also when jobs.json already turned the job off.
+	for _, job in ipairs(jobs.list()) do
+		local s = job.schedule
+		local st = jobs.state(job.id)
+		if s.kind == "once" and type(s.run_at) == "number" and s.run_at <= now and st.done ~= true and st.paused_reason == nil then
+			local id = ids.run_id(job.id, s.run_at)
+			local rec = if S.runs[id] == nil then ledger.get(id) else nil
+			-- claimed after the job was last armed: a run a delete + undo (or any re-arm) dropped is not a lost half
+			if rec ~= nil and const.INFLIGHT[tostring(rec.state)] == true and (tonumber(rec.created) or 0) >= (tonumber(st.armed_at) or 0) then
+				adopt(rec)
+				finish_once(job)
+			end
+		end
 	end
 	-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched
 	for _, run in ipairs(sorted_runs()) do

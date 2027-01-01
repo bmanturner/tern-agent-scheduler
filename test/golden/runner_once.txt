@@ -8,3 +8,5 @@ PASS a skip one-shot waits for a slot too
 PASS a new time replaces a claimed one-shot
 PASS a one-shot that waited is checked again before it launches
 PASS a recurring or queued run that waited launches with the job as it is now
+PASS a claim state.json never listed comes back after a restart
+PASS a run a delete dropped stays dropped after an undo and a restart
