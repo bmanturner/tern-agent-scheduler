@@ -2,6 +2,15 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.20.0 (2027-01-01)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. A job with extensions shows as needing fixing in 0.19.0 and earlier, so it never runs without them after a downgrade. Older versions ignore `script_runs` requests: they delete the file without a reply.
+
+### Added
+
+- Jobs can load omp extensions: a `script_create` request (or a job file) can list up to 8 with `extensions` (full paths to a file or folder), and each run starts omp with `-e <path>` for each, on top of the extensions omp finds itself, also when the job doesn't trust its folder. **Open run** and Tern's reopen keep them, the job's details list them under Agent, and the form keeps them when you edit or copy the job. A run whose extension is gone is blocked with the reason. The reply includes `extensions`.
+- `script_runs` requests read a job's runs, by `job_id` or by the `source` that made the jobs, optionally `since` a time and up to a `limit`: each run's state and reason, times, cost, summary, and its omp `session_id` and session file, newest first. See docs/script-api.md.
+
 ## 0.19.0 (2027-01-01)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. A job with an omp profile shows as needing fixing in 0.18.3 and earlier, so it never runs under the wrong profile after a downgrade.

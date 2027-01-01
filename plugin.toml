@@ -1,7 +1,7 @@
 schema = 1
 id = "tern-agent-scheduler"
 name = "Agent Scheduler"
-version = "0.19.0"
+version = "0.20.0"
 description = "Schedule omp agent runs: cron, presets, natural language and one-shot jobs, launched into a Scheduled runs session."
 icon = "timer"
 min_tern_version = "1.0.8"
