@@ -33,6 +33,9 @@ The request is one JSON object:
 | `on` | Optional object, from 0.18: run the job on an event instead of a schedule, described below. A request can't have both `on` and `when`. Earlier versions refuse the field. |
 | `name` | Optional. When missing, it's made from the prompt's first five words, with `-2`, `-3` and so on added if that name is taken. |
 | `role` | Optional omp role, e.g. `@smol`; `@default` when missing. |
+| `profile` | Optional, from 0.19. The omp profile runs use (`omp --profile <name>`): a folder in `~/.omp/profiles/` that has an `agent/` folder inside. `default` or missing: omp's default profile. A profile that doesn't exist is refused, and the role must exist in that profile. Earlier versions refuse the field. |
+| `approval` | Optional, from 0.19. `always_ask` (**Ask for everything**), `write` (**Ask before commands**) or `yolo` (**Hands-off**). It can't be looser than your default approval in Settings (`always_ask` is the strictest, `yolo` the loosest); a looser one is refused. Your default when missing. Earlier versions refuse the field. |
+| `overlap` | Optional, from 0.19. What a run that comes due while the job's previous run is still going does: `skip` (the default), `queue` (it waits for that run to end) or `parallel` (it starts anyway). Earlier versions refuse the field. |
 | `quiet_ok` | Optional `true` or `false`: **Quiet when nothing to report**. |
 | `notify_results` | Optional, from 0.17. `true` or `false`: **Notify me when it has something to report**. With `true`, each run that finishes and isn't quiet sends a notification titled `<job name> has something to report` with the run's summary. Earlier versions refuse the field. |
 | `only_when` | Optional object, described below. |
@@ -41,7 +44,7 @@ The request is one JSON object:
 | `source` | Optional. Your tool's name, 1–24 letters, digits, `-` or `_`; the manager marks the job `by <source>` (`by script` without one). |
 | `expires` | Optional unix seconds. A request still waiting after that is refused instead of applied late. |
 
-Any other field is refused, so a typo can't quietly make a job you didn't ask for. The job is active immediately with your default approval (**Hands-off** unless you've changed it in Settings); a request can't choose its approval. You get a toast and a desktop notification, as with Carly.
+Any other field is refused, so a typo can't quietly make a job you didn't ask for. The job is active immediately, with your default approval (**Hands-off** unless you've changed it in Settings) unless the request asks for a stricter one. You get a toast and a desktop notification, as with Carly.
 
 ### `only_when`
 
@@ -87,6 +90,8 @@ On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `wh
 | `link` | Optional. A link to the new job, `tern-tern-agent-scheduler:job/<job_id>`. Following it in Tern (for example as an OSC 8 hyperlink your tool prints in a pane) opens the job in the manager; it never runs or changes the job. Missing from older versions' replies. |
 | `max_cost`, `untrusted_project` | Only when the request set them, from 0.16: the spend cap as saved (rounded to cents), and `true`. |
 | `notify_results` | Only when it is on, from 0.17: `true`. |
+| `profile` | Only for a job that runs under a named omp profile, from 0.19: its name. |
+| `overlap` | From 0.19: `skip`, `queue` or `parallel`, as saved. |
 | `on` | Only for a job with an event trigger, from 0.18: the trigger as saved, with `job` as the followed job's ID. Its `when` is then the trigger in words, like ``When `npm test` fails in ~/app``, `next` is `on its event`, and `next_at` is missing. |
 
 To have a person review a job before it's created, write the same fields to a [job file](../README.md#job-files) instead.

@@ -77,6 +77,7 @@ Press `n` in the manager, or run **Agent Scheduler: New job…** from the [palet
 | Only when | Conditions a due run must meet, or it's skipped. **Change…** opens the [Only when](#only-when) page. |
 | Missed runs | For runs missed while Tern wasn't running or your Mac was asleep: run once when you're back if under 3h late (default), run once however late, or skip them. Not shown for an event job. |
 | Folder | Where every run starts. |
+| Profile | The omp profile runs use (`omp --profile`): **Default** is omp's own, the others are the folders in `~/.omp/profiles/` that have an `agent/` folder. The role list and the **Ask an AI** check follow it. A job whose profile is later removed is blocked until you pick another. |
 | Role | An omp model role such as `@default` or `@smol`, including your project's roles. |
 | Approval | **Hands-off** (default), **Ask before commands** or **Ask for everything**. |
 | Stop after | The time limit for one run, 5 minutes to 8 hours (default 30 minutes). A run that reaches it is stopped; time your computer spends asleep doesn't count. |
@@ -86,7 +87,7 @@ Press `n` in the manager, or run **Agent Scheduler: New job…** from the [palet
 | Quiet when nothing to report | In the **Results** group. The agent can say it has nothing to report; those runs show as ✓ quiet and stay silent. |
 | Notify me when it has something to report | In the **Results** group. A run that finishes with something to report sends you its summary ([Notifications](#notifications)). While Quiet is off, the same setting reads **Notify me after every finished run**. |
 
-Each run is told it is unattended and to end with a `RESULT:` line, which becomes the run's summary in the manager (`RESULT: [quiet]` when Quiet is on and there's nothing to report). Your `APPEND_SYSTEM.md` (the folder's `.omp/APPEND_SYSTEM.md`, else your own in `~/.omp/agent`) still applies to scheduled runs.
+Each run is told it is unattended and to end with a `RESULT:` line, which becomes the run's summary in the manager (`RESULT: [quiet]` when Quiet is on and there's nothing to report). Your `APPEND_SYSTEM.md` (the folder's `.omp/APPEND_SYSTEM.md`, else your own in `~/.omp/agent`, or in `~/.omp/profiles/<profile>/agent` for a job with a profile) still applies to scheduled runs.
 
 When omp is older than a job's spend cap or folder setting needs, that job's runs don't start: each is recorded as blocked with the omp version it needs, and **Settings › Setup** flags omp. Older Agent Scheduler versions refuse to run such a job instead of running it without the cap.
 
@@ -268,7 +269,7 @@ Scripts, CI jobs and other agents can create a job by dropping a JSON request fi
   "only_when": { "new_commits": true, "branch": "main" } }
 ```
 
-As with Carly, the job is active immediately with your default approval. To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
+As with Carly, the job is active immediately with your default approval. From 0.19 a request can also pick an omp `profile`, a stricter `approval` (never looser than your default) and `overlap` (`skip`, `queue` or `parallel`). To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
 
 ```json
 "on": { "event": "command", "pattern": "npm test", "outcome": "failed" }
