@@ -28,7 +28,7 @@ Then run `bun run test` and `bun run check`, and name the version in the next `C
 
 ## Public contracts
 
-The `script_create` and `script_runs` intents and their replies ([docs/script-api.md](docs/script-api.md), summarised in the README's "From a script") are a public API that scripts and other agents depend on. Add fields only as optional ones, never rename or remove a field or change what one means, and bump `format` only for a breaking change. They are the only kinds the file channel accepts. Windows talk to the host half with plugin messages (`lib/ops.luau`); those ops, Carly's internals and saved manager state are internal and may change, but keep saved state and manager args readable by the previous release.
+The `script_create`, `script_runs`, `script_list`, `script_pause`, `script_resume`, `script_run_now` and `script_info` intents and their replies ([docs/script-api.md](docs/script-api.md), summarised in the README's "From a script") are a public API that scripts and other agents depend on. Add fields only as optional ones, never rename or remove a field or change what one means, and bump `format` only for a breaking change. They are the only kinds the file channel accepts (`const.INTENT_KINDS`), and `script_info` lists them with their field tables, so a new kind or field appears there by itself. Windows talk to the host half with plugin messages (`lib/ops.luau`); those ops, Carly's internals and saved manager state are internal and may change, but keep saved state and manager args readable by the previous release.
 
 ## Window budget
 

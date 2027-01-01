@@ -1,6 +1,6 @@
 # Creating jobs from a script
 
-Scripts, CI jobs and other agents can create an Agent Scheduler job by dropping a request file into the plugin's data folder. Tern must be running. Agent Scheduler picks the request up on its next pass, usually within 2–3 seconds, deletes it, and answers in `replies/<reply>.json`. From 0.20 a script can also [read a job's runs](#reading-a-jobs-runs) the same way.
+Scripts, CI jobs and other agents can create an Agent Scheduler job by dropping a request file into the plugin's data folder. Tern must be running. Agent Scheduler picks the request up on its next pass, usually within 2–3 seconds, deletes it, and answers in `replies/<reply>.json`. From 0.20 a script can also [read a job's runs](#reading-a-jobs-runs) the same way, and from 0.21 [list, pause, resume and run its jobs](#controlling-your-jobs) and [ask what this version accepts](#what-this-version-accepts).
 
 These requests and their replies are a stable, public format: fields are only ever added as optional ones, and `format` changes only for a breaking change.
 
@@ -37,6 +37,8 @@ The request is one JSON object:
 | `approval` | Optional, from 0.19. `always_ask` (**Ask for everything**), `write` (**Ask before commands**) or `yolo` (**Hands-off**). It can't be looser than your default approval in Settings (`always_ask` is the strictest, `yolo` the loosest); a looser one is refused. Your default when missing. Earlier versions refuse the field. |
 | `overlap` | Optional, from 0.19. What a run that comes due while the job's previous run is still going does: `skip` (the default), `queue` (it waits for that run to end) or `parallel` (it starts anyway). Earlier versions refuse the field. |
 | `extensions` | Optional, from 0.20. A list of up to 8 omp extensions each run loads (`omp -e <path>`), on top of the ones omp finds itself: full paths or `~/…`, each a file or a folder (omp reads a folder's `omp.extensions` manifest or its `index.*`), each listed once. A path that doesn't exist is refused. They also load for a job with `untrusted_project`: they're yours, not the folder's. A run whose extension is gone when it starts is blocked with the reason. An empty list is the same as none. Agent Scheduler 0.19 and earlier show such a job as needing fixing instead of running it without them, and refuse the field. |
+| `session` | Optional, from 0.21. The Tern session the job's runs open in, 1–40 letters, digits, spaces, `.`, `_` or `-` (the rule for **Session name** in Settings, under **Where runs start**). It's created when a run needs it. Runs open there even when Settings places runs in background tabs. Empty or missing: the session in Settings (**Scheduled runs** by default). Earlier versions refuse the field; a job saved with it opens its runs in their Settings session on 0.20 and earlier. |
+| `notify` | Optional, from 0.21. `"issues"` (the default) or `"off"`: whether Agent Scheduler sends its own notifications about the job's runs (failed, paused after failures, waiting for you, and `notify_results`' results). With `"off"` it sends none, for a tool that raises its own. Earlier versions refuse the field. |
 | `quiet_ok` | Optional `true` or `false`: **Quiet when nothing to report**. |
 | `notify_results` | Optional, from 0.17. `true` or `false`: **Notify me when it has something to report**. With `true`, each run that finishes and isn't quiet sends a notification titled `<job name> has something to report` with the run's summary. Earlier versions refuse the field. |
 | `only_when` | Optional object, described below. |
@@ -93,6 +95,8 @@ On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `wh
 | `notify_results` | Only when it is on, from 0.17: `true`. |
 | `profile` | Only for a job that runs under a named omp profile, from 0.19: its name. |
 | `extensions` | Only for a job with extensions, from 0.20: their full paths, as saved. |
+| `session` | Only for a job with its own runs session, from 0.21: its name, as saved. |
+| `notify` | From 0.21: `issues` or `off`, as saved. |
 | `overlap` | From 0.19: `skip`, `queue` or `parallel`, as saved. |
 | `on` | Only for a job with an event trigger, from 0.18: the trigger as saved, with `job` as the followed job's ID. Its `when` is then the trigger in words, like ``When `npm test` fails in ~/app``, `next` is `on its event`, and `next_at` is missing. |
 
@@ -157,9 +161,56 @@ Any other field is refused. The reply is `{"format":1,"ok":true,"runs":[...]}`, 
 
 On failure, it's `{"format":1,"ok":false,"error":"..."}`: `No job <job_id>.` for a job that doesn't exist (or no longer does), `No job <job_id> from <source>.` when that source didn't make it, or `Give job_id or source.` A `source` that made no jobs gets an empty `runs` list.
 
+## Controlling your jobs
+
+From 0.21, four more kinds act on the jobs a script made. `script_list` reads any job; `script_pause`, `script_resume` and `script_run_now` act only on jobs a `script_create` request with the same `source` made (a request without `source`: jobs a script made without one). Each takes `format`, `kind`, `reply` and `expires` as `script_create` does, and refuses any other field than those below. Agent Scheduler 0.20 and earlier delete these requests without a reply, so give up waiting after a few seconds.
+
+```json
+{ "format": 1, "kind": "script_pause", "reply": "p4s8e2r6t0y9", "source": "mytool" }
+```
+
+| Kind | Fields | Reply (`{"format":1,"ok":true,...}`) |
+| --- | --- | --- |
+| `script_list` | `job_id` and `source`, both optional: one job, the jobs `source` made (both: that job, only if that source made it), or, with neither, every job. | `jobs`: at most 200, in the manager's order. |
+| `script_pause` | `job_id` or `source` (one of them or both); `stop_running`: `true` also stops their runs in progress, as the manager's **Stop** does. | `paused`: the job ids now paused by you (a job you had already paused too); `skipped`: `{job_id, reason}` for each job left as it was; `stopped`: with `stop_running`, the run ids stopped. |
+| `script_resume` | `job_id` or `source`. | `resumed`: the job ids resumed; `skipped`: `{job_id, reason}` for each job left as it was. |
+| `script_run_now` | `job_id`, required; `source`. | `run_id`: the run just started, as `script_runs` lists it. |
+
+`script_pause` pauses a job with the reason `script` and remembers your `source`: the manager shows it under Paused as **Paused by** `<source>` (**Paused by a script** without one), and the user's **Resume** resumes it as usual. A running run isn't stopped unless you ask. `script_resume` resumes only jobs a `script_pause` with the same `source` paused, so it never undoes the user's own pause, a pause after failures or one for its conditions. A skipped job's `reason` is `active` (not paused), `finished` (a one-shot that has run), `user`, `failures`, `conditions`, `blocked`, or `script` (paused by another source). `script_run_now` starts a run as the manager's **Run now** does, a paused job's too, and is refused as it is: `All jobs are paused. Resume them to run this one.`, `A run is already in progress.`, or the data folder can't be written.
+
+Each `script_list` job has:
+
+| Field | |
+| --- | --- |
+| `job_id`, `name`, `when` | The job, its name, and its schedule or trigger in words. |
+| `source` | The `source` that made it; missing for a job a person or Carly made, or a script without one. |
+| `enabled` | `false` while it's paused. |
+| `paused_reason` | While paused: `user`, `script`, `failures`, `conditions` or `blocked`; missing for a finished one-shot. |
+| `paused_by` | With `paused_reason` `script`: the `source` that paused it, when it had one. |
+| `finished` | `true` for a one-shot that has run. |
+| `on` | Only for a job with an event trigger: the trigger as saved. |
+| `next_at` | Unix seconds of its next run, while it's active and timed. |
+| `profile`, `session` | Only when set: its omp profile and its runs session. |
+| `last_run` | Once it has run: `{run_id, state, ended}`. |
+
+On failure, the reply is `{"format":1,"ok":false,"error":"..."}`: `No job <job_id>.`, `Job <job_id> wasn't made by <source>.` (or `by a script without a source.`), `Give job_id or source.`, `Give job_id.`, or the **Run now** refusal. A `source` that made no jobs gets empty lists.
+
+## What this version accepts
+
+From 0.21, a `script_info` request (only `format`, `kind`, `reply` and `expires`) answers with what this Agent Scheduler accepts, so a tool can check it before relying on a field:
+
+```json
+{ "format": 1, "ok": true, "version": "0.21.0",
+  "kinds": ["script_create", "script_info", "script_list", "script_pause", "script_resume", "script_run_now", "script_runs"],
+  "fields": { "script_create": ["approval", "expires", "extensions", "folder", "format", "kind", "max_cost", "name", "notify", "..."],
+              "script_pause": ["expires", "format", "job_id", "kind", "reply", "source", "stop_running"] } }
+```
+
+`kinds` and each kind's `fields` (every field it accepts, in name order) come from the same tables Agent Scheduler checks requests against. Agent Scheduler 0.20 and earlier delete a `script_info` request without a reply: treat a missing reply after a few seconds as "older than 0.21". `tern plugin list --json` also reports the installed version.
+
 ## Request files
 
 - Name request files `<digits>-<letters and digits>-<digits>.json`; they're applied in name order, and files with other names are ignored.
 - Write them under another name first and rename them into place, as above, so a half-written file is never read.
 - Files over 16 KiB are deleted without a reply, and so is a file that still isn't valid JSON after a minute.
-- These are dropped without a reply: a request without a valid `reply`, and one whose `format` isn't `1` or whose `kind` isn't `script_create` or `script_runs` (only `script_create` before 0.20).
+- These are dropped without a reply: a request without a valid `reply`, and one whose `format` isn't `1` or whose `kind` isn't one this version accepts: `script_create`, `script_runs` (from 0.20), `script_list`, `script_pause`, `script_resume`, `script_run_now` and `script_info` (from 0.21).

@@ -79,6 +79,7 @@ Press `n` in the manager, or run **Agent Scheduler: New job…** from the [palet
 | Folder | Where every run starts. |
 | Profile | The omp profile runs use (`omp --profile`): **Default** is omp's own, the others are the folders in `~/.omp/profiles/` that have an `agent/` folder. The role list and the **Ask an AI** check follow it. A job whose profile is later removed is blocked until you pick another. |
 | Role | An omp model role such as `@default` or `@smol`, including your project's roles. |
+| Runs session | The Tern session this job's runs open in, created when needed; empty (default) uses the session in Settings. A job with its own session opens its runs there even when Settings places runs in background tabs. |
 | Approval | **Hands-off** (default), **Ask before commands** or **Ask for everything**. |
 | Stop after | The time limit for one run, 5 minutes to 8 hours (default 30 minutes). A run that reaches it is stopped; time your computer spends asleep doesn't count. |
 | Stop after spending | A spend cap for one run, such as $2 (default: no limit). omp stops sending requests once the run has spent it, and the run is recorded as *Stopped at its $2 spend cap*. The request in flight can still go past the cap, and a single request can cost more than a small cap. Reopening the run carries on without the cap. Needs omp 18.13.0 or later. |
@@ -269,7 +270,7 @@ Scripts, CI jobs and other agents can create a job by dropping a JSON request fi
   "only_when": { "new_commits": true, "branch": "main" } }
 ```
 
-As with Carly, the job is active immediately with your default approval. From 0.19 a request can also pick an omp `profile`, a stricter `approval` (never looser than your default) and `overlap` (`skip`, `queue` or `parallel`). From 0.20 it can list up to 8 omp `extensions` (full paths) that each run loads with `omp -e`; the job's details show them, and a run whose extension is gone is blocked. To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
+As with Carly, the job is active immediately with your default approval. From 0.19 a request can also pick an omp `profile`, a stricter `approval` (never looser than your default) and `overlap` (`skip`, `queue` or `parallel`). From 0.20 it can list up to 8 omp `extensions` (full paths) that each run loads with `omp -e`; the job's details show them, and a run whose extension is gone is blocked. From 0.21 it can name the Tern `session` the job's runs open in (instead of the one in Settings; the form's **Runs session** row) and set `notify` to `off` so Agent Scheduler sends no notifications about its runs. To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
 
 ```json
 "on": { "event": "command", "pattern": "npm test", "outcome": "failed" }
@@ -281,9 +282,15 @@ From 0.20 a `script_runs` request reads a job's runs, by `job_id` or by the `sou
 { "format": 1, "kind": "script_runs", "reply": "q7w2e9r4t1y8", "source": "mytool", "limit": 5 }
 ```
 
+From 0.21 a script controls the jobs it made (by its `source`): `script_list` lists jobs with their state, `script_pause` pauses them (the manager shows **Paused by** `<source>`, and its **Resume** still works), `script_resume` resumes only what that source paused, and `script_run_now` starts a run and answers with its `run_id`. `script_info` answers with the version and every kind and field it accepts:
+
+```json
+{ "format": 1, "kind": "script_info", "reply": "i5n3f8o2x7c1" }
+```
+
 [docs/script-api.md](docs/script-api.md) has a complete shell example, every field, the reply formats and the file naming rules.
 
-Request files are only for scripts: `script_create` and `script_runs` are the kinds applied (older versions delete a `script_runs` request without a reply). Tern windows talk to Agent Scheduler directly.
+Request files are only for scripts: `script_create`, `script_runs`, `script_list`, `script_pause`, `script_resume`, `script_run_now` and `script_info` are the kinds applied (older versions delete a kind they don't know without a reply). Tern windows talk to Agent Scheduler directly.
 
 ### Job files
 
