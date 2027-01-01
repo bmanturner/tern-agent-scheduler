@@ -33,6 +33,8 @@ export type RT = {
 	live_sig: string?,
 	live_updated: number?,
 	cond_done: boolean?,
+	held: boolean?, -- a one-shot's claimed run, held while Pause all is on (not skipped)
+	cap_since: number?, -- when its wait for a free slot (re)started; nil: when the run was created
 	cond_context: { any }?,
 }
 

@@ -15,6 +15,7 @@ local keepawake = require("./keepawake")
 local timefmt = require("./timefmt")
 local run_state = require("./run_state")
 local run_outcome = require("./run_outcome")
+local run_due = require("./run_due")
 
 type Run = run_state.Run
 type RT = run_state.RT
@@ -32,6 +33,7 @@ local tern_bin = run_state.tern_bin
 local block_window = run_state.block_window
 local alert = run_outcome.alert
 local transition = run_outcome.transition
+local miss_if_late = run_due.miss_if_late
 
 local ROLE_FIRE_CACHE_S = 60 -- LA §6: at fire time a role list older than this is re-read
 
@@ -247,7 +249,7 @@ local function run_admission(run: Run, rt: RT, now: number)
 			ledger.transition(run, "scheduled", "waiting_cap", { cap_limit = limit }, now)
 			mark(run)
 		end
-		if now - (tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
+		if now - (rt.cap_since or tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
 			transition(run, "skipped", "cap", { cap_limit = limit })
 		end
 		return
@@ -313,7 +315,9 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 		if v.ok then
 			cond_eval.note_pass(st)
 			run.cond_passed = true
-			run.cond_cost = v.cost
+			if v.cost ~= nil then
+				run.cond_cost = (tonumber(run.cond_cost) or 0) + v.cost -- every check of this run counts
+			end
 			run.cursor_next = if next(v.proposals) ~= nil then v.proposals else nil
 			rt.cond_context = v.context
 			rt.cond_done = true
@@ -322,7 +326,11 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 			jobs.save_state()
 		elseif v.code == "cond_error" then
 			local before = cond_eval.note_error(st, v.error_code)
-			transition(run, "blocked", "cond_error", { cond_text = v.text, cond_cost = v.cost, incident_repeat = if before > 0 then true else nil })
+			transition(run, "blocked", "cond_error", {
+				cond_text = v.text,
+				cond_cost = if v.cost ~= nil then (tonumber(run.cond_cost) or 0) + v.cost else nil,
+				incident_repeat = if before > 0 then true else nil,
+			})
 			if before == 0 then
 				alert(run, "cond_error", v.alert or clip(tostring(run.reason), 120))
 			end
@@ -334,7 +342,13 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
 			jobs.save_state()
 		else
 			cond_eval.note_skip(st, v.code, v.text, run.slot)
-			transition(run, "skipped", v.code, { cond_text = v.text, cond_cost = v.cost, count = 1, first = run.slot, last = run.slot })
+			transition(run, "skipped", v.code, {
+				cond_text = v.text,
+				cond_cost = if v.cost ~= nil then (tonumber(run.cond_cost) or 0) + v.cost else nil,
+				count = 1,
+				first = run.slot,
+				last = run.slot,
+			})
 			fold_skip(run)
 			jobs.save_state()
 		end
@@ -364,8 +378,19 @@ local function advance_scheduled(now: number)
 			if job == nil then
 				-- handled by drop_deleted
 			elseif jobs.settings().paused_all == true then
-				-- EN §6.7: Pause all is an absolute kill switch, including for runs already claimed
-				transition(run, "skipped", "paused_all", {})
+				-- EN §6.7: Pause all stops every claimed run except a one-shot's only slot: that one is held, and its
+				-- catch-up rule decides once jobs resume
+				if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then
+					rt.held = true
+				else
+					transition(run, "skipped", "paused_all", {})
+				end
+			elseif rt.held then
+				-- Pause all ended: the run is checked again from the start, and its wait for a free slot starts over
+				rt.held = nil
+				rt.cap_since = now
+				rt.stage, rt.cond_done, rt.cond_context = nil, nil, nil
+				miss_if_late(run, job, now)
 			elseif job.enabled == false and run.trigger ~= "manual" and jobs.state(job.id).done ~= true then
 				-- Paused by the user (or for failures) while this run waited. A one-shot also turns
 				-- itself off (`done`) as soon as its run is claimed; that run must still go ahead.

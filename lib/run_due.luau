@@ -68,6 +68,25 @@ local function finish_once(job: { [string]: any })
 	jobs.save_state()
 end
 
+-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched.
+-- The same rule as policy.decide: `always` never expires, `skip` tolerates ONTIME_S, `within` uses the job's window.
+-- True when it was marked missed. Runs with other triggers (manual, event) never are.
+local function miss_if_late(run: Run, job: { [string]: any }, now: number): boolean
+	if run.trigger ~= "schedule" and run.trigger ~= "catchup" then
+		return false
+	end
+	local window = tonumber(job.catch_up_window_s) or tonumber(jobs.settings().catchup_window_s) or const.CATCHUP_DEFAULT_S
+	local slot = tonumber(run.slot) or now
+	local mode = job.catch_up or "within"
+	if mode == "skip" then
+		window = const.ONTIME_S
+	end
+	if mode == "always" or now - slot <= window then
+		return false
+	end
+	return transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
+end
+
 local function due_scan(now: number)
 	local settings = jobs.settings()
 	local paused_all = settings.paused_all == true
@@ -98,6 +117,9 @@ local function due_scan(now: number)
 				touched = true
 			end
 			continue
+		end
+		if paused_all and job.schedule.kind == "once" then
+			continue -- EN §6.7: a one-shot's only slot stays due; its catch-up rule decides once jobs resume
 		end
 		if not paused_all and not health_ok then
 			continue -- EN §5.6 step 2: do not claim; the slot stays due
@@ -171,7 +193,6 @@ end
 local function restore_runs(now: number)
 	local list = jobs.inflight()
 	local kept: { string } = {}
-	local settings = jobs.settings()
 	for _, run in ipairs(ledger.load_inflight(list)) do
 		local id = tostring(run.run_id)
 		if const.INFLIGHT[tostring(run.state)] == true then
@@ -193,17 +214,8 @@ local function restore_runs(now: number)
 	-- EN §5.4: a scheduled slot that never launched and is now beyond its catch-up window is missed, never launched
 	for _, run in ipairs(sorted_runs()) do
 		local job = jobs.get(tostring(run.job_id))
-		if run.state == "scheduled" and job ~= nil and (run.trigger == "schedule" or run.trigger == "catchup") then
-			local window = tonumber(job.catch_up_window_s) or tonumber(settings.catchup_window_s) or const.CATCHUP_DEFAULT_S
-			local slot = tonumber(run.slot) or now
-			-- same rule as policy.decide: always never expires, skip only tolerates ONTIME_S, within uses the window
-			local mode = job.catch_up or "within"
-			if mode == "skip" then
-				window = const.ONTIME_S
-			end
-			if mode ~= "always" and now - slot > window then
-				transition(run, "missed", "late", { count = 1, first = slot, last = slot, window_s = window, lateness_s = now - slot })
-			end
+		if run.state == "scheduled" and job ~= nil then
+			miss_if_late(run, job, now)
 		end
 	end
 end
@@ -211,6 +223,7 @@ end
 return {
 	claim = claim,
 	due_scan = due_scan,
+	miss_if_late = miss_if_late,
 	next_due = next_due,
 	restore_runs = restore_runs,
 }
