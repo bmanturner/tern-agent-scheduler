@@ -123,7 +123,7 @@ local function settle_restarted(run: Run, rt: RT)
 		if S.runs[tostring(run.run_id)] == nil then
 			return
 		end
-		if facts ~= nil and facts.completed_turn and facts.failed_reason == nil then
+		if facts ~= nil and (facts.replied == true or (facts.completed_turn and facts.failed_reason == nil)) then
 			return
 		end
 		apply_facts(run, facts) -- the session file (for Open run) and the cost so far
@@ -437,7 +437,8 @@ end
 -- The stream says nothing current about a run (it is down, omp was stopped under the run, or omp doesn't report
 -- its state): the session tail shows a completed assistant turn that has not grown for TAIL_QUIET_S, or
 -- TAIL_UNSETTLED_S when omp may still go on by itself (a failed or cut-off reply, a message injected after it)
--- (EN §7.3 T2). The same read refreshes the run's live facts, so refresh_live skips its own read this round.
+-- (EN §7.3 T2). A reply from the user to that answer ends the run at once, with that answer. The same read
+-- refreshes the run's live facts, so refresh_live skips its own read this round.
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
@@ -454,7 +455,9 @@ local function poll_unobserved(now: number)
 						apply_live_facts(run, facts)
 						check_live(run)
 					end
-					if facts ~= nil and (facts.completed_turn or capped(run, facts)) then
+					if facts ~= nil and facts.replied == true then
+						finish_with(run, facts, true) -- the user replied to its answer: the run ended there
+					elseif facts ~= nil and (facts.completed_turn or capped(run, facts)) then
 						-- growth is a new reply or an injected message: side requests after the turn (a title, a
 						-- prediction) add cost, not turns
 						local sig = string.format(

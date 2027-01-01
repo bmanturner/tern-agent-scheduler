@@ -357,5 +357,42 @@ do
 end
 print("PASS an interrupted answer is not the outcome")
 
+-- 16. nobody watching: the user's reply to the answer ends the run with that answer
+do
+	local r = unwatched("user-replies")
+	local answered = add(answer("RESULT: FAILED - x", 0.5))
+	fake.advance(5000)
+	add(user("try again", "user"))
+	add(answer("RESULT: ok", 2))
+	fake.advance(20000)
+	local rec = finished(r)
+	assert(rec.state == "failed" and rec.reason_code == "agent_failed" and rec.summary == "x", "the run's own answer counts: " .. rec.state .. "/" .. tostring(rec.summary))
+	assert(math.abs(rec.cost - 0.5) < 1e-9, "its own cost: " .. tostring(rec.cost))
+	assert(rec.ended == answered, "ended with its answer: " .. tostring(rec.ended) .. " vs " .. answered)
+
+	r = unwatched("steered")
+	add(answer("RESULT: first"))
+	add({ type = "custom_message", customType = "advisor", content = "check", display = false })
+	add(user("go on", "agent")) -- omp's own
+	fake.advance(20000)
+	assert(r.state == "running", "omp's own message is not a reply: " .. r.state)
+	add(answer("RESULT: second"))
+	fake.advance(100000)
+	assert(finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
+
+	-- interrupted in the middle of a sentence, then told how to go on: still the run
+	r = unwatched("interrupted")
+	add(interrupted("I will start with"))
+	add(user("use the other branch", "user"))
+	add(fake.omp_reply(nil, 0.01, { { "t1", "bash" } }))
+	fake.advance(100000)
+	assert(r.state == "running", "an interrupted answer is not the outcome: " .. r.state)
+	add(fake.omp_result("t1", "bash", "ok"))
+	add(answer("RESULT: done"))
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "done", "the later answer is: " .. tostring(finished(r).summary))
+end
+print("PASS a reply from the user ends an unobserved run")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

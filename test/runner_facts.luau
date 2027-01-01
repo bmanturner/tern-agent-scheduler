@@ -127,7 +127,7 @@ f = read(r3)
 assert(f.model == "claude-sonnet-5-6", "model: " .. tostring(f.model))
 assert(f.exit ~= nil and f.exit.reason == "dispose" and f.exit.kind == "normal", "exit")
 print("model " .. f.model .. ", exit " .. f.exit.reason .. "/" .. f.exit.kind)
-fake.omp_append(main3, { fake.omp_user("one more thing"), fake.omp_reply("Sure.", 0.01) })
+fake.omp_append(main3, { fake.omp_reply("Sure.", 0.01) }) -- omp goes on by itself after the exit
 f = read(r3)
 assert(f.exit == nil and f.model == "claude-sonnet-5-6", "resumed: no exit, model kept")
 print("PASS the model and exit reason are read")

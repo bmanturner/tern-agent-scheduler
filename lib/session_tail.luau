@@ -38,6 +38,8 @@ export type Facts = {
 	exit: { reason: string, kind: string }?, -- omp's last `session_exit`, unless the session went on after it
 	unsettled: boolean, -- see Transcript.unsettled
 	injected: number, -- see Transcript.injected
+	replied: boolean?, -- the user replied to the run's answer; the facts stop at that answer
+	answered_at: number?, -- with `replied`: when that answer was written (epoch seconds)
 }
 
 -- `ask`: what the call would wait for as a question (the question text, `ask` calls only); `args`: the argument that
@@ -61,6 +63,9 @@ type Transcript = {
 	exit: { reason: string, kind: string }?,
 	unsettled: boolean, -- omp may go on by itself: the last reply failed or was cut off, or a message was injected after it
 	injected: number, -- `custom_message` entries seen; each one restarts the unobserved quiet wait
+	last_at: number?, -- when the newest assistant reply was written (epoch seconds), nil when omp recorded no time
+	replied: boolean, -- the user replied to a complete answer: the facts stop at that answer
+	answered_at: number?, -- with `replied`: that answer's last_at
 }
 
 -- How far one file has been read, and the cost found in it.
@@ -329,7 +334,7 @@ local PENDING_MAX = 32 -- tool calls kept while they wait for a result; only the
 local HEAD_BYTES = 512 -- a message line's start: omp writes its role (and a tool result's call id) there
 
 local function new_transcript(): Transcript
-	return { pending = {}, tools = 0, requests = 0, last_is_final = false, approvals = {}, unsettled = false, injected = 0 }
+	return { pending = {}, tools = 0, requests = 0, last_is_final = false, approvals = {}, unsettled = false, injected = 0, replied = false }
 end
 
 local function new_file(main: boolean): FileState
@@ -363,6 +368,7 @@ end
 -- `at`: the entry's time (epoch seconds).
 local function on_assistant(t: Transcript, msg: any, at: number?)
 	t.requests += 1
+	t.last_at = at
 	-- a reply starts a new turn: every call of the last one has its result, so nothing waits on approval, and a
 	-- session that exited before has been resumed
 	if #t.approvals > 0 then
@@ -516,11 +522,25 @@ local function on_injected(t: Transcript)
 	t.injected += 1
 end
 
+-- Roles whose message may be the user's reply to an answer: what they typed, or ran with ! or $.
+local REPLY_ROLES: { [string]: boolean } = { user = true, bashExecution = true, pythonExecution = true }
+
+-- True for what the user typed or ran; omp marks the user messages it writes itself with another `attribution`.
+local function from_user(msg: any): boolean
+	local role = msg.role
+	return (role == "user" and (msg.attribution == nil or msg.attribution == "user"))
+		or role == "bashExecution"
+		or role == "pythonExecution"
+end
+
 -- One complete line, text[i..j]. omp writes `{"type":"<kind>"` first, so that prefix tells what a line is and only
 -- lines that can matter are decoded. A tool result (most of a transcript's bytes) is read from its head alone. A
 -- line in another key order is decoded whole.
 local function take(fs: FileState, text: string, i: number, j: number)
 	local t = fs.t
+	if t ~= nil and t.replied then
+		return -- the user replied to the run's answer: the rest of this file is their own chat
+	end
 	local kind = string.match(text, '^{"type":"([%w_]+)"', i)
 	if kind == "message" then
 		local head = string.sub(text, i, math.min(j, i + HEAD_BYTES - 1))
@@ -535,10 +555,14 @@ local function take(fs: FileState, text: string, i: number, j: number)
 				return
 			end
 		elseif role ~= nil and role ~= "assistant" then
-			if t ~= nil then
-				on_message(t, role, nil, nil)
+			if t == nil then
+				return
 			end
-			return
+			if not (t.last_is_final and REPLY_ROLES[role]) then
+				on_message(t, role, nil, nil)
+				return
+			end
+			-- after a complete answer, a user message is decoded whole: its `attribution` comes after the content
 		end
 	elseif kind == "custom" then
 		if t == nil then
@@ -572,6 +596,10 @@ local function take(fs: FileState, text: string, i: number, j: number)
 				on_assistant(t, msg, if type(m.timestamp) == "string" then fmt.epoch(m.timestamp) else nil)
 			end
 		elseif t ~= nil then
+			if t.last_is_final and from_user(msg) then
+				t.replied, t.answered_at = true, t.last_at
+				return
+			end
 			on_message(
 				t,
 				if type(msg.role) == "string" then msg.role else nil,
@@ -622,6 +650,8 @@ local function facts_from(file: string, t: Transcript, cost: number?, approx: bo
 		exit = t.exit,
 		unsettled = t.unsettled,
 		injected = t.injected,
+		replied = if t.replied then true else nil,
+		answered_at = if t.replied then t.answered_at else nil,
 	}
 	local top = t.pending[#t.pending]
 	if top ~= nil then

@@ -105,6 +105,9 @@ local function apply_facts(run: Run, facts: session_tail.Facts?)
 	if facts.quiet == true then
 		run.quiet = true
 	end
+	if facts.replied == true and facts.answered_at ~= nil and run.ended == nil then
+		run.ended = facts.answered_at -- it ended with its answer: what followed was the user's own chat
+	end
 end
 
 -- Lines omp prints around its own exit that say nothing about why it failed.
