@@ -132,5 +132,75 @@ assert(runner.live(run.run_id) == nil, "live is nil after the run finished")
 runner.unsubscribe(token)
 print("PASS live nil after finish")
 
+-- 7. no manager open: no 15 s re-read; a state change still reads the tail and sets what the run waits for
+local job2 = jobs.create({ name = "headless", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+assert(runner.run_now(job2.id))
+local run2
+assert(fake.run_until(function()
+	run2 = runner.inflight()[1]
+	return run2 ~= nil and run2.state == "running"
+end, 30000, 500), "second run reached running")
+local file2 = "/d/runs/" .. job2.id .. "/" .. run2.run_id .. "/session/2026-10-12T10-10-00-000Z_sess0002.jsonl"
+local head2 = { type = "session", id = "sess0002", cwd = "/home/u/proj" }
+local waiting = {
+	head2,
+	call("c1", "bash", { command = "git push" }, 0.01),
+	fake.omp_custom("tool_execution_start", { toolCallId = "c1", toolName = "bash", startedAt = "2026-10-12T15:10:20.000Z", args = { command = "git push" } }),
+	fake.omp_custom("tool_approval_requested", { toolCallId = "c1", toolName = "bash", approvalMode = "write", requestedAt = "2026-10-12T15:10:21.000Z" }),
+}
+fake.write(file2, jsonl(waiting))
+hold(run2.block, "working", 3)
+local tails = #fake.calls_of("tail")
+hold(run2.block, "working", 300)
+assert(#fake.calls_of("tail") == tails, "no manager: no periodic reads, got " .. (#fake.calls_of("tail") - tails))
+hold(run2.block, "waiting_input", 3)
+assert(#fake.calls_of("tail") > tails, "a state change still reads the tail")
+assert(type(run2.wait) == "table" and run2.wait.tool == "bash" and run2.wait.detail == "git push", "run.wait set without a manager")
+local more = table.clone(waiting)
+table.insert(more, fake.omp_custom("tool_approval_resolved", { toolCallId = "c1", toolName = "bash", approved = true, by = "local", resolvedAt = "2026-10-12T15:10:40.000Z" }))
+table.insert(more, result("c1", "bash"))
+table.insert(more, call("c2", "read", { path = "/home/u/proj/README.md" }, 0.01))
+fake.write(file2, jsonl(more))
+local token2 = runner.subscribe(function() end)
+fake.advance(16000)
+assert(runner.live(run2.run_id).tools == 2, "with a manager open the tail is read again")
+runner.unsubscribe(token2)
+runner.stop(run2.run_id)
+fake.advance(5000)
+print("PASS no periodic live read without a manager; a state change still reads the tail")
+
+-- 8. no manager open, and the first state heard for the pane is waiting_input (as after a reload): read at once
+local job3 = jobs.create({ name = "first-wait", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+assert(runner.run_now(job3.id))
+local run3
+assert(fake.run_until(function()
+	run3 = runner.inflight()[1]
+	return run3 ~= nil and run3.state == "running"
+end, 30000, 500), "third run reached running")
+local file3 = "/d/runs/" .. job3.id .. "/" .. run3.run_id .. "/session/2026-10-12T10-20-00-000Z_sess0003.jsonl"
+fake.write(file3, jsonl({
+	{ type = "session", id = "sess0003", cwd = "/home/u/proj" },
+	call("c1", "bash", { command = "git push" }, 0.01),
+	fake.omp_custom("tool_execution_start", { toolCallId = "c1", toolName = "bash", startedAt = "2026-10-12T15:20:20.000Z", args = { command = "git push" } }),
+	fake.omp_custom("tool_approval_requested", { toolCallId = "c1", toolName = "bash", approvalMode = "write", requestedAt = "2026-10-12T15:20:21.000Z" }),
+}))
+assert(__mods.run_state.S.rt[run3.run_id].obs == nil, "nothing heard for the pane yet")
+local tails3 = #fake.calls_of("tail")
+hold(run3.block, "waiting_input", 3)
+assert(#fake.calls_of("tail") > tails3, "a first waiting_input reads the tail")
+assert(type(run3.wait) == "table" and run3.wait.tool == "bash" and run3.wait.detail == "git push", "run.wait set on the first report")
+hold(run3.block, "waiting_input", 9)
+assert(run3.state == "needs_input", "needs you after 10 s: " .. tostring(run3.state))
+local body
+for _, n in ipairs(__mods.notify.pending()) do
+	if n.run_id == run3.run_id and n.key == "needs_input" then
+		body = n.body
+	end
+end
+assert(body == "Approve bash: git push", "the notice says what it waits for: " .. tostring(body))
+runner.stop(run3.run_id)
+fake.advance(5000)
+print("PASS a first report that a run waits for you reads what it waits for without a manager")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

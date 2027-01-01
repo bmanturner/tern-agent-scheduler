@@ -269,8 +269,9 @@ local function on_obs(block: string, state: string, finished: string?)
 	if prev == nil or prev.state ~= state or prev.gen ~= g then
 		-- a resync repeating the state keeps how long it has held
 		rt.obs = { state = state, since = if prev ~= nil and prev.state == state then prev.since else now, gen = g }
-		if prev ~= nil and prev.state ~= state then
-			refresh_live_one(run, now) -- state change: refresh the tail now
+		if (prev ~= nil and prev.state ~= state) or (prev == nil and state == "waiting_input") then
+			-- a state change, or a first report that it waits (after a reload): read what it waits for now
+			refresh_live_one(run, now)
 		end
 	end
 	if run.observed ~= true then

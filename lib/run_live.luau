@@ -1,8 +1,8 @@
 --!strict
 -- lib/run_live.luau : the live view of a run in progress (manager rows and details): its pane's state from the
 -- stream, model, last message, cost, tool and request counts, and the tool running now. The session tail is re-read
--- every LIVE_TAIL_S per run (or at once on a state change); subscribers are marked dirty only when what a manager
--- draws changed.
+-- every LIVE_TAIL_S per run while a manager is open, and at once on a state change or a first report that the run
+-- waits for you; subscribers are marked dirty only when what a manager draws changed.
 local const = require("./const")
 local session_tail = require("./session_tail")
 local run_state = require("./run_state")
@@ -126,6 +126,9 @@ local function refresh_live(now: number)
 		if S.runs[id] == nil then
 			readers[id] = nil -- the run ended: its facts are frozen in the ledger
 		end
+	end
+	if next(S.subs) == nil then
+		return -- no manager open: nothing draws live rows (a status change still reads the tail, run_track on_obs)
 	end
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then

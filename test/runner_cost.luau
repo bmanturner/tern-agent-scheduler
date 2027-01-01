@@ -189,9 +189,11 @@ assert(fake.run_until(function()
 end, 30000, 500), "run reached running")
 assert(sess ~= nil, "session file written")
 fake.omp_subagent(sess, "Scout.jsonl", { fake.omp_reply("Looked.", 0.3), fake.omp_usage("task-completion-probe", 0.02) })
+local cost_token = runner.subscribe(function() end)
 hold(run.block, "working", 21)
 local live = runner.live(run.run_id)
 assert(live ~= nil and near(live.cost, 0.331), "live cost counts the subagent: " .. tostring(live and live.cost))
+runner.unsubscribe(cost_token)
 fake.omp_append(sess, {
 	fake.omp_result("t1", "task", "Looked."),
 	fake.omp_usage("title", 0.002),

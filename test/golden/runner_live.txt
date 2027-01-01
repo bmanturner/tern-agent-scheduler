@@ -4,4 +4,6 @@ PASS unchanged tail keeps since, no notification
 PASS tool replaced then cleared after toolResult
 PASS obs fields and immediate refresh on state change
 PASS live nil after finish
+PASS no periodic live read without a manager; a state change still reads the tail
+PASS a first report that a run waits for you reads what it waits for without a manager
 PASS no errors

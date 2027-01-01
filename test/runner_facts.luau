@@ -204,12 +204,14 @@ local cmd = reopen.command({ agent = "omp", session = file, how = "resume", comm
 assert(cmd ~= nil and cmd:find("--session-id", 1, true) == nil, "reopen command has no --session-id: " .. tostring(cmd))
 print("PASS a reopened chat gets no --session-id")
 
+local facts_token = runner.subscribe(function() end)
 fake.advance(18000)
 local live = runner.live(run.run_id)
 assert(live ~= nil and live.last_message == "Working on it.", "read the pinned file: " .. tostring(live and live.last_message))
 assert(run.model == "claude-sonnet-5-6", "model on the run: " .. tostring(run.model))
 assert(run.session_file == nil or run.session_file == file, "never the sibling: " .. tostring(run.session_file))
 print("PASS the runner reads the file named for the run's id")
+runner.unsubscribe(facts_token)
 
 -- 7. the run carries what it waits for, and drops it once answered
 fake.omp_append(file, {
