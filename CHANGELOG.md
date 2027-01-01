@@ -2,6 +2,21 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.21.0 (2027-01-01)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. Older versions ignore the new request kinds (`script_list`, `script_pause`, `script_resume`, `script_run_now`, `script_info`): they delete the file without a reply. A job with its own runs session opens its runs in the Settings session on 0.20.0 and earlier, and a job paused by a script shows there as paused, which **Resume** undoes.
+
+### Added
+
+- **Runs session** in the job form: the Tern session a job's runs open in, instead of the one in Settings. Runs open there even when Settings places runs in background tabs. The job's details show it. `script_create` (with the reply), job files, Carly and **Change a job…** can set it as `session`.
+- `script_create` requests can set `notify` to `off` so Agent Scheduler sends no notifications about the job's runs (failed, paused after failures, waiting for you, results), for a tool that raises its own; `issues` is the default. The reply includes it, and the job's details say when it's off.
+- Scripts control the jobs they made, by their `source`: `script_list` lists jobs with their state, `script_pause` pauses them (optionally stopping their runs in progress), `script_resume` resumes only what that source paused, and `script_run_now` starts a run and answers with its id. See docs/script-api.md.
+- `script_info` answers with this version and every request kind and field it accepts, so a tool can check before relying on one.
+
+### Changed
+
+- A job a script paused shows **Paused by** `<source>` in the manager; **Resume** resumes it as any paused job.
+
 ## 0.20.0 (2027-01-01)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update. A job with extensions shows as needing fixing in 0.19.0 and earlier, so it never runs without them after a downgrade. Older versions ignore `script_runs` requests: they delete the file without a reply.
