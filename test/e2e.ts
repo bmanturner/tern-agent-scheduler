@@ -544,9 +544,12 @@ try {
 		if (oldVersion === newVersion)
 			throw new Pending(`jobs kept, but plugin.toml is still ${newVersion} like ${oldTag}, so no backup is due: bump the version for the release`);
 		// The release's first load backs up the seeded settings as `unknown-…`; the upgrade's backup is named for the release.
-		const backups = existsSync(dataPath("backups")) ? readdirSync(dataPath("backups")).filter((b) => b.startsWith(`${oldVersion}-`)) : [];
-		check(backups.length > 0, `no backups/${oldVersion}-… folder`);
-		check(existsSync(dataPath("backups", backups[0], "jobs.json")), `backups/${backups[0]} holds no jobs.json`);
+		// lib/meta.luau copies a backup a few files per timer tick, so its folder exists before jobs.json lands in it.
+		const backups = () => (existsSync(dataPath("backups")) ? readdirSync(dataPath("backups")).filter((b) => b.startsWith(`${oldVersion}-`)) : []);
+		const copied = await waitFor(() => backups().some((b) => existsSync(dataPath("backups", b, "jobs.json"))), 15_000, 250);
+		const found = backups();
+		check(found.length > 0, `no backups/${oldVersion}-… folder`);
+		check(copied, `backups/${found[0]} holds no jobs.json after 15 s`);
 	});
 
 	// The runs' session, made first: its tab is the session's shown one, and panes there come back running after a
