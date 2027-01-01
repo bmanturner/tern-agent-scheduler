@@ -210,3 +210,18 @@ waits = wait_for_slot("w-skip-long", "skip", 620000)
 assert(runs(waits)[1].state == "missed", "no slot in 10 min: missed: " .. runs(waits)[1].state)
 free_slot()
 print("PASS a skip one-shot waits for a slot too")
+
+-- A claimed one-shot that gets a new time while it waits runs at the new time only.
+assert(jobs.set_settings({ max_concurrent = 1 }))
+held = claim_and_pause("h-retimed", "always")
+local first = runs(held)[1].run_id
+assert(jobs.update(held.id, { when = "in 10m" }, nil, os.time()))
+news = #fake.calls_of("new")
+resume(true)
+assert(#fake.calls_of("new") == news, "the old time doesn't launch")
+assert(ledger.get(first).state == "cancelled" and ledger.get(first).reason_code == "replaced", "old claim: " .. ledger.get(first).state)
+fake.advance(700000)
+assert(#fake.calls_of("new") == news + 1 and runs(held)[1].state == "running", "one launch, at the new time: " .. #fake.calls_of("new") - news .. " " .. runs(held)[1].state .. "/" .. tostring(runs(held)[1].reason_code))
+runner.stop(runs(held)[1].run_id)
+fake.advance(5000)
+print("PASS a new time replaces a claimed one-shot")
