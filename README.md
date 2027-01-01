@@ -2,6 +2,11 @@
 
 [![test](https://github.com/bmanturner/tern-agent-scheduler/actions/workflows/test.yml/badge.svg)](https://github.com/bmanturner/tern-agent-scheduler/actions/workflows/test.yml)
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/overview-dark.svg">
+  <img alt="Agent Scheduler in three steps. Say when: three jobs, deps-audit on weekdays 9am, fix-tests when npm test fails, and staging-deploy on the cron schedule 0 16 * * 5. omp runs each in its own tab in the background: the fix-tests tab reads the failing test, edits the date helper, runs npm test and ends with a RESULT line. You hear back: deps-audit finished quiet with nothing to report, fix-tests finished with its summary, and staging-deploy needs you to approve git push origin release/2.4" src="docs/overview-light.svg">
+</picture>
+
 Scheduled [omp](https://github.com/can1357/oh-my-pi) agent runs for [Tern](https://stencil.so/tern): cron, presets, plain English, one-shot or on an event, each launched into its own tab while you keep working.
 
 <picture>

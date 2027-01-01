@@ -157,8 +157,9 @@
  .sf-main[data-surface='plugin.tern-agent-scheduler.manager'] .sf-item:is([data-role='tas.new'], [data-role='tas.new-failed'], [data-role='tas.seen']) :is(.sf-item-label, .sf-item-value) .sf-t-muted.sf-t-mono { display: none; }
 }
 /* The dock is its own size container. Under 480px (a phone) it is Open, Run now and one More menu holding every
-   other action (tas.dock-phone, hidden wider), plus Undo while it lasts. */
-.sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] { container-type: inline-size; }
+   other action (tas.dock-phone, hidden wider), plus Undo while it lasts. Its top border marks where the scrolling
+   list ends, so a row cut off there reads as scrolled rather than overlapping the caption. */
+.sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] { container-type: inline-size; border-top: 1px solid var(--l2); padding-top: 8px; }
 @container (width >= 480px) {
  .sf-dock[data-surface='plugin.tern-agent-scheduler.manager'] [data-role='tas.dock-phone'] { display: none; }
 }

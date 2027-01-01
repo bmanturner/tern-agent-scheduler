@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="372" viewBox="0 0 1000 372" role="img" aria-labelledby="title">
+  <title id="title">Agent Scheduler in three steps: say when a job runs (weekdays 9am, when npm test fails, or cron 0 16 * * 5); omp runs each job in its own tab in the background; you hear back, with a run finished, quiet or needing your approval.</title>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif; fill: #f1f3f6; }
+    .panel { fill: #151820; stroke: #2a2f3b; }
+    .card { fill: #1d212d; stroke: #2c3240; }
+    .needcard { fill: #2a2420; stroke: #5c4628; }
+    .chip { fill: #272c39; }
+    .tabon { fill: #2b3140; }
+    .rule { stroke: #2c3240; }
+    .arrow { fill: none; stroke: #5d6575; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+    .ico { fill: none; stroke-width: 1.6; stroke-linecap: round; }
+    .ok { stroke: #f1f3f6; }
+    .warn { stroke: #ffb648; }
+    .warnfill { fill: #ffb648; }
+    .t2.ico { fill: none; stroke: #b1b9c7; }
+    .accfill { fill: #007aba; }
+    .barq { fill: #4a5161; }
+    .barf { fill: #007aba; }
+    .barn { fill: #ffb648; }
+    .badge { fill: #4f423b; }
+    .badgetext { fill: #ffd24b; font-size: 11.5px; font-weight: 600; }
+    .stepnum { fill: #ffffff; font-size: 12px; font-weight: 700; }
+    .head { font-size: 14px; font-weight: 600; }
+    .name { font-size: 14px; font-weight: 600; }
+    .reg { font-weight: 400; }
+    .strong { font-weight: 600; }
+    .body { font-size: 13px; }
+    .tab { font-size: 12px; }
+    .mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 12px; }
+    .monosm { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; font-size: 11.5px; }
+    .t1 { fill: #f1f3f6; } .t2 { fill: #b1b9c7; } .t3 { fill: #7e8696; } .acc { fill: #4fb0e8; }
+  </style>
+  <rect class="panel" x="0.5" y="0.5" width="999" height="371" rx="14"/>
+  <circle class="accfill" cx="36" cy="32" r="10"/><text class="stepnum" x="36" y="36.2" text-anchor="middle">1</text><text class="head" x="54" y="37">Say when</text>
+  <circle class="accfill" cx="330" cy="32" r="10"/><text class="stepnum" x="330" y="36.2" text-anchor="middle">2</text><text class="head" x="348" y="37">omp runs it in its own tab</text>
+  <circle class="accfill" cx="734" cy="32" r="10"/><text class="stepnum" x="734" y="36.2" text-anchor="middle">3</text><text class="head" x="752" y="37">You hear back</text>
+  <rect class="card" x="24" y="56" width="250" height="78" rx="10"/>
+  <text class="name" x="40" y="81">deps-audit</text>
+  <text class="body t2" x="40" y="100">Check for outdated dependencies</text>
+  <rect class="chip" x="40" y="108" width="119" height="18" rx="5"/>
+  <circle class="t2 ico" cx="52" cy="117" r="5.2"/><path class="t2 ico" d="M52 114.2 V117 L53.9 118.3"/>
+  <text class="mono t1" x="64" y="121">weekdays 9am</text>
+  <path class="arrow" d="M280 95.0 H312"/><path class="arrow" d="M307 91.0 L312 95.0 L307 99.0"/>
+  <rect class="card" x="24" y="148" width="250" height="78" rx="10"/>
+  <text class="name" x="40" y="173">fix-tests</text>
+  <text class="body t2" x="40" y="192">Find the cause and fix it</text>
+  <rect class="chip" x="40" y="200" width="169" height="18" rx="5"/>
+  <path class="t2 ico" stroke-linejoin="round" d="M53 203.6 L47.6 210 H52 L51 214.4 L56.4 208 H52 Z"/>
+  <text class="mono t1" x="64" y="213">when npm test fails</text>
+  <path class="arrow" d="M280 187.0 H312"/><path class="arrow" d="M307 183.0 L312 187.0 L307 191.0"/>
+  <rect class="card" x="24" y="240" width="250" height="78" rx="10"/>
+  <text class="name" x="40" y="265">staging-deploy</text>
+  <text class="body t2" x="40" y="284">Cut release/2.4 and push it</text>
+  <rect class="chip" x="40" y="292" width="104" height="18" rx="5"/>
+  <circle class="t2 ico" cx="52" cy="301" r="5.2"/><path class="t2 ico" d="M52 298.2 V301 L53.9 302.3"/>
+  <text class="mono t1" x="64" y="305">0 16 * * 5</text>
+  <path class="arrow" d="M280 279.0 H312"/><path class="arrow" d="M307 275.0 L312 279.0 L307 283.0"/>
+  <rect class="card" x="318" y="56" width="360" height="262" rx="10"/>
+  <path class="ok ico" d="M339.5 79.5 l3 3 l6 -7"/>
+  <text class="tab t2" x="356" y="83.5">deps-audit</text>
+  <rect class="tabon" x="434.0" y="66" width="96" height="26" rx="6"/>
+  <path class="ok ico" d="M445.5 79.5 l3 3 l6 -7"/>
+  <text class="tab t1" x="462.0" y="83.5">fix-tests</text>
+  <path class="warn ico" d="M549.6 73.8 L555.2 84 H544.0 Z" stroke-linejoin="round"/><path class="warn ico" d="M549.6 77.6 v2.8"/><circle class="warnfill" cx="549.6" cy="82.3" r="0.9"/>
+  <text class="tab t2" x="561.6" y="83.5">staging-deploy</text>
+  <path class="rule" d="M318 102 H678"/>
+  <text class="mono t3" x="334" y="128">omp · @default · ~/Dev/acme/web</text>
+  <text class="mono t1" x="334" y="152"><tspan class="acc">›</tspan> Find the cause and fix it</text>
+  <text class="mono" x="348" y="176"><tspan class="acc">read</tspan><tspan class="t2">  test/invoice.spec.ts</tspan></text>
+  <text class="mono" x="348" y="197"><tspan class="acc">edit</tspan><tspan class="t2">  src/lib/date.ts</tspan></text>
+  <text class="mono" x="348" y="218"><tspan class="acc">bash</tspan><tspan class="t2">  npm test</tspan></text>
+  <text class="mono t2" x="464" y="218">212 passed</text>
+  <text class="mono t1" x="334" y="263"><tspan class="acc strong">RESULT:</tspan> Date helper fixed; tests pass</text>
+  <path class="rule" d="M318 274 H678"/>
+  <path class="ok ico" d="M335.5 296.5 l3 3 l6 -7"/>
+  <text class="body t2" x="354" y="300.5"><tspan class="t1 strong">finished</tspan>  ·  4m 11s  ·  $0.14  ·  your focus never moved</text>
+  <rect class="card" x="722" y="56" width="254" height="78" rx="10"/>
+  <rect class="barq" x="722" y="68" width="3" height="54" rx="1.5"/>
+  <path class="ok ico" d="M739.5 77.5 l3 3 l6 -7"/>
+  <text class="name" x="756" y="81">deps-audit<tspan class="t2 reg">  ·  quiet</tspan></text>
+  <text class="body t2" x="738" y="102">nothing to report</text>
+  <text class="monosm t3" x="738" y="121">09:00 · 1m 24s · $0.01</text>
+  <path class="arrow" d="M684 95.0 H716"/><path class="arrow" d="M711 91.0 L716 95.0 L711 99.0"/>
+  <rect class="card" x="722" y="148" width="254" height="78" rx="10"/>
+  <rect class="barf" x="722" y="160" width="3" height="54" rx="1.5"/>
+  <path class="ok ico" d="M739.5 169.5 l3 3 l6 -7"/>
+  <text class="name" x="756" y="173">fix-tests<tspan class="t2 reg">  ·  finished</tspan></text>
+  <text class="body t2" x="738" y="194">Date helper fixed; npm test passes</text>
+  <text class="monosm t3" x="738" y="213">11:25 · 4m 11s · $0.14</text>
+  <path class="arrow" d="M684 187.0 H716"/><path class="arrow" d="M711 183.0 L716 187.0 L711 191.0"/>
+  <rect class="card needcard" x="722" y="240" width="254" height="78" rx="10"/>
+  <rect class="barn" x="722" y="252" width="3" height="54" rx="1.5"/>
+  <path class="warn ico" d="M744 255.8 L749.6 266 H738.4 Z" stroke-linejoin="round"/><path class="warn ico" d="M744 259.6 v2.8"/><circle class="warnfill" cx="744" cy="264.3" r="0.9"/>
+  <text class="name" x="756" y="265">staging-deploy</text>
+  <rect class="badge" x="879" y="251" width="70" height="19" rx="9.5"/>
+  <text class="badgetext" x="914" y="264.5" text-anchor="middle">needs you</text>
+  <text class="body t2" x="738" y="286">Approve bash:</text>
+  <text class="mono t1" x="738" y="305">git push origin release/2.4</text>
+  <path class="arrow" d="M684 279.0 H716"/><path class="arrow" d="M711 275.0 L716 279.0 L711 283.0"/>
+  <text class="body t2" x="500" y="352" text-anchor="middle">Plain English, cron or an event. Each run starts in the background and keeps its session, ready to open and carry on.</text>
+</svg>
