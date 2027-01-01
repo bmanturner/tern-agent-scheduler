@@ -786,6 +786,7 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 	local now_enabled = job.enabled ~= false
 	if now_enabled ~= was_enabled then
 		rearm = true
+		st.paused_by = nil
 		if now_enabled then
 			st.paused_reason = nil
 			st.failure_streak = 0
@@ -942,8 +943,9 @@ function jobs.undo_delete(now: number): Job?
 	return job
 end
 
--- Pausing always takes effect in memory (the safe direction); returns whether it reached disk.
-function jobs.pause(id: string, reason: string): boolean
+-- Pausing always takes effect in memory (the safe direction); returns whether it reached disk. `by`: who paused it,
+-- for reason "script" the request's source (state.json `paused_by`, optional: older versions ignore it).
+function jobs.pause(id: string, reason: string, by: string?): boolean
 	local job = jobs.get(id)
 	if job == nil then
 		return false
@@ -951,6 +953,7 @@ function jobs.pause(id: string, reason: string): boolean
 	job.enabled = false
 	local st = jobs.state(id)
 	st.paused_reason = reason
+	st.paused_by = by
 	st.next_run = nil
 	return save_both()
 end
@@ -965,6 +968,7 @@ function jobs.resume(id: string, now: number): boolean
 	local before_job = copy_table(job)
 	job.enabled = true
 	st.paused_reason = nil
+	st.paused_by = nil
 	st.failure_streak = 0
 	st.incident = nil
 	if type(st.watch) == "table" and type(st.watch.conditions) == "table" then

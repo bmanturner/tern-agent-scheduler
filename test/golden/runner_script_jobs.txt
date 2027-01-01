@@ -1,0 +1,9 @@
+PASS a job paused by a script loads paused: paused by bridge
+PASS Resume undoes a script's pause
+PASS script_list reads any job, by job_id or source
+PASS script_pause pauses the source's jobs with reason script; the manager shows paused by bridge · Ⅱ Paused by bridge
+PASS script_pause and script_resume act only on the request's source's jobs
+PASS script_resume resumes only what the source paused; skipped: user, failures, active
+PASS script_run_now answers with the run id and run_now's refusals; stop_running stops runs in progress
+PASS script_info lists every kind and the exact field set each accepts
+PASS no errors

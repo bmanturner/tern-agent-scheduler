@@ -444,6 +444,10 @@ local function item_node(row: Row, now: number, tier: number, paused_all: boolea
 				props.icon = "check"
 				props.tone = "muted"
 				value = "finished"
+			elseif js.paused_reason == "script" then
+				props.icon = "pause"
+				props.tone = "muted"
+				value = "paused by " .. C.paused_by(js)
 			else
 				props.icon = "pause"
 				props.tone = "muted"

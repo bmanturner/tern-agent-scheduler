@@ -5,7 +5,7 @@
 --
 -- A message is `{v = 1, op = <name>, …fields}`; its reply is always a table: `{ok = true, rev = <snapshot rev>, …}`
 -- or `{ok = false, code = <code>, error = <one sentence>}`. Every op answers exactly once, a raise included. Files
--- carry only the file kinds (const.INTENT_KINDS: script_create), which messages never run; intents.luau turns the
+-- carry only the file kinds (const.INTENT_KINDS: the script_* requests), which messages never run; intents.luau turns the
 -- answer into its reply file.
 local cond_eval = require("./cond_eval")
 local conditions = require("./conditions")
@@ -24,7 +24,7 @@ local validate = require("./validate")
 -- What the runner lends the ops (lib/runner.luau `runner.handlers`). `window` arguments: the key of the window that
 -- asked (`""` is the first window's), nil when it didn't say.
 export type Handlers = {
-	run_now: (string, string?) -> (boolean, string?),
+	run_now: (string, string?) -> (boolean, string?, string?), -- ok, why refused, the new run's id
 	stop: (string) -> boolean,
 	focus_run: (string, string?) -> boolean, -- false when the run isn't known
 	open_run: (string, string?, ((boolean, string?, boolean?) -> ())?) -> (),
@@ -672,6 +672,84 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 	respond({ ok = true, job = snapshot_row(job.id) })
 end
 
+-- ---------- script_list / script_pause / script_resume / script_run_now ----------
+
+-- The jobs a script's request may change (script_pause, script_resume, script_run_now): those a script made with the
+-- request's `source`; a request without one, those a script made without one. `job_id` picks one of them, else
+-- `source` takes them all. (nil, the refusal) when the job isn't there or isn't the source's.
+local function own_jobs(p: { [string]: any }): ({ any }?, Reply?)
+	local source: string? = p.source
+	local function mine(job: any): boolean
+		return job.created_by == "script" and job.created_source == source
+	end
+	local id: string? = p.job_id
+	if id ~= nil then
+		local job = jobs.get(id)
+		if job == nil then
+			return nil, missing_job(id, string.format("No job %s.", id))
+		elseif not mine(job) then
+			local who = if source ~= nil then source else "a script without a source"
+			return nil, fail("not_yours", string.format("Job %s wasn't made by %s.", id, who))
+		end
+		return { job }, nil
+	elseif source == nil then
+		return nil, fail("invalid", "Give job_id or source.")
+	end
+	local list: { any } = {}
+	for _, job in ipairs(jobs.list()) do
+		if mine(job) then
+			table.insert(list, job)
+		end
+	end
+	return list, nil
+end
+
+-- Why a script request left a job as it was: "active", "finished" (a one-shot that ran) or its pause reason ("user",
+-- "failures", "conditions", "blocked", or "script" when another source paused it).
+local function left_because(job: any): string
+	local st = jobs.state(job.id)
+	if job.enabled ~= false then
+		return "active"
+	elseif st.done == true then
+		return "finished"
+	end
+	return if type(st.paused_reason) == "string" then st.paused_reason else "paused"
+end
+
+-- One job as script_list answers it.
+local function list_entry(job: any): { [string]: any }
+	local st = jobs.state(job.id)
+	local enabled = job.enabled ~= false
+	local last: any = st.last_run
+	return {
+		job_id = job.id,
+		name = job.name,
+		source = job.created_source,
+		enabled = enabled,
+		paused_reason = if enabled then nil else st.paused_reason,
+		paused_by = if not enabled and st.paused_reason == "script" then st.paused_by else nil,
+		finished = if st.done == true then true else nil,
+		when = jobs.describe(job),
+		on = if type(job.on) == "table" then job.on else nil,
+		next_at = if enabled and type(st.next_run) == "number" then st.next_run else nil,
+		profile = job.profile,
+		session = job.session,
+		last_run = if type(last) == "table" then { run_id = last.run_id, state = last.state, ended = last.ended } else nil,
+	}
+end
+
+-- The in-flight runs of `job_id` that have started (a run still waiting to launch is dropped by the pause itself).
+local function started_runs(job_id: string): { string }
+	local out: { string } = {}
+	for _, id in ipairs(jobs.inflight()) do
+		local run = ledger.get(id)
+		if run ~= nil and run.job_id == job_id and run.state ~= "scheduled" then
+			table.insert(out, id)
+		end
+	end
+	return out
+end
+
 -- ---------- the ops ----------
 
 local version: string? = nil
@@ -897,6 +975,107 @@ local OPS: { [string]: Op } = {
 			session = p.session,
 			notify = p.notify,
 		}, { created_by = "script", source = source, who = source or "A script" }, respond, h)
+	end,
+
+	-- The public requests below (docs/script-api.md); intents.luau has already refused unknown and mistyped fields.
+	-- Jobs by `job_id`, or every job a script made with `source` (both: that job, if that source made it), or every
+	-- job; at most SCRIPT_LIST_MAX, in the manager's creation order.
+	script_list = function(p, _origin, respond, _h)
+		local id: string? = p.job_id
+		local source: string? = p.source
+		local list: { any } = {}
+		for _, job in ipairs(jobs.list()) do
+			if (id == nil or job.id == id) and (source == nil or (job.created_by == "script" and job.created_source == source)) then
+				if #list >= const.SCRIPT_LIST_MAX then
+					break
+				end
+				table.insert(list, list_entry(job))
+			end
+		end
+		if id ~= nil and #list == 0 then
+			return respond(missing_job(id, string.format("No job %s%s.", id, if source ~= nil then " from " .. source else "")))
+		end
+		respond({ ok = true, jobs = array(list) })
+	end,
+
+	-- Pauses the source's jobs (own_jobs) with reason "script", the source kept as paused_by: the manager shows
+	-- "Paused by <source>" and its Resume undoes it. A job already paused for another reason is left as it is.
+	-- stop_running: also stops their runs in progress, as the manager's Stop does.
+	script_pause = function(p, _origin, respond, h)
+		local list, refused = own_jobs(p)
+		if list == nil then
+			return respond(refused :: Reply)
+		end
+		local source: string? = p.source
+		local paused, skipped, stopped = {}, {}, {}
+		for _, job in ipairs(list) do
+			local st = jobs.state(job.id)
+			local mine = job.enabled ~= false or (st.paused_reason == "script" and st.paused_by == source)
+			if job.enabled ~= false then
+				jobs.pause(job.id, "script", source) -- takes effect in memory even when the save fails
+			end
+			if mine then
+				table.insert(paused, job.id)
+				if p.stop_running == true then
+					for _, run_id in ipairs(started_runs(job.id)) do
+						if h.stop(run_id) then
+							table.insert(stopped, run_id)
+						end
+					end
+				end
+			else
+				table.insert(skipped, { job_id = job.id, reason = left_because(job) })
+			end
+		end
+		h.changed()
+		respond({
+			ok = true,
+			paused = array(paused),
+			skipped = array(skipped),
+			stopped = if p.stop_running == true then array(stopped) else nil,
+		})
+	end,
+
+	-- Resumes the source's jobs (own_jobs) that a script_pause from the same source paused, and only those: a job the
+	-- user paused, or one paused after failures or by its conditions, is listed under skipped with why.
+	script_resume = function(p, _origin, respond, h)
+		local list, refused = own_jobs(p)
+		if list == nil then
+			return respond(refused :: Reply)
+		end
+		local source: string? = p.source
+		local resumed, skipped = {}, {}
+		for _, job in ipairs(list) do
+			local st = jobs.state(job.id)
+			if job.enabled == false and st.done ~= true and st.paused_reason == "script" and st.paused_by == source then
+				if jobs.resume(job.id, os.time()) then
+					table.insert(resumed, job.id)
+				else
+					table.insert(skipped, { job_id = job.id, reason = "data" }) -- the data folder isn't writable
+				end
+			else
+				table.insert(skipped, { job_id = job.id, reason = left_because(job) })
+			end
+		end
+		h.changed()
+		respond({ ok = true, resumed = array(resumed), skipped = array(skipped) })
+	end,
+
+	-- Starts a run of the source's job `job_id` now, as the manager's Run now does (a paused job too), with its refusals.
+	script_run_now = function(p, _origin, respond, h)
+		if p.job_id == nil then
+			return respond(fail("invalid", "Give job_id."))
+		end
+		local list, refused = own_jobs(p)
+		if list == nil then
+			return respond(refused :: Reply)
+		end
+		local ok, why, run_id = h.run_now(list[1].id, nil)
+		if ok then
+			return respond({ ok = true, run_id = run_id })
+		end
+		local known = RUN_REFUSED[why or ""]
+		respond(fail(if known ~= nil then known[1] else "refused", if known ~= nil then known[2] else why or GENERIC))
 	end,
 
 	-- The public request (docs/script-api.md); intents.luau has already refused unknown and mistyped fields. The runs

@@ -348,22 +348,22 @@ function runner.changed()
 end
 
 -- opts.origin: where the request came from; the run opens in that window.
-function runner.run_now(job_id: string, opts: { focus_override: string?, bypass: string?, origin: Origin? }?): (boolean, string?)
+function runner.run_now(job_id: string, opts: { focus_override: string?, bypass: string?, origin: Origin? }?): (boolean, string?, string?)
 	local settings = jobs.settings()
 	if settings.paused_all == true then
-		return false, "Resume all jobs to run."
+		return false, "Resume all jobs to run.", nil
 	end
 	if store.health() ~= "ok" then
-		return false, "Agent Scheduler can't use its data right now. Check Setup."
+		return false, "Agent Scheduler can't use its data right now. Check Setup.", nil
 	end
 	local job = jobs.get(job_id)
 	if job == nil then
-		return false, "That job no longer exists."
+		return false, "That job no longer exists.", nil
 	end
 	if job.overlap ~= "parallel" then
 		for _, r in pairs(S.runs) do
 			if r.job_id == job.id then
-				return false, "A run is already in progress."
+				return false, "A run is already in progress.", nil
 			end
 		end
 	end
@@ -371,7 +371,7 @@ function runner.run_now(job_id: string, opts: { focus_override: string?, bypass:
 	local override = opts ~= nil and opts.focus_override or nil
 	local run = claim(job, ids.manual_run_id(job.id, now), "manual", now, now, override)
 	if run == nil then
-		return false, "Agent Scheduler can't write its data right now."
+		return false, "Agent Scheduler can't write its data right now.", nil
 	end
 	local origin = if opts ~= nil then opts.origin else nil
 	local window = origin_window(origin, nil)
@@ -383,7 +383,7 @@ function runner.run_now(job_id: string, opts: { focus_override: string?, bypass:
 		run.from_block = from_block -- its window is looked up at launch, when the tern state may know it
 		ledger.save(run)
 	end
-	return true, nil
+	return true, nil, tostring(run.run_id)
 end
 
 local function empty_verdict(ok: boolean, code: string?, text: string?): any

@@ -1,12 +1,14 @@
 --!strict
 -- lib/intents.luau : the file channel from a script to the host (EN §2.3 + plan overrides 8-9).
 -- Files `intents/<t_ms13>-<win8>-<seq4>.json`, applied in name order inside a time budget and removed
--- after applying. Only `script_create` and `script_runs` (const.INTENT_KINDS) are applied: each runs lib/ops.luau's op
--- and answers through `replies/<reply>.json`. It is a public contract (docs/script-api.md): add fields only as optional,
+-- after applying. Only the script_* kinds in const.INTENT_KINDS are applied: each runs lib/ops.luau's op (script_info
+-- answers here, from this file's field tables) and answers through `replies/<reply>.json`. It is a public contract
+-- (docs/script-api.md): add fields only as optional,
 -- never rename or remove one. Windows reach the host by plugin messages (lib/ops.luau); files of any other
 -- kind come from a window on an older version (0.13 and before) or are stale, and are dropped.
 local const = require("./const")
 local deeplink = require("./deeplink")
+local manifest = require("./manifest")
 local ops = require("./ops")
 local store = require("./store")
 local validate = require("./validate")
@@ -180,21 +182,130 @@ local function runs_problem(p: { [string]: any }): string?
 	return nil
 end
 
+-- ---------- script_list / script_pause / script_resume / script_run_now / script_info ----------
+
+-- The public requests (docs/script-api.md), as strict as script_create's. Which jobs a request may act on is
+-- lib/ops.luau's (a request's `source` must have made them).
+local LIST_FIELDS: { [string]: boolean } = {
+	format = true, kind = true, reply = true, expires = true,
+	job_id = true, source = true,
+}
+local PAUSE_FIELDS: { [string]: boolean } = {
+	format = true, kind = true, reply = true, expires = true,
+	job_id = true, source = true, stop_running = true,
+}
+local RESUME_FIELDS: { [string]: boolean } = {
+	format = true, kind = true, reply = true, expires = true,
+	job_id = true, source = true,
+}
+local RUN_NOW_FIELDS: { [string]: boolean } = {
+	format = true, kind = true, reply = true, expires = true,
+	job_id = true, source = true,
+}
+local INFO_FIELDS: { [string]: boolean } = {
+	format = true, kind = true, reply = true, expires = true,
+}
+
+-- The checks these kinds share: no unknown field, job_id text, source as script_create takes it, expires a number,
+-- stop_running true or false.
+local function target_problem(allowed: { [string]: boolean }): ({ [string]: any }) -> string?
+	return function(p: { [string]: any }): string?
+		local unknown = unknown_field(p, allowed)
+		if unknown ~= nil then
+			return unknown
+		end
+		if p.job_id ~= nil and type(p.job_id) ~= "string" then
+			return "job_id must be text."
+		end
+		if p.source ~= nil and validate.source(p.source) == nil then
+			return "source: use 1 to 24 letters, digits, - or _."
+		end
+		if p.stop_running ~= nil and type(p.stop_running) ~= "boolean" then
+			return "stop_running must be true or false."
+		end
+		if p.expires ~= nil and type(p.expires) ~= "number" then
+			return "expires must be a number (unix seconds)."
+		end
+		return nil
+	end
+end
+
 -- ---------- applying ----------
 
--- Per kind: the field check, the reply when it fails unexpectedly, and the reply when it came too late.
-local KIND_COPY: { [string]: { problem: ({ [string]: any }) -> string?, failed: string, expired: string } } = {
+-- Per kind: the fields it accepts (what script_info lists), the field check, the reply when it fails unexpectedly, and
+-- the reply when it came too late.
+type Copy = { fields: { [string]: boolean }, problem: ({ [string]: any }) -> string?, failed: string, expired: string }
+local KIND_COPY: { [string]: Copy } = {
 	script_create = {
+		fields = SCRIPT_FIELDS,
 		problem = script_problem,
 		failed = "Agent Scheduler couldn't create the job.",
 		expired = "Timed out before Agent Scheduler could create it.",
 	},
 	script_runs = {
+		fields = RUNS_FIELDS,
 		problem = runs_problem,
 		failed = "Agent Scheduler couldn't read the runs.",
 		expired = "Timed out before Agent Scheduler could read the runs.",
 	},
+	script_list = {
+		fields = LIST_FIELDS,
+		problem = target_problem(LIST_FIELDS),
+		failed = "Agent Scheduler couldn't list the jobs.",
+		expired = "Timed out before Agent Scheduler could list the jobs.",
+	},
+	script_pause = {
+		fields = PAUSE_FIELDS,
+		problem = target_problem(PAUSE_FIELDS),
+		failed = "Agent Scheduler couldn't pause the jobs.",
+		expired = "Timed out before Agent Scheduler could pause the jobs.",
+	},
+	script_resume = {
+		fields = RESUME_FIELDS,
+		problem = target_problem(RESUME_FIELDS),
+		failed = "Agent Scheduler couldn't resume the jobs.",
+		expired = "Timed out before Agent Scheduler could resume the jobs.",
+	},
+	script_run_now = {
+		fields = RUN_NOW_FIELDS,
+		problem = target_problem(RUN_NOW_FIELDS),
+		failed = "Agent Scheduler couldn't start the run.",
+		expired = "Timed out before Agent Scheduler could start the run.",
+	},
+	script_info = {
+		fields = INFO_FIELDS,
+		problem = target_problem(INFO_FIELDS),
+		failed = "Agent Scheduler couldn't describe itself.",
+		expired = "Timed out before Agent Scheduler could answer.",
+	},
 }
+
+local function sorted_keys(t: { [string]: any }): { string }
+	local out: { string } = {}
+	for k in pairs(t) do
+		table.insert(out, k)
+	end
+	table.sort(out)
+	return out
+end
+
+-- The kinds this version applies, in name order; dropped files name them.
+local ACCEPTED = table.concat(sorted_keys(const.INTENT_KINDS), ", ")
+
+-- script_info's answer: this version, the file format, the kinds it applies and each kind's accepted fields, from
+-- the very tables the checks above use.
+local function info(): { [string]: any }
+	local fields: { [string]: any } = {}
+	for _, kind in sorted_keys(const.INTENT_KINDS) do
+		fields[kind] = (tern :: any).json.array(sorted_keys(KIND_COPY[kind].fields))
+	end
+	return {
+		ok = true,
+		version = manifest.version(),
+		kinds = (tern :: any).json.array(sorted_keys(const.INTENT_KINDS)),
+		fields = fields,
+	}
+end
 
 -- One request of an accepted kind: without a valid reply id it is dropped; a refused field answers in the reply.
 local function apply(kind: string, p: { [string]: any }, h: Handlers)
@@ -212,6 +323,16 @@ local function apply(kind: string, p: { [string]: any }, h: Handlers)
 		return
 	elseif problem ~= nil then
 		pcall(reply_error, reply, problem)
+		return
+	end
+	if kind == "script_info" then
+		local iok, out = pcall(info)
+		if not iok then
+			log_warn("intents: script_info failed", tostring(out))
+			pcall(reply_error, reply, copy.failed)
+			return
+		end
+		write_reply(reply, out)
 		return
 	end
 	ops.run(kind, p, { window = nil, via = "file" }, function(r: ops.Reply)
@@ -273,7 +394,7 @@ function intents.drain(deadline_ms: number, h: Handlers): number
 						local label = kind_label(kind)
 						if not dropped_logged[label] then
 							dropped_logged[label] = true
-							log_warn("intents: dropping " .. label .. " request files; only script_create and script_runs are accepted")
+							log_warn("intents: dropping " .. label .. " request files; only " .. ACCEPTED .. " are accepted")
 						end
 					elseif p.format ~= 1 then
 						log_warn("intents: dropping intent", name, kind)

@@ -227,6 +227,12 @@ C.STOPS = {
 -- State words, glyphs and tones live in lib/states.luau (no requires, so the window's widget shares it).
 export type StateLook = states.Look
 C.state_look = states.look
+
+-- Who paused a job a script paused (state `paused_reason` "script"): the request's source, else "a script".
+function C.paused_by(js: any): string
+	local by = if type(js) == "table" then js.paused_by else nil
+	return if type(by) == "string" and by ~= "" then by else "a script"
+end
 C.run_kind = states.run_kind
 C.in_flight = states.in_flight
 

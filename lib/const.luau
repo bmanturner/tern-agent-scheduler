@@ -95,6 +95,8 @@ local const = {
 	SCRIPT_RUNS_DEFAULT = 20,
 	SCRIPT_RUNS_MAX = 50,
 	SCRIPT_RUNS_SUMMARY_MAX = 500,
+	-- script_list (docs/script-api.md): jobs per reply
+	SCRIPT_LIST_MAX = 200,
 }
 
 -- The kinds an intent file may carry (lib/intents.luau): only scripts use files (docs/script-api.md). Windows send
@@ -102,6 +104,11 @@ local const = {
 const.INTENT_KINDS = {
 	script_create = true,
 	script_runs = true,
+	script_list = true,
+	script_pause = true,
+	script_resume = true,
+	script_run_now = true,
+	script_info = true,
 } :: { [string]: boolean }
 
 -- Run states (EN §7.2)

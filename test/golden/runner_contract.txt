@@ -58,10 +58,20 @@ carly job_runs (job: string, host: string?, limit: number?) -> {{when: string, o
 carly jobs_list (host: string?) -> {{name: string, host: string, when: string, only_when: string, next: string, role: string, folder: string, state: string, last: string, link: string?}}
 carly jobs_pause_all (paused: boolean, host: string?) -> string
 intent script_create
+intent script_info
+intent script_list
+intent script_pause
+intent script_resume
+intent script_run_now
 intent script_runs
 script_create fields approval expires extensions folder format kind max_cost name notify notify_results on only_when overlap profile prompt quiet_ok reply role session source untrusted_project when
 script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
 script_runs fields expires format job_id kind limit reply since source
+script_list fields expires format job_id kind reply source
+script_pause fields expires format job_id kind reply source stop_running
+script_resume fields expires format job_id kind reply source
+script_run_now fields expires format job_id kind reply source
+script_info fields expires format kind reply
 run-pane marker @.-/runs/(j_[%w]+)/(r_[%w_]+)/prompt%.md
 reopen session pattern /runs/(j_[%w]+)/(r_[%w_]+)/session/
 job id j_ + 8 of [a-z0-9]
@@ -96,15 +106,15 @@ ck1 pin, unchanged script: pass, your check said yes: "queue has work"
 ck1 pin, changed script: error, your check ./scripts/gate.sh changed since you approved it. Open Edit and save to approve it again (check_changed)
 check ran 1 time
 0.12.3 intent files dropped 10
-0.12.3 intent log intents: dropping carly_create request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping check_conditions request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping focus_manager request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping obs request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping pause request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping pause_all request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping roles_request request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping run_now request files; only script_create and script_runs are accepted
-0.12.3 intent log intents: dropping session_ended request files; only script_create and script_runs are accepted
+0.12.3 intent log intents: dropping carly_create request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping check_conditions request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping focus_manager request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping obs request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping pause request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping pause_all request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping roles_request request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping run_now request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+0.12.3 intent log intents: dropping session_ended request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
 script_create reply approval folder format job_id link name next next_at notify ok only_when overlap quiet_ok role source when
 script_create error reply error format ok: Unknown field “cwd”.
 run-pane marker finds the run: true
@@ -112,6 +122,16 @@ reopen pattern finds the run's sessions: true
 script_runs reply format ok runs
 script_runs run created job_id job_name run_id slot started state trigger
 script_runs error reply error format ok: Unknown field “state”.
+script_list reply format jobs ok
+script_list job enabled job_id name next_at source when
+script_pause reply format ok paused skipped
+script_list paused job enabled job_id name paused_by paused_reason source when
+script_resume reply format ok resumed skipped
+script_run_now reply format ok run_id
+script_pause error reply error format ok: Job j_<job> wasn't made by a script without a source.
+script_info reply fields format kinds ok
+script_info kinds script_create script_info script_list script_pause script_resume script_run_now script_runs
+script_info fields: each kind's field table
 data cache.json
 data cache.json.bak
 data intents/

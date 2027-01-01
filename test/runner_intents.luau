@@ -1,4 +1,4 @@
--- The allowlist (script_create and script_runs), every other kind's file dropped and logged once per kind per drain,
+-- The allowlist (the script_* kinds in const.INTENT_KINDS), every other kind's file dropped and logged once per kind per drain,
 -- retry of undecodable files, script_create, script_runs and their replies; focus_manager, roles_request and
 -- carly_create by message.
 local jobs, runner, intents, ops = __mods.jobs, __mods.runner, __mods.intents, __mods.ops
@@ -42,7 +42,7 @@ end
 local function drop_lines(from)
 	local out = {}
 	for i = from + 1, #fake.warns do
-		if fake.warns[i]:match("^intents: dropping .+ request files; only script_create and script_runs are accepted$") then
+		if fake.warns[i]:match("^intents: dropping .+ request files; only .+ are accepted$") then
 			table.insert(out, fake.warns[i])
 		end
 	end
@@ -93,7 +93,7 @@ send({ format = 1, kind = "pause", job_id = base.id })
 send({ format = 1, kind = "pause", job_id = base.id })
 settle()
 local again = drop_lines(warns1)
-assert(#again == 1 and again[1] == "intents: dropping pause request files; only script_create and script_runs are accepted", "later drain: " .. table.concat(again, "; "))
+assert(#again == 1 and again[1] == "intents: dropping pause request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted", "later drain: " .. table.concat(again, "; "))
 assert(jobs.get(base.id).enabled ~= false and pending() == 0, "still dropped")
 print("PASS a later drain logs its kinds again, once each")
 

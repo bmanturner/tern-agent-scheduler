@@ -216,6 +216,19 @@ for f in runs_block:gmatch("([%w_]+) = true") do
 end
 table.sort(runs_fields)
 print("script_runs fields " .. table.concat(runs_fields, " "))
+-- the 0.21.0 kinds' field tables, as the source spells them; script_info must answer the same (below)
+local source_fields = { script_create = fields, script_runs = runs_fields }
+for _, pair in { { "script_list", "LIST_FIELDS" }, { "script_pause", "PAUSE_FIELDS" }, { "script_resume", "RESUME_FIELDS" }, { "script_run_now", "RUN_NOW_FIELDS" }, { "script_info", "INFO_FIELDS" } } do
+	local block = __src.intents:match("\nlocal " .. pair[2] .. "[^\n]*\n(.-)\n}")
+	assert(block, pair[2] .. " found in lib/intents.luau")
+	local list = {}
+	for f in block:gmatch("([%w_]+) = true") do
+		table.insert(list, f)
+	end
+	table.sort(list)
+	source_fields[pair[1]] = list
+	print(pair[1] .. " fields " .. table.concat(list, " "))
+end
 
 -- the run-pane marker and the reopen session pattern
 local MARKER = __src.tern_state:match('\nlocal MARKER = "([^"]+)"')
@@ -424,7 +437,7 @@ assert(fake.reply("oldcarly0001") == nil and fake.reply("oldcheck0001") == nil, 
 assert(#fake.calls_of("new") == new_before and #fake.calls_of("focus") == focus_before, "no run launched, nothing focused")
 local dropped = {}
 for i = warns_before + 1, #fake.warns do
-	if fake.warns[i]:match("^intents: dropping .+ request files; only script_create and script_runs are accepted$") then
+	if fake.warns[i]:match("^intents: dropping .+ request files; only .+ are accepted$") then
 		assert(dropped[fake.warns[i]] == nil, "logged once: " .. fake.warns[i])
 		dropped[fake.warns[i]] = true
 	end
@@ -482,6 +495,42 @@ request(4, { format = 1, kind = "script_runs", reply = "contract0004", source = 
 local runs_bad = fake.reply("contract0004")
 assert(runs_bad and runs_bad.ok == false, "unknown field refused")
 print("script_runs error reply " .. table.concat(sorted_keys(runs_bad), " ") .. ": " .. tostring(runs_bad.error))
+
+-- the 0.21.0 kinds: their replies' keys, acting on the job request 1's source made
+local made = ok_reply.job_id
+request(5, { format = 1, kind = "script_list", reply = "contract0005", source = "contract" })
+local list_reply = fake.reply("contract0005")
+assert(list_reply and list_reply.ok == true and #list_reply.jobs == 1 and list_reply.jobs[1].job_id == made, "script_list ok: " .. tern.json.encode(list_reply))
+print("script_list reply " .. table.concat(sorted_keys(list_reply), " "))
+print("script_list job " .. table.concat(sorted_keys(list_reply.jobs[1]), " "))
+request(6, { format = 1, kind = "script_pause", reply = "contract0006", source = "contract" })
+local pause_reply = fake.reply("contract0006")
+assert(pause_reply and pause_reply.ok == true and pause_reply.paused[1] == made, "script_pause ok: " .. tern.json.encode(pause_reply))
+print("script_pause reply " .. table.concat(sorted_keys(pause_reply), " "))
+request(7, { format = 1, kind = "script_list", reply = "contract0007", job_id = made })
+print("script_list paused job " .. table.concat(sorted_keys(fake.reply("contract0007").jobs[1]), " "))
+request(8, { format = 1, kind = "script_resume", reply = "contract0008", job_id = made, source = "contract" })
+local resume_reply = fake.reply("contract0008")
+assert(resume_reply and resume_reply.ok == true and resume_reply.resumed[1] == made, "script_resume ok: " .. tern.json.encode(resume_reply))
+print("script_resume reply " .. table.concat(sorted_keys(resume_reply), " "))
+request(9, { format = 1, kind = "script_run_now", reply = "contract0009", job_id = made, source = "contract" })
+local run_reply = fake.reply("contract0009")
+assert(run_reply and run_reply.ok == true and type(run_reply.run_id) == "string", "script_run_now ok: " .. tern.json.encode(run_reply))
+print("script_run_now reply " .. table.concat(sorted_keys(run_reply), " "))
+request(10, { format = 1, kind = "script_pause", reply = "contract0010", job_id = made })
+local scope_reply = fake.reply("contract0010")
+assert(scope_reply and scope_reply.ok == false, "another source's job refused")
+print("script_pause error reply " .. table.concat(sorted_keys(scope_reply), " ") .. ": " .. (tostring(scope_reply.error):gsub("j_[a-z0-9]+", "j_<job>")))
+request(11, { format = 1, kind = "script_info", reply = "contract0011" })
+local info_reply = fake.reply("contract0011")
+assert(info_reply and info_reply.ok == true, "script_info ok: " .. tern.json.encode(info_reply))
+print("script_info reply " .. table.concat(sorted_keys(info_reply), " "))
+print("script_info kinds " .. table.concat(info_reply.kinds, " "))
+assert(table.concat(info_reply.kinds, " ") == table.concat(sorted_keys(const.INTENT_KINDS), " "), "script_info lists every kind")
+for _, kind in info_reply.kinds do
+	assert(table.concat(info_reply.fields[kind], " ") == table.concat(source_fields[kind], " "), "script_info's " .. kind .. " fields are the source's")
+end
+print("script_info fields: each kind's field table")
 
 -- data file names (ids, times and scratch names replaced), then the kv keys
 local function norm(rel)

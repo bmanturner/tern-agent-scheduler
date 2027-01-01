@@ -5,8 +5,8 @@ PASS idle with outcome error => failed/agent_failed
 PASS closed by a window => closed by you; our own close => stopped
 PASS a pane gone without pane_closed => interrupted
 PASS stream exit => tail fallback while down, respawn and resync
-intents: dropping obs request files; only script_create and script_runs are accepted
-intents: dropping session_ended request files; only script_create and script_runs are accepted
+intents: dropping obs request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+intents: dropping session_ended request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
 PASS leftover obs and session_ended intents are dropped with one log line each
 PASS unload kills the events child
 PASS no errors

@@ -247,6 +247,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	local paused = C.state_look("paused")
 	local status = if js.done
 		then C.state_look("finished").glyph .. " Finished"
+		elseif job.enabled == false and js.paused_reason == "script" then paused.glyph .. " Paused by " .. C.paused_by(js)
 		elseif job.enabled == false then paused.glyph .. " " .. cap(paused.word)
 		elseif held then paused.glyph .. " " .. cap(paused.word) .. " (all jobs)"
 		elseif on ~= nil then C.state_look("waiting_event").glyph .. " " .. cap(C.state_look("waiting_event").word)

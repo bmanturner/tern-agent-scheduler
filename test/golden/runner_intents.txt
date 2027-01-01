@@ -1,16 +1,16 @@
-log intents: dropping (no kind) request files; only script_create and script_runs are accepted
-log intents: dropping carly_create request files; only script_create and script_runs are accepted
-log intents: dropping check_conditions request files; only script_create and script_runs are accepted
-log intents: dropping create request files; only script_create and script_runs are accepted
-log intents: dropping delete request files; only script_create and script_runs are accepted
-log intents: dropping focus_manager request files; only script_create and script_runs are accepted
-log intents: dropping obs request files; only script_create and script_runs are accepted
-log intents: dropping pause request files; only script_create and script_runs are accepted
-log intents: dropping pause_all request files; only script_create and script_runs are accepted
-log intents: dropping run_now request files; only script_create and script_runs are accepted
-log intents: dropping session_ended request files; only script_create and script_runs are accepted
-log intents: dropping settings request files; only script_create and script_runs are accepted
-log intents: dropping update request files; only script_create and script_runs are accepted
+log intents: dropping (no kind) request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping carly_create request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping check_conditions request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping create request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping delete request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping focus_manager request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping obs request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping pause request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping pause_all request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping run_now request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping session_ended request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping settings request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
+log intents: dropping update request files; only script_create, script_info, script_list, script_pause, script_resume, script_run_now, script_runs are accepted
 PASS other kinds dropped unapplied, one log line per kind
 PASS a later drain logs its kinds again, once each
 PASS script_create in another format dropped without a reply
