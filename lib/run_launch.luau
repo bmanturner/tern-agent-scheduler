@@ -250,7 +250,11 @@ local function run_admission(run: Run, rt: RT, now: number)
 			mark(run)
 		end
 		if now - (rt.cap_since or tonumber(run.created) or now) >= (tonumber(settings.cap_wait_s) or const.CAP_WAIT_S_DEFAULT) then
-			transition(run, "skipped", "cap", { cap_limit = limit })
+			if job.schedule.kind == "once" and (run.trigger == "schedule" or run.trigger == "catchup") then
+				miss_if_late(run, job, now) -- its only slot: past the usual wait, its catch-up rule decides
+			else
+				transition(run, "skipped", "cap", { cap_limit = limit })
+			end
 		end
 		return
 	end
