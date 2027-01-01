@@ -269,15 +269,21 @@ Scripts, CI jobs and other agents can create a job by dropping a JSON request fi
   "only_when": { "new_commits": true, "branch": "main" } }
 ```
 
-As with Carly, the job is active immediately with your default approval. From 0.19 a request can also pick an omp `profile`, a stricter `approval` (never looser than your default) and `overlap` (`skip`, `queue` or `parallel`). To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
+As with Carly, the job is active immediately with your default approval. From 0.19 a request can also pick an omp `profile`, a stricter `approval` (never looser than your default) and `overlap` (`skip`, `queue` or `parallel`). From 0.20 it can list up to 8 omp `extensions` (full paths) that each run loads with `omp -e`; the job's details show them, and a run whose extension is gone is blocked. To run it on an event instead ([On event](#on-event)), leave out `when` and add an optional `on` field (Agent Scheduler 0.18.0 and later; older versions refuse the request):
 
 ```json
 "on": { "event": "command", "pattern": "npm test", "outcome": "failed" }
 ```
 
-[docs/script-api.md](docs/script-api.md) has a complete shell example, every field, the reply format and the file naming rules.
+From 0.20 a `script_runs` request reads a job's runs, by `job_id` or by the `source` that made them: each run's state, reason, times, cost, summary and omp `session_id` and session file, newest first. A run's session id exists only once it starts, so this is how a script finds it:
 
-Request files are only for scripts creating jobs: `script_create` is the one kind applied. Tern windows talk to Agent Scheduler directly.
+```json
+{ "format": 1, "kind": "script_runs", "reply": "q7w2e9r4t1y8", "source": "mytool", "limit": 5 }
+```
+
+[docs/script-api.md](docs/script-api.md) has a complete shell example, every field, the reply formats and the file naming rules.
+
+Request files are only for scripts: `script_create` and `script_runs` are the kinds applied (older versions delete a `script_runs` request without a reply). Tern windows talk to Agent Scheduler directly.
 
 ### Job files
 

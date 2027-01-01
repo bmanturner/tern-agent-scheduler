@@ -1,8 +1,8 @@
 # Creating jobs from a script
 
-Scripts, CI jobs and other agents can create an Agent Scheduler job by dropping a request file into the plugin's data folder. Tern must be running. Agent Scheduler picks the request up on its next pass, usually within 2–3 seconds, deletes it, and answers in `replies/<reply>.json`.
+Scripts, CI jobs and other agents can create an Agent Scheduler job by dropping a request file into the plugin's data folder. Tern must be running. Agent Scheduler picks the request up on its next pass, usually within 2–3 seconds, deletes it, and answers in `replies/<reply>.json`. From 0.20 a script can also [read a job's runs](#reading-a-jobs-runs) the same way.
 
-This request and its reply are a stable, public format: fields are only ever added as optional ones, and `format` changes only for a breaking change.
+These requests and their replies are a stable, public format: fields are only ever added as optional ones, and `format` changes only for a breaking change.
 
 ```sh
 D="$HOME/Library/Application Support/Tern/plugin-data/tern-agent-scheduler"   # macOS
@@ -36,6 +36,7 @@ The request is one JSON object:
 | `profile` | Optional, from 0.19. The omp profile runs use (`omp --profile <name>`): a folder in `~/.omp/profiles/` that has an `agent/` folder inside. `default` or missing: omp's default profile. A profile that doesn't exist is refused, and the role must exist in that profile. Earlier versions refuse the field. |
 | `approval` | Optional, from 0.19. `always_ask` (**Ask for everything**), `write` (**Ask before commands**) or `yolo` (**Hands-off**). It can't be looser than your default approval in Settings (`always_ask` is the strictest, `yolo` the loosest); a looser one is refused. Your default when missing. Earlier versions refuse the field. |
 | `overlap` | Optional, from 0.19. What a run that comes due while the job's previous run is still going does: `skip` (the default), `queue` (it waits for that run to end) or `parallel` (it starts anyway). Earlier versions refuse the field. |
+| `extensions` | Optional, from 0.20. A list of up to 8 omp extensions each run loads (`omp -e <path>`), on top of the ones omp finds itself: full paths or `~/…`, each a file or a folder (omp reads a folder's `omp.extensions` manifest or its `index.*`), each listed once. A path that doesn't exist is refused. They also load for a job with `untrusted_project`: they're yours, not the folder's. A run whose extension is gone when it starts is blocked with the reason. An empty list is the same as none. Agent Scheduler 0.19 and earlier show such a job as needing fixing instead of running it without them, and refuse the field. |
 | `quiet_ok` | Optional `true` or `false`: **Quiet when nothing to report**. |
 | `notify_results` | Optional, from 0.17. `true` or `false`: **Notify me when it has something to report**. With `true`, each run that finishes and isn't quiet sends a notification titled `<job name> has something to report` with the run's summary. Earlier versions refuse the field. |
 | `only_when` | Optional object, described below. |
@@ -91,6 +92,7 @@ On success, the reply is `{"format":1,"ok":true,...}` with `job_id`, `name`, `wh
 | `max_cost`, `untrusted_project` | Only when the request set them, from 0.16: the spend cap as saved (rounded to cents), and `true`. |
 | `notify_results` | Only when it is on, from 0.17: `true`. |
 | `profile` | Only for a job that runs under a named omp profile, from 0.19: its name. |
+| `extensions` | Only for a job with extensions, from 0.20: their full paths, as saved. |
 | `overlap` | From 0.19: `skip`, `queue` or `parallel`, as saved. |
 | `on` | Only for a job with an event trigger, from 0.18: the trigger as saved, with `job` as the followed job's ID. Its `when` is then the trigger in words, like ``When `npm test` fails in ~/app``, `next` is `on its event`, and `next_at` is missing. |
 
@@ -100,9 +102,64 @@ On failure, it's `{"format":1,"ok":false,"error":"..."}` with the message the fo
 
 Read the reply right away. Replies are cleaned up by an hourly pass, between one and two hours after they're written.
 
+## Reading a job's runs
+
+From 0.20, a `script_runs` request reads a job's runs: their state, how they ended and their omp session, for example to follow a run in the session's file or resume it with `omp --resume <session_id>`. A run's session id is made when it starts, so the `script_create` reply can't carry it: ask for the job's runs once it has run. It only reads Agent Scheduler's run history; it never starts, stops or changes anything.
+
+Agent Scheduler 0.19 and earlier delete a `script_runs` request without a reply, so give up waiting after a few seconds.
+
+```sh
+# D: the data folder, as in the first example
+ID=$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 12)
+F="$D/intents/$(date +%s)000-mytool-1.json"
+echo '{ "format": 1, "kind": "script_runs", "reply": "'"$ID"'", "source": "mytool", "limit": 5 }' >"$F.tmp"
+mv "$F.tmp" "$F"
+for _ in $(seq 20); do [ -f "$D/replies/$ID.json" ] && break; sleep 0.5; done
+cat "$D/replies/$ID.json"
+```
+
+| Field | |
+| --- | --- |
+| `format` | `1` |
+| `kind` | `"script_runs"` |
+| `reply` | Required, as for `script_create`. |
+| `job_id` | The job whose runs to read, as `script_create`'s reply gave it. Any job, whoever made it. |
+| `source` | Every job a `script_create` request with this `source` made. With `job_id` too: that job, only if that source made it. A request needs `job_id`, `source` or both. |
+| `since` | Optional unix seconds: only runs created or ended at or after it. |
+| `limit` | Optional, 1 to 50 runs; 20 when missing. |
+| `expires` | Optional unix seconds, as for `script_create`. |
+
+Any other field is refused. The reply is `{"format":1,"ok":true,"runs":[...]}`, newest first (by when the run ended, else started, else was created), with at most `limit` runs. Each run has:
+
+| Field | |
+| --- | --- |
+| `run_id`, `job_id`, `job_name` | The run, its job, and the job's name when the run was made. |
+| `state` | `scheduled`, `launching`, `running`, `needs_input`, `finished`, `failed`, `timed_out`, `cancelled`, `skipped`, `missed` or `blocked`. |
+| `reason_code` | Why it's in that state, once it has a reason, e.g. `ok`, `agent_failed`, `user_stop` or `extension_missing`. The manager shows the same reason in words. |
+| `trigger` | `schedule`, `catchup`, `manual` (**Run now**), `event` or `test`. |
+| `slot`, `created` | Unix seconds: the time it was due, and when the record was made. |
+| `started`, `ended` | Unix seconds, once it started or ended. |
+| `session_id` | omp's session id, once omp has one: from launch with omp 19.4.2 or later, else once omp wrote the session file. |
+| `session_file` | The full path of omp's session file, once Agent Scheduler has read it. |
+| `profile`, `extensions` | Only when the run used them: the omp profile's name, and the extensions' full paths. |
+| `cost` | US dollars the run spent, once known. |
+| `summary` | The run's result (its `RESULT:` line, or what it last said), cut to 500 characters. |
+
+```json
+{ "format": 1, "ok": true, "runs": [
+  { "run_id": "r_ab12cd34_1791961200", "job_id": "j_ab12cd34", "job_name": "nightly-tests",
+    "state": "finished", "reason_code": "ok", "trigger": "schedule",
+    "slot": 1791961200, "created": 1791961200, "started": 1791961203, "ended": 1791961562,
+    "session_id": "6f0c1d2e-7a4b-4c1d-9e2f-3a5b6c7d8e9f",
+    "session_file": "/Users/me/Library/Application Support/Tern/plugin-data/tern-agent-scheduler/runs/j_ab12cd34/r_ab12cd34_1791961200/session/2026-10-13T07-00-03-000Z_6f0c1d2e-7a4b-4c1d-9e2f-3a5b6c7d8e9f.jsonl",
+    "cost": 0.41, "summary": "All 212 tests pass." } ] }
+```
+
+On failure, it's `{"format":1,"ok":false,"error":"..."}`: `No job <job_id>.` for a job that doesn't exist (or no longer does), `No job <job_id> from <source>.` when that source didn't make it, or `Give job_id or source.` A `source` that made no jobs gets an empty `runs` list.
+
 ## Request files
 
 - Name request files `<digits>-<letters and digits>-<digits>.json`; they're applied in name order, and files with other names are ignored.
 - Write them under another name first and rename them into place, as above, so a half-written file is never read.
 - Files over 16 KiB are deleted without a reply, and so is a file that still isn't valid JSON after a minute.
-- These are dropped without a reply: a request without a valid `reply`, and one whose `format` isn't `1` or whose `kind` isn't `script_create`.
+- These are dropped without a reply: a request without a valid `reply`, and one whose `format` isn't `1` or whose `kind` isn't `script_create` or `script_runs` (only `script_create` before 0.20).
