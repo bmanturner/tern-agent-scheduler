@@ -8,4 +8,5 @@ PASS writes keep their order, the newest wins, the backup lands first, reads see
 PASS unload drains what waits behind a write in flight
 PASS a failed write is data_unwritable and retried until it lands
 PASS limits count runs that left the ledger
+PASS a pruned run is not counted twice
 PASS no errors
