@@ -2,6 +2,41 @@
 
 User-facing changes per release. Update with `tern plugin install github.com/bmanturner/tern-agent-scheduler --force`.
 
+## 0.18.3 (2027-01-01)
+
+Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update.
+
+### Changed
+
+- Limits count every run of the day or week, including runs already dropped from history, so a run or spend limit can be reached sooner.
+- A one-shot waits through **Pause all** and for a free slot instead of being used up. When it can run again, its **Missed runs** setting decides whether it still runs.
+- The finished-tab limit and **After the run: Close** leave a tab open while you can see it, while its agent is working or waiting for you, or for 30 minutes after you last wrote in it. A tab you moved to a conversation outside the run's session folder is left alone.
+- A deleted job's files are removed once no tab shows its chat, instead of 11 seconds after the delete.
+- An answer you interrupt with Esc is no longer the run's result: the run fails with "Interrupted by user", as it already did when Esc came before any text.
+
+### Fixed
+
+- With no manager open, running jobs' session files are no longer re-read every 15 seconds.
+- Reading roles in many folders no longer stops every job: the role cache drops folders not used in the last 30 minutes, then the oldest, and a cache that can't be saved never counts as an unwritable data folder.
+- A run dropped from a job's history no longer comes back when its tab is closed.
+- While Tern's state can't be read, Agent Scheduler asks again every 15 seconds instead of every 2.
+- With no current state from Tern for a run, its answer ends it after a minute with nothing new instead of 15 seconds, so omp going on after a second look is no longer cut off.
+- With no current state from Tern for a run, a run is no longer recorded as failed while omp retries a failed model request, or as finished just before omp answers a background job's result or another message it was sent. It waits up to three minutes for omp to go on.
+- If you reply in a run's tab to its answer before Agent Scheduler has recorded it, the run keeps its own answer, cost and end time; your chat no longer replaces them.
+- A one-shot whose run couldn't be recorded (data folder full) stays due and runs once it can, instead of turning itself off.
+- A one-shot given a new time while its run waited for a slot runs once, at the new time.
+- A job outside its hours or over its limits is skipped without starting omp or checking its folder.
+- A run that waited to start uses the job as it is when it starts (approval, prompt, folder, role and limits), and checks its hours and limits again after a long wait.
+- A run claimed just before Tern stopped is picked up again on the next start instead of being stuck as scheduled.
+- Picking a one-shot's time again with the same words ("tomorrow 09:00") schedules it again; so does Carly or the palette on a finished one-shot.
+- **Run anyway?** no longer opens after you've moved on; the reason appears in the status line instead.
+- A finished run tab Tern couldn't close is no longer recorded as closed: a later try closes it, and the tab limit no longer closes a newer tab in its place.
+- A finished run tab you can see beside the focused pane in a split is no longer closed by the tab limit or **After the run: Close**.
+- A reload right after deleting a job no longer leaves its runs in **Recent** and its files on disk.
+- **Open run** on a finished run whose tab has outlived its agent's own limit (the run's time limit plus a day) reopens the chat in a new tab instead of showing an agent that no longer answers.
+
+Thanks to @LeuciRemi for these fixes (#6).
+
 ## 0.18.2 (2026-12-31)
 
 Built and tested on Tern 1.0.8 and omp 19.9.1. Nothing to do when you update, and nothing changes in how it works: the code that runs jobs and the job form were reorganised into smaller modules.
