@@ -9,3 +9,5 @@ PASS F18/F68 omp lookup
 PASS F15 found kept during re-resolve
 PASS F12 raised spawn invalidates bins
 PASS F65 notify.plain
+PASS the role cache drops expired and then the oldest folders to stay under its cap
+PASS an oversized or unwritable cache.json never makes the data folder unwritable

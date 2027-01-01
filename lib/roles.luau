@@ -65,6 +65,13 @@ local function sorted(map: { [string]: any }): { string }
 	return out
 end
 
+-- cache.json keeps room for its `bin` record and the format field next to the roles.
+local ROLE_CACHE_HEADROOM = 1024
+
+-- Saves `cwd`'s roles in cache.json. Entries older than ROLE_CACHE_S are never read again (roles.cached), so they go
+-- first; then the oldest go (ties: the smaller folder path first) until cache.json fits under its write cap with
+-- ROLE_CACHE_HEADROOM to spare. The entry just read always stays; if it alone doesn't fit, the write is refused and
+-- the roles stay in memory.
 local function store_entry(cwd: string, list: { string }, map: { [string]: string })
 	local c = bins.cache()
 	local all = c.roles
@@ -72,7 +79,28 @@ local function store_entry(cwd: string, list: { string }, map: { [string]: strin
 		all = {}
 		c.roles = all
 	end
-	all[cwd] = { at = os.time(), list = (tern :: any).json.array(list), map = map }
+	local now = os.time()
+	for dir, e in pairs(all) do
+		if type(e) ~= "table" or type(e.at) ~= "number" or now - e.at > const.ROLE_CACHE_S then
+			all[dir] = nil
+		end
+	end
+	all[cwd] = { at = now, list = (tern :: any).json.array(list), map = map }
+	c.format = 1
+	local limit = math.floor(const.CAP_CACHE * const.WRITE_CAP_RATIO) - ROLE_CACHE_HEADROOM
+	while #(tern :: any).json.encode(c, true) > limit do
+		local oldest: string? = nil
+		local oldest_at = math.huge
+		for dir, e in pairs(all) do
+			if dir ~= cwd and (e.at < oldest_at or (e.at == oldest_at and dir < (oldest :: string))) then
+				oldest, oldest_at = dir, e.at
+			end
+		end
+		if oldest == nil then
+			break
+		end
+		all[oldest] = nil
+	end
 	bins.cache_save()
 end
 

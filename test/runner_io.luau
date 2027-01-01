@@ -166,3 +166,58 @@ local osa = fake.calls_of("osascript")
 assert(#osa == 1, "one osascript call")
 assert(osa[1][#osa[1] - 1] == "Carly scheduled nightly \u{00B7} Hands-off \u{00B7} ~/proj" and osa[1][#osa[1]] == "Agent Scheduler", "text and title passed as argv")
 print("PASS F65 notify.plain")
+
+-- Roles of many folders: expired entries leave cache.json, then the oldest go first so it stays under its cap.
+do
+	local store, const = __mods.store, __mods.const
+	local limit = math.floor(const.CAP_CACHE * const.WRITE_CAP_RATIO) - 1024
+	fake.override.config = function()
+		return res('{"key":"modelRoles","value":{"default":"' .. string.rep("m", 1000) .. '"},"type":"record"}')
+	end
+	local function read_folders(prefix, n)
+		for i = 1, n do
+			roles.list(fake.omp_bin, "/home/u/" .. prefix .. i, function() end)
+			fake.advance(1000)
+		end
+	end
+	read_folders("old", 40)
+	assert(roles.cached("/home/u/old40") ~= nil, "cached")
+	fake.advance(1801000)
+	read_folders("new", 40)
+	local text = fake.read("/d/cache.json")
+	assert(not text:find("/home/u/old", 1, true), "expired entries dropped")
+	assert(roles.cached("/home/u/new1") ~= nil and text:find('"/home/u/new40"', 1, true), "fresh ones kept and saved")
+	read_folders("more", 40)
+	text = fake.read("/d/cache.json")
+	assert(#text <= limit, "cache.json stays under its cap: " .. #text)
+	assert(text:find('"/home/u/more40"', 1, true) and roles.cached("/home/u/more40") ~= nil, "the newest folder kept")
+	assert(roles.cached("/home/u/new1") == nil and not text:find('"/home/u/new1"', 1, true), "the oldest folder dropped first")
+	assert(store.health() == "ok", "health: " .. store.health())
+end
+print("PASS the role cache drops expired and then the oldest folders to stay under its cap")
+
+-- A roles entry too big for cache.json on its own, then a cache.json that can't be written: neither stops jobs.
+do
+	local store = __mods.store
+	fake.override.config = function()
+		return res('{"key":"modelRoles","value":{"default":"' .. string.rep("m", 70000) .. '"},"type":"record"}')
+	end
+	roles.list(fake.omp_bin, "/home/u/huge", function() end)
+	fake.advance(1000)
+	assert(roles.cached("/home/u/huge") ~= nil, "still used from memory")
+	assert(store.health() == "ok", "an oversized cache.json is not a data problem: " .. store.health())
+	roles.invalidate("/home/u/huge")
+	fake.advance(1000)
+	fake.override.config = function()
+		return res('{"key":"modelRoles","value":{},"type":"record"}')
+	end
+	fake.fs_fail["/d/cache.json"] = "Permission denied (os error 13)"
+	roles.list(fake.omp_bin, "/home/u/ro", function() end)
+	fake.advance(1000)
+	assert(store.health() == "ok", "an unwritable cache.json is not a data problem: " .. store.health())
+	fake.fs_fail["/d/cache.json"] = nil
+	store.retry_dirty()
+	fake.advance(1000)
+	fake.override.config = nil
+end
+print("PASS an oversized or unwritable cache.json never makes the data folder unwritable")

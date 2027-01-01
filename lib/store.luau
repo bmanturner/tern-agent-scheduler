@@ -411,6 +411,29 @@ function store.copy(from: string, to: string, cap: number, done: (boolean) -> ()
 	end)
 end
 
+-- Files that can be rebuilt from scratch (cache.json): a bad copy is set aside and never blocks writes or pauses
+-- jobs, and a write of one that is refused for size or fails never makes the data folder unwritable.
+local REGENERABLE: { [string]: boolean } = { cache = true }
+
+-- Whether a failed or refused write of `abs` counts against data health: every file but a regenerable one.
+local function counts_for_health(abs: string): boolean
+	for name in pairs(REGENERABLE) do
+		if abs == store.path(name .. ".json") then
+			return false
+		end
+	end
+	return true
+end
+
+local function any_counted(paths: { [string]: any }): boolean
+	for abs in pairs(paths) do
+		if counts_for_health(abs) then
+			return true
+		end
+	end
+	return false
+end
+
 local function recompute_health(): string
 	for _, why in pairs(blocked) do
 		if why == "newer" then
@@ -422,7 +445,7 @@ local function recompute_health(): string
 			return "damaged"
 		end
 	end
-	if next(dirty) ~= nil or next(too_big) ~= nil then
+	if any_counted(dirty) or any_counted(too_big) then
 		return "data_unwritable"
 	end
 	return "ok"
@@ -497,9 +520,6 @@ local function decode_file(abs: string, cap: number): (any?, string?, string?)
 	end
 	return value, text, nil
 end
-
--- Files that can be rebuilt from scratch: a bad copy is set aside and never blocks writes or pauses jobs.
-local REGENERABLE: { [string]: boolean } = { cache = true }
 
 -- Keep the bytes of an unusable main file as <name>.json.corrupt-<t> (best effort).
 local function keep_corrupt(abs: string, cap: number)
