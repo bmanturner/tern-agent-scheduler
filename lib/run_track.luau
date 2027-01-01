@@ -208,6 +208,7 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 	local lean = not (S.cap_check_due or S.cap_over)
 	tern_state.snapshot_all(b, function(st)
 		S.ls_busy = false
+		S.ls_failed = st == nil
 		if st ~= nil then
 			local prev = S.tstate
 			if prev ~= nil and not st.all_windows then

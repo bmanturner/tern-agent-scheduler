@@ -228,7 +228,7 @@ function pump()
 			slow_tick(now, gap)
 		elseif exited_any or S.refresh_due then
 			refresh_state(nil)
-		elseif S.cap_check_due then
+		elseif S.cap_check_due and not S.ls_failed then -- after a failed read the slow tick retries
 			refresh_state(nil)
 		end
 		-- A slot that came due since the last slow tick is claimed now, so its run starts within a pump of its minute.

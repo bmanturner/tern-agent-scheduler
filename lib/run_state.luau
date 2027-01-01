@@ -58,6 +58,7 @@ local S = {
 	loaded_mono = 0, -- tern.now() at load
 	health_seen = nil :: string?, -- the setup rows a manager last drew (rows_sig), until a tick sees them change
 	ls_busy = false,
+	ls_failed = false, -- the last read of Tern's state failed: the next one waits for the slow tick
 	ls_waiters = {} :: { (any?) -> () },
 	tstate = nil :: tern_state.State?,
 	cap_check_due = false,
