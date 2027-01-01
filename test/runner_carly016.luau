@@ -191,6 +191,16 @@ carly.job_add({ prompt = "Check the build", when = "daily 09:00", folder = "~/ap
 assert(c3.result.link == P .. "job/j_new00001?host=mac" and c3.result.host == "mac" and c3.result.rev == nil, "job_add link")
 print("PASS jobs_list, job_run and job_add carry links naming the job's host")
 
+-- session: passed on as the job's runs session; anything but text refused before it is sent
+local cs = call()
+carly.job_add({ prompt = "Check the build", when = "daily 09:00", folder = "~/app", session = "Bridge runs" }, window(), cs)
+assert(last_sent().op == "carly_create" and last_sent().payload.session == "Bridge runs", "session sent")
+local sent_before = #sent
+local cs2 = call()
+carly.job_add({ prompt = "Check the build", when = "daily 09:00", folder = "~/app", session = 5 }, window(), cs2)
+assert(cs2.err == "session must be text." and #sent == sent_before, "refused: " .. tostring(cs2.err))
+print("PASS job_add passes a job's runs session on")
+
 -- max_cost and untrusted_project: passed on to a host that knows them, refused before an older one sees them.
 local n = #sent
 local c4 = call()

@@ -481,10 +481,7 @@ local function check_setting(k: string, v: any): string?
 	elseif k == "max_jobs" then
 		return need(int_in(v, 1, const.MAX_JOBS), "Up to 50 jobs.")
 	elseif k == "session_name" then
-		if type(v) == "string" and #v >= 1 and #v <= 40 and string.match(v, "^[%w _%.%-]+$") then
-			return nil
-		end
-		return "Session names use letters, numbers, spaces, . _ - (up to 40)."
+		return need(validate.session_name(v) ~= nil, validate.SESSION_COPY)
 	elseif k == "omp_path" or k == "tern_path" then
 		if v == "" or (type(v) == "string" and string.sub(v, 1, 1) == "/" and not validate.unsafe_path(v)) then
 			return nil

@@ -72,6 +72,8 @@ function A.duplicate(state: State, job_id: string)
 		profile = if type(job.profile) == "string" then job.profile else nil,
 		overlap = job.overlap,
 		extensions = if type(job.extensions) == "table" then table.clone(job.extensions) else nil,
+		session = if type(job.session) == "string" then job.session else nil,
+		notify = if type(job.notify) == "string" then job.notify else nil,
 		enabled = false,
 		catch_up = job.catch_up,
 		approval = job.approval,

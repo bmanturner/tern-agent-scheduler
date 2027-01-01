@@ -1,0 +1,4 @@
+PASS session: the Settings name rule, empty stored as absent, not in requires
+PASS a job's runs open in its own session, also when Settings uses background tabs; others as before
+PASS script_create sets and echoes session and notify; job files take them
+PASS no errors

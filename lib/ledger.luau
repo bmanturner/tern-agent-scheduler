@@ -478,6 +478,7 @@ function ledger.new(job: any, fields: { [string]: any }): Run
 		role = job.role,
 		profile = if type(job.profile) == "string" then job.profile else nil,
 		extensions = if type(job.extensions) == "table" and #job.extensions > 0 then table.clone(job.extensions) else nil,
+		session_name = if type(job.session) == "string" then job.session else nil, -- the job's own runs session
 		cwd = job.cwd,
 		allow_home = job.allow_home == true,
 		approval = job.approval,

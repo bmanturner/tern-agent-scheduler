@@ -23,6 +23,10 @@ export type JobInput = {
 	profile: any,
 	-- omp extensions runs load (`-e`): a list of full paths (or `~/…`); an empty list (or false) clears them
 	extensions: any,
+	-- the Tern session its runs open in (validate.session_name); "" (or false) for the one in Settings
+	session: any,
+	-- the scheduler's own notifications about its runs (failed, paused, needs you): "issues" or "off"
+	notify: string?,
 	cwd: string?,
 	approval: string?,
 	overlap: string?, -- skip | queue | parallel: what a run due while the job's previous run is active does
@@ -60,6 +64,11 @@ local HOME_COPY = "The agent may work in a temporary folder instead of your home
 validate.HOME_COPY = HOME_COPY
 local PROFILE_COPY = "Profile names use lowercase letters, numbers, ., - and _."
 local EXTENSIONS_COPY = "extensions must be a list of full paths."
+local SESSION_COPY = "Session names use letters, numbers, spaces, . _ - (up to 40)."
+validate.SESSION_COPY = SESSION_COPY
+local JOB_NOTIFY_COPY = "notify must be issues or off."
+-- A job's `notify`: "issues" (the default) sends its runs' notifications, "off" sends none.
+local JOB_NOTIFY: { [string]: boolean } = { issues = true, off = true }
 
 -- True for a non-empty table whose keys are exactly 1..#t (a JSON array).
 local function is_list(t: { [any]: any }): boolean
@@ -94,6 +103,14 @@ function validate.slug(name: string): string
 		s = s:sub(1, const.NAME_MAX):gsub("%-+$", "")
 	end
 	return s
+end
+
+-- A Tern session name, as Settings takes one for the runs session: 1..40 letters, digits, spaces, . _ or -; else nil.
+function validate.session_name(v: unknown): string?
+	if type(v) == "string" and #v >= 1 and #v <= 40 and string.match(v, "^[%w _%.%-]+$") then
+		return v
+	end
+	return nil
 end
 
 -- A script_create `source`: 1..24 letters, digits, - or _; else nil.
@@ -551,6 +568,27 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 		end
 	end
 
+	-- runs session: a session name; none (the Settings one) as absent (false clears it, validate.sync_requires)
+	if fields.session ~= nil then
+		local s = if type(fields.session) == "string" then trim(fields.session) elseif fields.session == false then "" else nil
+		if s == "" then
+			out.session = false
+		elseif validate.session_name(s) == nil then
+			errs.session = SESSION_COPY
+		else
+			out.session = s
+		end
+	end
+
+	-- the scheduler's notifications about its runs
+	if fields.notify ~= nil then
+		if JOB_NOTIFY[fields.notify :: any] == true then
+			out.notify = fields.notify
+		else
+			errs.notify = JOB_NOTIFY_COPY
+		end
+	end
+
 	-- cwd
 	if fields.cwd ~= nil or creating then
 		local raw = trim(fields.cwd or "")
@@ -710,6 +748,9 @@ function validate.sync_requires(job: { [string]: any })
 	end
 	if type(job.extensions) ~= "table" or next(job.extensions) == nil then
 		job.extensions = nil
+	end
+	if type(job.session) ~= "string" then
+		job.session = nil -- not a restriction: an older version opens the runs in its Settings session
 	end
 	local list: { string } = {}
 	if type(job.requires) == "table" then
@@ -895,6 +936,9 @@ function validate.stored(job: any): string?
 	end
 	if job.untrusted_project ~= nil and job.untrusted_project ~= true then
 		return "Invalid folder trust setting."
+	end
+	if job.session ~= nil and validate.session_name(job.session) == nil then
+		return "Invalid runs session."
 	end
 	return nil
 end

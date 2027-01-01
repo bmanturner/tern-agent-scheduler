@@ -38,6 +38,8 @@ local function field_of(form: Form, row: string): textfield.Field?
 		return form.c_ask_prompt
 	elseif row == "folder" then
 		return form.folder
+	elseif row == "session" then
+		return form.session
 	elseif row == "on_pattern" then
 		return form.on_pattern
 	end

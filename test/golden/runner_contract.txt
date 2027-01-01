@@ -59,7 +59,7 @@ carly jobs_list (host: string?) -> {{name: string, host: string, when: string, o
 carly jobs_pause_all (paused: boolean, host: string?) -> string
 intent script_create
 intent script_runs
-script_create fields approval expires extensions folder format kind max_cost name notify_results on only_when overlap profile prompt quiet_ok reply role source untrusted_project when
+script_create fields approval expires extensions folder format kind max_cost name notify notify_results on only_when overlap profile prompt quiet_ok reply role session source untrusted_project when
 script_create only_when ask ask_model branch days folders from max_runs max_usd new_commits per quiet_hours to
 script_runs fields expires format job_id kind limit reply since source
 run-pane marker @.-/runs/(j_[%w]+)/(r_[%w_]+)/prompt%.md
@@ -105,7 +105,7 @@ check ran 1 time
 0.12.3 intent log intents: dropping roles_request request files; only script_create and script_runs are accepted
 0.12.3 intent log intents: dropping run_now request files; only script_create and script_runs are accepted
 0.12.3 intent log intents: dropping session_ended request files; only script_create and script_runs are accepted
-script_create reply approval folder format job_id link name next next_at ok only_when overlap quiet_ok role source when
+script_create reply approval folder format job_id link name next next_at notify ok only_when overlap quiet_ok role source when
 script_create error reply error format ok: Unknown field “cwd”.
 run-pane marker finds the run: true
 reopen pattern finds the run's sessions: true

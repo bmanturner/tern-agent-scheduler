@@ -9,6 +9,7 @@ PASS hostile and unknown links are refused; 0.15 refuses links with a host
 PASS tern open, the system and a clicked path open a job file as the form; editor opens stay text
 PASS Carly's exports and context fit Tern's limits, uncut
 PASS jobs_list, job_run and job_add carry links naming the job's host
+PASS job_add passes a job's runs session on
 PASS max_cost and untrusted_project reach only a host that knows them; bad values are refused
 PASS draft = true opens the New job form filled in, without saving
 PASS job_runs lists a job's newest runs with outcome, one-line summary, cost and link

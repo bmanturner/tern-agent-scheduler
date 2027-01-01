@@ -514,3 +514,64 @@ do
 	assert(at ~= nil and texts[at + 1] == "guard.ts, pack", "details: " .. tostring(at and texts[at + 1]))
 end
 print("PASS extensions: kept by the Edit form, a reload and a copy; the details list them")
+
+-- A job's Runs session row (0.21.0): its placeholder is the Settings session; a job file's (or Carly's draft's) session
+-- and notify fill the New job form, a reload keeps them, Save stores them, the details show the session, a bad name is
+-- refused on the row and the Edit form clears it.
+do
+	local fields = tern.json.encode({ name = "Bridged", when = "manual", session = "Bridge runs", notify = "off" })
+	local s = manager.init(scx, { "new", "/home/u/proj", "do it", fields }, nil)
+	local row = __mods.mgr_prefs.find(F.sections(s), "session")
+	assert(row ~= nil and row.label == "Runs session" and row.control.value == "Bridge runs" and row.control.placeholder == "Scheduled runs", "the row: " .. tostring(row and row.control.value))
+	assert(s.form.notify == "off", "notify kept from the fields")
+	local back = { cx = s.cx }
+	assert(F.restore(back, F.snapshot(s.form)) and back.form.session.text == "Bridge runs" and back.form.notify == "off", "kept across a reload")
+	F.save(s, false)
+	fake.run_until(function()
+		return s.mode ~= "form"
+	end, 5000)
+	local bj: any = nil
+	for _, j in jobs.list() do
+		if j.name == "Bridged" then
+			bj = j
+		end
+	end
+	assert(bj ~= nil and bj.session == "Bridge runs" and bj.notify == "off" and bj.requires == nil, "saved: " .. tostring(bj and bj.session))
+	s.mode, s.detail = "detail", { job_id = bj.id }
+	local texts = {}
+	local function walk(n)
+		if type(n) ~= "table" then
+			return
+		end
+		if type(n.t) == "string" then
+			table.insert(texts, n.t)
+		end
+		for _, c in pairs(n) do
+			walk(c)
+		end
+	end
+	local ui_mt = getmetatable(tern.ui)
+	setmetatable(tern.ui, { __index = function(_, name)
+		return function(...)
+			return { k = name, p = {}, c = table.pack(...) }
+		end
+	end })
+	walk(table.pack(__mods.mgr_detail.view(s)))
+	setmetatable(tern.ui, ui_mt)
+	local at = table.find(texts, "Runs session")
+	assert(at ~= nil and texts[at + 1] == "Bridge runs", "details: " .. tostring(at and texts[at + 1]))
+	local off = table.find(texts, "Notifications")
+	assert(off ~= nil and texts[off + 1] == "Off: its runs send none", "details: " .. tostring(off and texts[off + 1]))
+	local e = manager.init(scx, { "edit", "/home/u/proj", bj.id, "{}" }, nil)
+	assert(e.form.session.text == "Bridge runs" and not F.dirty(e.form), "the Edit form shows it, unchanged")
+	textfield.set(e.form.session, "Bridge/runs")
+	assert(F.errors(e).session == "Session names use letters, numbers, spaces, . _ - (up to 40).", "a bad name: " .. tostring(F.errors(e).session))
+	textfield.set(e.form.session, "")
+	F.save(e, false)
+	fake.run_until(function()
+		return e.mode ~= "form"
+	end, 5000)
+	local saved: any = jobs.get(bj.id)
+	assert(saved.session == nil and saved.notify == "off", "cleared, notify kept: " .. tostring(saved.session))
+end
+print("PASS the Runs session row: placeholder, a job file's session and notify, reload, save, details, clearing")

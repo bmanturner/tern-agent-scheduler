@@ -27,3 +27,4 @@ PASS moving the caret in When, or Esc, picks no new time
 PASS a finished one-shot picked again with the same words runs again
 PASS the form's Profile row lists profiles, reloads the role list, is kept across a reload and saved
 PASS extensions: kept by the Edit form, a reload and a copy; the details list them
+PASS the Runs session row: placeholder, a job file's session and notify, reload, save, details, clearing

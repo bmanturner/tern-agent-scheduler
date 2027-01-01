@@ -212,5 +212,20 @@ do
 end
 print("PASS job_edit re-arms a finished one-shot given the same words")
 
+-- job_edit (Carly's and the palette's): a job's runs session applies at once; "" goes back to the Settings one
+do
+	local sj = assert(jobs.create({ name = "session-edit", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local changes = assert(__mods.carly.edit_changes({ session = "Bridge runs" }))
+	local r = send("job_edit", { job_id = sj.id, changes = changes, who = "carly" })
+	assert(r and r.ok == true and jobs.get(sj.id).session == "Bridge runs" and jobs.get(sj.id).changed_by.keys[1] == "session", "set: " .. show(r))
+	local bad = send("job_edit", { job_id = sj.id, changes = { session = "a/b" }, who = "carly" })
+	assert(bad and bad.ok == false and bad.field == "session" and bad.error == "Session names use letters, numbers, spaces, . _ - (up to 40).", "refused: " .. show(bad))
+	local typed = send("job_edit", { job_id = sj.id, changes = { session = 5 }, who = "carly" })
+	assert(typed and typed.ok == false and typed.error == "session must be text.", "typed: " .. show(typed))
+	local back = send("job_edit", { job_id = sj.id, changes = { session = "" }, who = "carly" })
+	assert(back and back.ok == true and jobs.get(sj.id).session == nil, "cleared: " .. show(back))
+end
+print("PASS job_edit sets and clears a job's runs session")
+
 assert(#fake.errors == 0, "no errors: " .. table.concat(fake.errors, "\n"))
 print("PASS no errors")

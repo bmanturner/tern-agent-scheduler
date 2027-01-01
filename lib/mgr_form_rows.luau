@@ -25,6 +25,7 @@ local ROW_ORDER = {
 	"folder",
 	"profile",
 	"role",
+	"session",
 	"approval",
 	"stop",
 	"max_cost",
@@ -69,6 +70,7 @@ local ROW_LABEL: { [string]: string } = {
 	folder = "Folder",
 	profile = "Profile",
 	role = "Role",
+	session = "Runs session",
 	approval = "Approval",
 	stop = "Stop after",
 	max_cost = "Stop after spending",
@@ -144,7 +146,7 @@ local DAY_NAMES = { "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun" }
 
 local SWITCH_ROWS: { [string]: boolean } = { active = true, quiet = true, notify = true, untrusted = true, c_commits = true, c_window = true, c_limits = true, c_check = true, c_ask = true }
 
-local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = true, folder = true, on_pattern = true, c_paths = true, c_script = true, c_ask_prompt = true }
+local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = true, folder = true, session = true, on_pattern = true, c_paths = true, c_script = true, c_ask_prompt = true }
 
 -- Text rows edited in the multi-line overlay editor (Enter adds a line, ctrl+Enter finishes). The overlay sits at the
 -- top of the page, so only rows near the top may use it.

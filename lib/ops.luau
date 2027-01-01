@@ -54,7 +54,8 @@ local FIELD_ORDER = {
 	"name", "prompt", "when", "on.job", "on.pattern", "on",
 	"only_when.branch", "only_when.folders", "only_when.days", "only_when.hours", "only_when.limits", "only_when.script",
 	"only_when.ask", "only_when.ask_role",
-	"role", "profile", "extensions", "cwd", "approval", "overlap", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
+	"role", "profile", "extensions", "session", "cwd", "approval", "overlap", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
+	"notify",
 }
 
 local NOTICE_OUTCOMES: { [string]: boolean } = { posted = true, toasted = true, skipped = true, removed = true }
@@ -78,6 +79,7 @@ local EDIT_TYPES: { [string]: string } = {
 	when = "string",
 	role = "string",
 	profile = "string",
+	session = "string",
 	quiet_ok = "boolean",
 	notify_results = "boolean",
 }
@@ -87,6 +89,7 @@ local EDIT_TYPE_COPY: { [string]: string } = {
 	when = "when must be text.",
 	role = "role must be text.",
 	profile = "profile must be text.",
+	session = "session must be text.",
 	quiet_ok = "quiet_ok must be true or false.",
 	notify_results = "notify_results must be true or false.",
 }
@@ -339,7 +342,7 @@ end
 type Creator = { created_by: string, source: string?, who: string }
 
 -- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), on, only_when, quiet_ok,
--- notify_results, max_cost, untrusted_project, profile, approval, overlap, extensions (raw request values). `approval` may be no
+-- notify_results, max_cost, untrusted_project, profile, approval, overlap, extensions, session, notify (raw request values). `approval` may be no
 -- looser than the user's default approval. A job with `on` runs on that event instead of a
 -- schedule, so its `when` stays empty. Always answers, now or once the folder check returns.
 local function create_job(f: { [string]: any }, creator: Creator, respond: Respond, h: Handlers)
@@ -400,6 +403,8 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 		input.profile = f.profile
 		input.overlap = f.overlap
 		input.extensions = f.extensions
+		input.session = f.session
+		input.notify = f.notify
 		if f.approval ~= nil then
 			local default = tostring((jobs.settings().defaults or {}).approval or "yolo")
 			local rank = APPROVAL_RANK[tostring(f.approval)]
@@ -467,6 +472,8 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 						role = "@" .. tostring(job.role),
 						profile = job.profile, -- only for a named omp profile
 						extensions = job.extensions, -- only when set
+						session = job.session, -- only when set
+						notify = job.notify,
 						approval = approval,
 						overlap = job.overlap,
 						only_when = if #conditions.describe(job.conditions) > 0 then conditions.describe(job.conditions) else "always",
@@ -602,6 +609,12 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 		end
 		if profile ~= (job.profile or "default") then
 			input.profile = profile
+		end
+	end
+	if changes.session ~= nil then
+		local session = trim(changes.session)
+		if session ~= (if type(job.session) == "string" then job.session else "") then
+			input.session = if session == "" then false else session
 		end
 	end
 	if changes.quiet_ok ~= nil and changes.quiet_ok ~= (job.quiet_ok == true) then
@@ -833,6 +846,7 @@ local OPS: { [string]: Op } = {
 			folder = str(p.folder, 1100) or "",
 			role = str(p.role, 100) or "",
 			profile = str(p.profile, 100),
+			session = str(p.session, 100),
 			on = p.on,
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
@@ -880,6 +894,8 @@ local OPS: { [string]: Op } = {
 			max_cost = p.max_cost,
 			untrusted_project = p.untrusted_project,
 			extensions = p.extensions,
+			session = p.session,
+			notify = p.notify,
 		}, { created_by = "script", source = source, who = source or "A script" }, respond, h)
 	end,
 

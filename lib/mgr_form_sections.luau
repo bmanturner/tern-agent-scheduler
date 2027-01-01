@@ -5,6 +5,8 @@
 local C = require("./mgr_common")
 local P = require("./mgr_prefs")
 local validate = require("./validate")
+local const = require("./const")
+local jobs = require("./jobs")
 local platform = require("./platform")
 local bins = require("./bins")
 local profiles = require("./profiles")
@@ -44,6 +46,12 @@ local function omp_too_old(form: Form, row: string): string?
 		return nil
 	end
 	return string.format("Needs omp %s or later; runs won't start until you update omp.", need)
+end
+
+-- The runs session in Settings: what an empty Runs session row stands for.
+local function settings_session(): string
+	local name = jobs.settings().session_name
+	return if type(name) == "string" and name ~= "" then name else const.SESSION_NAME_DEFAULT
 end
 
 -- The form's rows. `errs` are the current errors (F.errors); nil builds the structure only (ids, options), which is
@@ -220,6 +228,13 @@ function M.sections(state: State, errs: { [string]: string }?): { P.Section }
 			changed = form.role ~= default_for(form, "role"),
 			defaultLabel = "@" .. (default_for(form, "role") :: string),
 			control = { k = "choice", value = form.role, options = role_options, style = "menu" },
+		},
+		{
+			id = "session",
+			label = ROW_LABEL.session,
+			hint = "The Tern session its runs open in. Empty: the one in Settings.",
+			warning = warn("session"),
+			control = { k = "text", value = form.session.text, placeholder = settings_session() },
 		},
 	}
 	for _, r in rest_rows do

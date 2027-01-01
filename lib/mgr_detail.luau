@@ -333,6 +333,13 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 		end
 		table.insert(facts, 4, kv("Extensions", table.concat(names, ", ")))
 	end
+	-- right under Agent: the job's own runs session
+	if type(job.session) == "string" then
+		table.insert(facts, 4, kv("Runs session", job.session))
+	end
+	if job.notify == "off" then
+		table.insert(facts, kv("Notifications", "Off: its runs send none"))
+	end
 	-- An event job: the last event that started a run and the last one skipped, and why, right under When.
 	if on ~= nil then
 		local skipped: any = js.last_skipped

@@ -322,11 +322,11 @@ local ON_TYPE_TEXT = "on must be a table of fields, like {event=\"command\", pat
 local BOTH_TEXT = "A job runs on a schedule (when) or on an event (on), not both. Pass one."
 
 local ADD_DOC =
-	"Creates an omp agent job, live at once: confirm with the user first, or pass draft=true to open the New job form filled in for the user to save. Positional or named args. The agent gets only `prompt`, runs unattended in `folder`, works alone and ends with a summary. `when`: `weekdays 9am`, `every 2h` (min 5m), `in 30m`, `2026-10-14 15:00`, `manual`, or cron `0 9 * * 1-5`. Or `on` instead, to run on an event: {event=\"command\", pattern=\"npm test\", outcome=\"failed\"}, {event=\"job\", job=\"nightly\"}, {event=\"agent_done\"}, {event=\"agent_needs_you\"}; scope=\"anywhere\": any folder. `folder`: default the focused pane's. `host`: an attached host's name. `role`: e.g. `@smol`. Approval is the user's default, usually Hands-off. `quiet_ok=true`: nothing to report ends silently. `notify_results=true`: notifies the user of results. `max_cost`: stops a run after about $X. `untrusted_project=true`: omp ignores the folder's config and code. `only_when` e.g. {new_commits=true, branch=\"main\"}, {ask=\"Only if PRs are open\"}."
+	"Creates an omp agent job, live at once: confirm with the user first, or pass draft=true to open the New job form filled in for the user to save. Positional or named args. The agent gets only `prompt`, runs unattended in `folder`, works alone and ends with a summary. `when`: `weekdays 9am`, `every 2h` (min 5m), `in 30m`, `2026-10-14 15:00`, `manual`, or cron `0 9 * * 1-5`. Or `on` instead, to run on an event: {event=\"command\", pattern=\"npm test\", outcome=\"failed\"}, {event=\"job\", job=\"nightly\"}, {event=\"agent_done\"}, {event=\"agent_needs_you\"}; scope=\"anywhere\": any folder. `folder`: default the focused pane's. `host`: an attached host's name. `role`: e.g. `@smol`. Approval: the user's default. `quiet_ok=true`: nothing to report ends silently. `notify_results=true`: notifies results. `max_cost`: stops a run after about $X. `untrusted_project=true`: omp ignores the folder's config and code. `session`: Tern session for its runs. `only_when` e.g. {new_commits=true, branch=\"main\"}, {ask=\"Only if PRs are open\"}."
 carly.ADD_DOC = ADD_DOC
 
 local EDIT_DOC =
-	"Changes one job. `name` is matched like job_run. `changes` fields: name, when and on (as in job_add; one replaces the other, on=false goes back to `when`), role, profile (an omp profile name), quiet_ok, notify_results, paused (true or false) apply at once, as do a lower or new max_cost and untrusted_project=true. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s, catch_up (\"within\", \"always\", \"skip\"), a higher max_cost, max_cost=false (no cap) and untrusted_project=false need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened and the job's link. `host`: an attached host's name, needed only when two hosts have a job of that name."
+	"Changes one job. `name` is matched like job_run. `changes` fields: name, when and on (as in job_add; one replaces the other, on=false goes back to `when`), role, profile (an omp profile name), session (\"\": the one in Settings), quiet_ok, notify_results, paused (true or false) apply at once, as do a lower or new max_cost and untrusted_project=true. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s, catch_up (\"within\", \"always\", \"skip\"), a higher max_cost, max_cost=false (no cap) and untrusted_project=false need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened and the job's link. `host`: an attached host's name, needed only when two hosts have a job of that name."
 carly.EDIT_DOC = EDIT_DOC
 
 -- Carly gets the request context with every request, but reads export docs only through help(), whose
@@ -356,7 +356,7 @@ carly.DRAFT_TEXT = "Opened the New job form, filled in. Nothing is saved until t
 
 function carly.job_add(...: any): any
 	local a, cx, call = split_args(...)
-	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host", "max_cost", "untrusted_project", "draft", "notify_results", "on", "profile" })
+	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host", "max_cost", "untrusted_project", "draft", "notify_results", "on", "profile", "session" })
 	local name = str(a[1]) or ""
 	local prompt = a[2]
 	local when = str(a[3])
@@ -376,6 +376,10 @@ function carly.job_add(...: any): any
 	local profile = str(a[14])
 	if a[14] ~= nil and type(a[14]) ~= "string" then
 		return fail(call, "profile must be text.")
+	end
+	local session = str(a[15])
+	if a[15] ~= nil and type(a[15]) ~= "string" then
+		return fail(call, "session must be text.")
 	end
 	if only_when ~= nil and type(only_when) ~= "table" then
 		return fail(call, "only_when must be a table of fields.")
@@ -452,6 +456,9 @@ function carly.job_add(...: any): any
 	end
 	if profile ~= nil and profile ~= "" then
 		payload.profile = profile
+	end
+	if session ~= nil and session ~= "" then
+		payload.session = session
 	end
 	if only_when ~= nil then
 		payload.only_when = only_when
@@ -695,6 +702,7 @@ local EDIT_KEYS: { [string]: string } = {
 	when = "when",
 	role = "role",
 	profile = "profile",
+	session = "session",
 	quiet_ok = "quiet_ok",
 	notify_results = "notify_results",
 	paused = "enabled",
@@ -715,6 +723,7 @@ local EDIT_TYPES: { [string]: string } = {
 	when = "string",
 	role = "string",
 	profile = "string",
+	session = "string",
 	quiet_ok = "boolean",
 	notify_results = "boolean",
 	enabled = "boolean",
@@ -743,7 +752,7 @@ function carly.edit_changes(t: any): ({ [string]: any }?, string?)
 	for _, k in keys do
 		local field = EDIT_KEYS[k]
 		if field == nil then
-			return nil, string.format("Unknown field “%s” in changes. Use name, when, on, role, profile, quiet_ok, notify_results, paused, prompt, folder, approval, only_when, max_runtime_s, catch_up, max_cost or untrusted_project.", k)
+			return nil, string.format("Unknown field “%s” in changes. Use name, when, on, role, profile, session, quiet_ok, notify_results, paused, prompt, folder, approval, only_when, max_runtime_s, catch_up, max_cost or untrusted_project.", k)
 		end
 		local v = t[k]
 		local want = EDIT_TYPES[field]

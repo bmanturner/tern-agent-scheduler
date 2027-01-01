@@ -88,6 +88,14 @@ local function apply_changes(seed: Seed, changes: { [string]: any })
 	if profile ~= nil then
 		seed.profile = if C.trim(profile) == "" then "default" else C.trim(profile)
 	end
+	local session = text("session")
+	if session ~= nil then
+		seed.session = session -- checked on Save
+	end
+	local notify = text("notify")
+	if notify == "issues" or notify == "off" then
+		seed.notify = notify
+	end
 	local overlap = text("overlap")
 	if overlap == "skip" or overlap == "queue" or overlap == "parallel" then
 		seed.overlap = overlap
@@ -160,6 +168,8 @@ local CHANGE_ROWS: { { string } } = {
 	{ "profile", "profile" },
 	{ "extensions", "profile" }, -- no row of their own
 	{ "role", "role" },
+	{ "session", "session" },
+	{ "notify", "notify" }, -- no row of its own: shown with the result notifications
 	{ "approval", "approval" },
 	{ "stop_s", "stop" },
 	{ "max_cost", "max_cost" },

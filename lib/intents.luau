@@ -77,9 +77,9 @@ local SCRIPT_FIELDS: { [string]: boolean } = {
 	format = true, kind = true, reply = true, expires = true, source = true,
 	name = true, prompt = true, when = true, folder = true, role = true, quiet_ok = true, only_when = true,
 	max_cost = true, untrusted_project = true, notify_results = true, on = true,
-	profile = true, approval = true, overlap = true, extensions = true,
+	profile = true, approval = true, overlap = true, extensions = true, session = true, notify = true,
 }
-local SCRIPT_TEXT = { "name", "prompt", "when", "folder", "role", "source", "profile", "approval", "overlap" }
+local SCRIPT_TEXT = { "name", "prompt", "when", "folder", "role", "source", "profile", "approval", "overlap", "session", "notify" }
 
 -- A JSON array of strings (an empty one too).
 local function text_list(v: unknown): boolean

@@ -37,6 +37,8 @@ function M.input(form: Form): validate.JobInput
 		profile = form.profile,
 		overlap = form.overlap,
 		extensions = form.extensions, -- an empty list: none
+		session = form.session.text, -- empty: the Settings session
+		notify = form.notify,
 		cwd = form.folder.text,
 		approval = form.approval,
 		max_runtime_s = form.stop_s,

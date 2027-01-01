@@ -172,13 +172,15 @@ local function start_launch(run: Run, rt: RT)
 	local settings = jobs.settings()
 	local defaults = type(settings.defaults) == "table" and settings.defaults or {}
 	local where = (type(defaults.placement) == "table" and defaults.placement.where) or "session"
+	-- a job with its own runs session (run.session_name, copied from the job) always opens there, whatever the placement
+	local own: string? = if type(run.session_name) == "string" then run.session_name else nil
 	local req: launcher.LaunchRequest = {
 		run = run,
 		job = job,
 		prompt = rt.prompt,
 		bins = b,
-		session_name = tostring(settings.session_name or const.SESSION_NAME_DEFAULT),
-		where = tostring(where),
+		session_name = own or tostring(settings.session_name or const.SESSION_NAME_DEFAULT),
+		where = if own ~= nil then "session" else tostring(where),
 		focus = tostring(run.focus_override or defaults.focus or "keep"),
 		trigger = tostring(run.trigger),
 		slot_local = slot_local(tonumber(run.slot) or wall()),
@@ -402,6 +404,7 @@ local function take_job(run: Run, job: { [string]: any })
 	run.role = job.role
 	run.profile = if type(job.profile) == "string" then job.profile else nil
 	run.extensions = if type(job.extensions) == "table" and #job.extensions > 0 then table.clone(job.extensions) else nil
+	run.session_name = if type(job.session) == "string" then job.session else nil
 	run.cwd = job.cwd
 	run.allow_home = job.allow_home == true
 	run.approval = job.approval

@@ -99,6 +99,6 @@ summarize "RESULT: [QUIET] - nothing new" => nothing new | failed=nil | quiet=tr
 summarize "RESULT: FAILED - x" => x | failed=x | quiet=nil
 summarize "RESULT: done" => done | failed=nil | quiet=nil
 ADD_DOC fits => true
-ADD_DOC bytes	1014
+ADD_DOC bytes	1019
 context fits => true
 GUIDE bytes	324

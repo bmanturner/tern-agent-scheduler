@@ -40,6 +40,8 @@ export type Form = {
 	profile: string, -- the omp profile runs use; "default" for omp's default profile
 	overlap: string, -- skip | queue | parallel; no row yet, kept from the job or a job file
 	extensions: { string }, -- omp extension paths runs load (`-e`); no row yet, kept from the job, a copy or a job file
+	session: textfield.Field, -- the Tern session runs open in; empty for the one in Settings
+	notify: string, -- "issues" | "off": the job's own notifications; no row, kept from the job, a copy or a job file
 	catch_up: string,
 	approval: string,
 	stop_s: number,
