@@ -448,6 +448,57 @@ do
 end
 print("PASS nothing is purged while Tern lists no pane")
 
+-- omp stops answering once its --max-time (the run's limit plus a day) has passed: Open run then replaces the pane.
+reset(20)
+do
+	local function open_run(r)
+		local got
+		runner.open_run(r.run_id, function(ok, err)
+			got = ok or err
+		end)
+		fake.advance(1000)
+		return got
+	end
+	local function resumed()
+		local argv = fake.calls_of("new")[#fake.calls_of("new")]
+		return table.find(argv, "--resume") ~= nil
+	end
+	local function past_deadline()
+		fake.jump_wall(300 + __mods.const.MAXRUN_BACKSTOP_S + 60)
+		fake.advance(1000)
+	end
+	local a = finished_run(job)
+	assert(record(a).session_file ~= nil, "the run has a session")
+	assert(open_run(a) == true and open(a) and not resumed(), "before the deadline: the pane is shown")
+	past_deadline()
+	local id = tonumber(a.block)
+	fake.set_working(id)
+	assert(open_run(a) == true and open(a) and not resumed(), "a working omp is shown, never replaced")
+	fake.set_working(id, false)
+	fake.blocks[id].hibernated = true
+	assert(open_run(a) == true and open(a) and not resumed(), "an asleep pane is shown: waking it reopens omp without a deadline")
+	fake.blocks[id].hibernated = nil
+	fake.override.close = function()
+		return { status = 1, stdout = "", stderr = "tern close: refused", timed_out = false }
+	end
+	assert(open_run(a) == true and open(a) and not resumed(), "not closed: shown, never two omp on one session")
+	fake.override.close = nil
+	fake.blocks[id].omp_session_file = session_dir(a) .. "/s_2.jsonl"
+	assert(open_run(a) == true and open(a) and not resumed(), "another conversation in the pane: shown")
+	fake.blocks[id].omp_session_file = session_dir(a) .. "/s_1.jsonl"
+	assert(open_run(a) == true and not open(a) and resumed(), "past the deadline: closed and resumed")
+	assert(record(a).pane_closed_at ~= nil, "recorded as closed")
+	local b = finished_run(job)
+	past_deadline()
+	fake.files[record(b).session_file] = nil
+	assert(open_run(b) == true and open(b) and not resumed(), "no session to resume: the pane is shown")
+	local c = finished_run(job)
+	past_deadline()
+	fake.blocks[tonumber(c.block)].args = {} -- Tern reopened it: no launch marker, no --max-time
+	assert(open_run(c) == true and open(c) and not resumed(), "a pane Tern reopened is shown")
+end
+print("PASS open run replaces a pane past its deadline")
+
 -- A reload inside the undo window: the cap waits for the event stream's replay, and the job's files still go.
 reset(20)
 do

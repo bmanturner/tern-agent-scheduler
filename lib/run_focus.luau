@@ -5,6 +5,7 @@
 local const = require("./const")
 local ledger = require("./ledger")
 local bins = require("./bins")
+local store = require("./store")
 local tern_state = require("./tern_state")
 local launcher = require("./launcher")
 local run_state = require("./run_state")
@@ -20,6 +21,7 @@ local tern_bin = run_state.tern_bin
 local run_window = run_state.run_window
 local origin_window = run_state.origin_window
 local note_window = run_state.note_window
+local close_block = run_state.close_block
 local refresh_state = run_track.refresh_state
 
 -- The pane that shows a run: its own while it is still the run's (launch marker or omp session), else a pane holding
@@ -77,9 +79,34 @@ local function focus_run(run_id: string, origin: Origin?)
 	end
 end
 
+-- True when Open run should replace `blk` instead of showing it: the run's own pane still runs the omp the run launched
+-- (its launch marker, awake) and that omp is past its `--max-time`, the run's limit plus MAXRUN_BACKSTOP_S from the
+-- run's start: omp then records prompts but never answers them. Never for an omp that works or moved on to another
+-- session, nor when the run's session isn't on disk to resume.
+local function past_deadline(run: Run, blk: tern_state.Block): boolean
+	local started = tonumber(run.started)
+	local file = run.session_file
+	if S.runs[tostring(run.run_id)] ~= nil or started == nil or blk.working == true or blk.hibernated == true then
+		return false
+	end
+	-- Tern's reopen command and Open run's resume pass no --max-time (launcher.resume_args)
+	if tern_state.marker(blk) ~= tostring(run.job_id) .. "/" .. tostring(run.run_id) then
+		return false
+	end
+	if type(file) ~= "string" or file == "" or not store.exists(file) then
+		return false
+	end
+	local shown = blk.omp_session_file
+	if type(shown) == "string" and string.match(shown, "[^/]+$") ~= string.match(file, "[^/]+$") then
+		return false
+	end
+	return wall() >= started + (tonumber(run.max_runtime_s) or const.MAXRUN_DEFAULT_S) + const.MAXRUN_BACKSTOP_S
+end
+
 -- LA §10: show the live pane, else resume the session in a new tab of the requesting window. Never a second omp on
 -- a session a live pane holds. cb(ok, err, elsewhere) is optional; `elsewhere` is true when the pane was shown in
--- another window than the one the request came from (a pane can't move between windows).
+-- another window than the one the request came from (a pane can't move between windows). A pane whose omp is past
+-- its --max-time (past_deadline) is closed and the session resumed instead.
 local function open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ())?, origin: Origin?)
 	local run = S.runs[run_id] or ledger.get(run_id)
 	local found = bins.get()
@@ -104,15 +131,28 @@ local function open_run(run_id: string, cb: ((boolean, string?, boolean?) -> ())
 			end
 			return launcher.resume(run, found, from, resumed)
 		end
-		local blk = run_pane(run, st)
-		if blk == nil then
+		local found_blk = run_pane(run, st)
+		if found_blk == nil then
 			return launcher.resume(run, found, from, resumed)
 		end
-		show_pane(found.tern, blk, function(r)
-			if r.status ~= 0 then
-				return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
+		local blk: tern_state.Block = found_blk
+		local function show()
+			show_pane(found.tern, blk, function(r)
+				if r.status ~= 0 then
+					return done(false, "Couldn't show the run: " .. tostring(r.stderr or ""):sub(1, 120), nil)
+				end
+				done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
+			end)
+		end
+		if not past_deadline(run, blk) then
+			return show()
+		end
+		close_block(run, blk.id, function(closed)
+			if closed then
+				launcher.resume(run, found, from, resumed)
+			else
+				show() -- still open: resuming too would run two omp on one session
 			end
-			done(true, nil, from ~= nil and blk.window ~= nil and blk.window ~= from)
 		end)
 	end)
 end

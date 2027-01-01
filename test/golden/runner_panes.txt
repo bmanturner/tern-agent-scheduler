@@ -16,6 +16,7 @@ PASS deleting a job closes its idle finished panes
 PASS a deleted job's pane is still closed later
 PASS a tab Open run resumed keeps a deleted job's files
 PASS nothing is purged while Tern lists no pane
+PASS open run replaces a pane past its deadline
 PASS the cap waits for the event stream after a load
 PASS a reload right after a delete still purges the job's files
 PASS no errors
