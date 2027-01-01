@@ -26,6 +26,7 @@ PASS carly_create cached role check
 PASS script_create success (source, default approval, snapshot, notification)
 PASS script_create without source
 PASS script_create refuses unknown and mistyped fields
+PASS script_create sets profile, approval and overlap; approval no looser than the default
 PASS script_create expired
 PASS carly_create still marked by Carly
 PASS creation banner only when the job's system notification is on

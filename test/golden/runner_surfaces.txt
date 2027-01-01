@@ -25,3 +25,4 @@ PASS a save with no change elsewhere keeps its usual toast
 PASS a one-shot's When hint shows the time Save stores
 PASS moving the caret in When, or Esc, picks no new time
 PASS a finished one-shot picked again with the same words runs again
+PASS the form's Profile row lists profiles, reloads the role list, is kept across a reload and saved

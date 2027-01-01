@@ -5,6 +5,7 @@ local schedule = require("./schedule")
 local const = require("./const")
 local conditions = require("./conditions")
 local trigger_text = require("./trigger_text")
+local profiles = require("./profiles") -- its name rule only (pure)
 
 local validate = {}
 
@@ -18,8 +19,11 @@ export type JobInput = {
 	quiet_ok: boolean?,
 	notify_results: boolean?, -- notify when a finished run has something to report
 	role: string?,
+	-- the omp profile runs use: a name, or "default"/"" (or false) for omp's default profile
+	profile: any,
 	cwd: string?,
 	approval: string?,
+	overlap: string?, -- skip | queue | parallel: what a run due while the job's previous run is active does
 	max_runtime_s: number?,
 	enabled: boolean?,
 	catch_up: string?,
@@ -42,12 +46,15 @@ export type Ctx = {
 	home: string,
 	creating: boolean?,
 	defaults: { [string]: any }?,
+	-- true when omp profile `p` exists (lib/profiles.luau); nil skips that check (the name rule still applies)
+	profile_exists: ((string) -> boolean)?,
 }
 
 local MIN_INTERVAL_COPY = "Agent runs shorter than 5 minutes apart tend to overlap. Use every 5m or more."
 -- Also the form's warning on a Folder row that is the home folder.
 local HOME_COPY = "The agent may work in a temporary folder instead of your home folder. Pick a project folder for predictable results."
 validate.HOME_COPY = HOME_COPY
+local PROFILE_COPY = "Profile names use lowercase letters, numbers, ., - and _."
 local UNSAFE_COPY = "Folder names can't contain control characters (like a newline)."
 local RUNTIME_COPY = "Use a time like 45m or 2h (up to 8h)."
 local COST_COPY = "Use a spend cap from $0.01 to $1000."
@@ -475,6 +482,22 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 		end
 	end
 
+	-- omp profile: stored by name, the default profile as absent (false clears it, validate.sync_requires)
+	if fields.profile ~= nil then
+		local p = if type(fields.profile) == "string" then trim(fields.profile) elseif fields.profile == false then "" else nil
+		if p == nil then
+			errs.profile = PROFILE_COPY
+		elseif p == "" or p == "default" then
+			out.profile = false
+		elseif not profiles.valid_name(p) then
+			errs.profile = PROFILE_COPY
+		elseif ctx.profile_exists ~= nil and not ctx.profile_exists(p) then
+			errs.profile = string.format("There's no omp profile named %s.", p)
+		else
+			out.profile = p
+		end
+	end
+
 	-- cwd
 	if fields.cwd ~= nil or creating then
 		local raw = trim(fields.cwd or "")
@@ -511,6 +534,16 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 			out.approval = a
 		else
 			errs.approval = "Pick Hands-off, Ask before commands, or Ask for everything."
+		end
+	end
+
+	-- overlap
+	if fields.overlap ~= nil then
+		local o = fields.overlap
+		if o == "skip" or o == "queue" or o == "parallel" then
+			out.overlap = o
+		else
+			errs.overlap = "Pick skip, queue or parallel."
 		end
 	end
 
@@ -587,16 +620,19 @@ local KINDS = { manual = true, cron = true, interval = true, once = true }
 
 -- The features a stored job's `requires` list may name. A newer Agent Scheduler lists one there when a job depends
 -- on it (anything that limits or redirects its runs); a version that doesn't know it never runs the job.
-validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true, on = true } :: { [string]: boolean }
+validate.KNOWN_FEATURES = { max_cost = true, untrusted_project = true, on = true, profile = true } :: { [string]: boolean }
 -- The job fields that restrict a run, each listed in `requires` (under its own name) while it is set. `on` is listed
--- because an older version would read an event job as one it can run on a schedule.
-local RESTRICTIONS = { "max_cost", "untrusted_project", "on" }
+-- because an older version would read an event job as one it can run on a schedule, and `profile` because an older
+-- version would run the job under omp's default profile.
+local RESTRICTIONS = { "max_cost", "untrusted_project", "on", "profile" }
 
 local function restricted(job: any, key: string): boolean
 	if key == "max_cost" then
 		return type(job.max_cost) == "number"
 	elseif key == "on" then
 		return type(job.on) == "table"
+	elseif key == "profile" then
+		return type(job.profile) == "string"
 	end
 	return job[key] == true
 end
@@ -613,6 +649,9 @@ function validate.sync_requires(job: { [string]: any })
 	end
 	if job.on == false then
 		job.on = nil
+	end
+	if type(job.profile) ~= "string" or job.profile == "" or job.profile == "default" then
+		job.profile = nil
 	end
 	local list: { string } = {}
 	if type(job.requires) == "table" then
@@ -754,6 +793,12 @@ function validate.stored(job: any): string?
 	end
 	if job.approval ~= nil and not APPROVALS[job.approval] then
 		return "Invalid approval mode."
+	end
+	if job.profile ~= nil and (type(job.profile) ~= "string" or not profiles.valid_name(job.profile)) then
+		return "Invalid omp profile."
+	end
+	if job.overlap ~= nil and job.overlap ~= "skip" and job.overlap ~= "queue" and job.overlap ~= "parallel" then
+		return "Invalid overlap setting."
 	end
 	if job.max_runtime_s ~= nil and int_in(job.max_runtime_s, const.MAXRUN_MIN_S, const.MAXRUN_MAX_S) == nil then
 		return "Invalid time limit."

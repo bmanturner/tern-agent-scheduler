@@ -17,6 +17,7 @@ local images = require("./images")
 local ids = require("./ids")
 local untrusted = require("./untrusted")
 local roles = require("./roles")
+local profiles = require("./profiles")
 
 export type Bins = bins_mod.Bins
 export type LaunchRequest = {
@@ -97,11 +98,31 @@ function launcher.start_dir(req: LaunchRequest): string
 	return tostring(field(req, "cwd"))
 end
 
--- The omp part of the argv (LA §2.2), starting with the binary.
+-- The omp profile a run or job uses: its name, or nil for omp's default profile.
+function launcher.profile(t: { [string]: any }): string?
+	local p = t.profile
+	return if type(p) == "string" and p ~= "" and p ~= "default" then p else nil
+end
+
+-- A launch's omp profile: the run's (ledger.new and take_job copy the job's).
+local function req_profile(req: LaunchRequest): string?
+	return launcher.profile(req.run)
+end
+
+-- `list` appended to `head`, in place; returns `head`.
+local function append(head: { string }, list: { string }): { string }
+	for _, s in ipairs(list) do
+		table.insert(head, s)
+	end
+	return head
+end
+
+-- The omp part of the argv (LA §2.2), starting with the binary; under a named omp profile it starts with
+-- `env OMP_PROFILE=<p> omp --profile <p>` (roles.omp_head).
 function launcher.omp_argv(req: LaunchRequest): { string }
 	local dir = launcher.run_dir(req)
-	local a: { string } = {
-		req.bins.omp,
+	local profile = req_profile(req)
+	local a: { string } = append(roles.omp_head(req.bins.omp, profile), {
 		"--model",
 		"@" .. tostring(field(req, "role") or "default"),
 		"--approval-mode",
@@ -114,7 +135,7 @@ function launcher.omp_argv(req: LaunchRequest): { string }
 		dir .. "/preamble.md",
 		"--config",
 		dir .. "/omp.yml",
-	}
+	})
 	local cap = tonumber(field(req, "max_cost"))
 	if cap ~= nil and cap > 0 then
 		table.insert(a, "--max-cost")
@@ -474,7 +495,8 @@ function launcher.overlay(approval: string, allows: { roles.ProjectAllow }?): st
 end
 
 -- The APPEND_SYSTEM.md omp reads when it has no `--append-system-prompt`, which a run's preamble replaces: the
--- folder's `.omp/APPEND_SYSTEM.md`, else the user's in omp's agent dir. Not the folder's when the job ignores its
+-- folder's `.omp/APPEND_SYSTEM.md`, else the user's in omp's agent dir (a named profile's own agent dir,
+-- ~/.omp/profiles/<p>/agent, whatever PI_CODING_AGENT_DIR says). Not the folder's when the job ignores its
 -- folder's omp settings. nil when there is none, or its path can't be written as an import (blank, control
 -- character or backquote).
 function launcher.append_system_file(req: LaunchRequest): string?
@@ -489,10 +511,15 @@ function launcher.append_system_file(req: LaunchRequest): string?
 		table.insert(candidates, tostring(field(req, "cwd")) .. "/.omp/APPEND_SYSTEM.md")
 	end
 	local agent_dir: string? = nil
-	pcall(function()
-		agent_dir = (tern :: any).getenv("PI_CODING_AGENT_DIR")
-	end)
-	if agent_dir == nil or agent_dir == "" then
+	local profile = req_profile(req)
+	if profile ~= nil then
+		agent_dir = profiles.agent_dir(profile)
+	else
+		pcall(function()
+			agent_dir = (tern :: any).getenv("PI_CODING_AGENT_DIR")
+		end)
+	end
+	if profile == nil and (agent_dir == nil or agent_dir == "") then
 		local home: string? = nil
 		pcall(function()
 			home = (tern :: any).getenv("HOME")
@@ -686,7 +713,7 @@ local function project_allows(req: LaunchRequest, cb: ({ roles.ProjectAllow }?) 
 			warn("launcher: couldn't read the folder's omp settings, so its runs have the fixed approval list", cwd, tostring(why))
 		end
 		cb(list)
-	end)
+	end, req_profile(req))
 end
 
 -- On omp 19.4.2 and later the run's omp gets its own session id (`--session-id`), so the run's session file is
@@ -896,20 +923,19 @@ function launcher.queued(): number
 	return #queue + (busy and 1 or 0)
 end
 
--- omp's argv for reopening a run's chat, without the flag and the session: the run's session dir, approval
--- mode and config, and no `@…/prompt.md`. Shared by "Open run" and the `reopen` filter (lib/reopen.luau). Never
+-- omp's argv for reopening a run's chat, without the flag and the session: the run's omp profile, session dir,
+-- approval mode and config, and no `@…/prompt.md`. Shared by "Open run" and the `reopen` filter (lib/reopen.luau). Never
 -- `--session-id`: omp refuses it next to `--resume`, `--restore` and `--fork`.
 function launcher.resume_args(run: { [string]: any }, bins: Bins): { string }
 	local dir = store.path(tostring(run.run_dir))
-	local argv: { string } = {
-		bins.omp,
+	local argv: { string } = append(roles.omp_head(bins.omp, launcher.profile(run)), {
 		"--session-dir",
 		dir .. "/session",
 		"--approval-mode",
 		launcher.approval_cli(tostring(run.approval or "yolo")),
 		"--config",
 		dir .. "/omp.yml",
-	}
+	})
 	if run.allow_home == true then
 		table.insert(argv, "--allow-home")
 	end

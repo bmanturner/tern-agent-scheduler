@@ -378,9 +378,21 @@ function ledger.reason_text(code: string?, run: Run): string
 	elseif c == "prompt_too_large" then
 		return "Blocked: the prompt is over 64 KiB."
 	elseif c == "role_missing" then
+		if type(run.profile) == "string" then
+			return string.format(
+				"Blocked: role @%s no longer exists in omp profile %s. Edit the job and pick another role.",
+				tostring(run.role or "default"),
+				run.profile
+			)
+		end
 		return string.format(
 			"Blocked: role @%s no longer exists in omp. Edit the job and pick another role.",
 			tostring(run.role or "default")
+		)
+	elseif c == "profile_missing" then
+		return string.format(
+			"Blocked: there's no omp profile named %s any more. Edit the job and pick another profile.",
+			tostring(run.profile or "default")
 		)
 	elseif c == "invalid_job" then
 		return "Blocked: this job's settings are invalid. Open it in Agent Scheduler to fix it."
@@ -461,6 +473,7 @@ function ledger.new(job: any, fields: { [string]: any }): Run
 		lateness_s = math.max(0, now - slot),
 		run_dir = string.format("runs/%s/%s", job.id, run_id),
 		role = job.role,
+		profile = if type(job.profile) == "string" then job.profile else nil,
 		cwd = job.cwd,
 		allow_home = job.allow_home == true,
 		approval = job.approval,

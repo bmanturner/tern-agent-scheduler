@@ -414,3 +414,43 @@ do
 	assert(j.schedule.run_at > os.time() and j.enabled ~= false and jobs.state(soon.id).done ~= true, "armed again: " .. tostring(j.schedule.run_at))
 end
 print("PASS a finished one-shot picked again with the same words runs again")
+
+-- The form's Profile row: omp's default and each named profile; picking one reads that profile's roles; kept in the
+-- saved manager state; saved with the job.
+do
+	fake.dirs["/home/u/.omp/profiles"] = true
+	fake.dirs["/home/u/.omp/profiles/work"] = true
+	fake.dirs["/home/u/.omp/profiles/work/agent"] = true
+	fake.profile_roles.work = '{"key":"modelRoles","value":{"default":"x/work","review":"x/review"},"type":"record"}'
+	__mods.profiles.forget()
+	F.refresh_roles = __mods.mgr_form_folder.refresh_roles -- read roles for real (stubbed above)
+	local pj = assert(jobs.create({ name = "Profiled", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local s = manager.init(scx, { "edit", "/home/u/proj", pj.id, "{}" }, nil)
+	local row = __mods.mgr_prefs.find(F.sections(s), "profile")
+	assert(row ~= nil and row.control.value == "default", "the row, on the default")
+	local values = {}
+	for _, o in row.control.options do
+		table.insert(values, o.value)
+	end
+	assert(table.concat(values, ",") == "default,work", "options: " .. table.concat(values, ","))
+	fake.run_until(function()
+		return s.form.roles ~= nil
+	end, 10000)
+	assert(table.find(s.form.roles, "review") == nil, "the default profile's roles")
+	F.event(s, { ev = "change", item = "profile", value = "work" })
+	assert(s.form.profile == "work" and s.form.roles_for == "work|/home/u/proj", "roles read again for the profile")
+	fake.run_until(function()
+		return s.form.roles ~= nil
+	end, 10000)
+	assert(table.find(s.form.roles, "review") ~= nil, "the profile's roles: " .. table.concat(s.form.roles, ","))
+	local back = { cx = s.cx }
+	assert(F.restore(back, F.snapshot(s.form)) and back.form.profile == "work", "kept across a reload")
+	F.set_role(s, "review")
+	F.save(s, false)
+	fake.run_until(function()
+		return s.mode ~= "form"
+	end, 5000)
+	local saved: any = jobs.get(pj.id)
+	assert(saved.profile == "work" and saved.role == "review", "saved: " .. tostring(saved.profile) .. " @" .. tostring(saved.role))
+end
+print("PASS the form's Profile row lists profiles, reloads the role list, is kept across a reload and saved")

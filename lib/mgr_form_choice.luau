@@ -82,6 +82,8 @@ local function menu_current(form: Form, row: string): string
 		return form.catch_up
 	elseif row == "approval" then
 		return form.approval
+	elseif row == "profile" then
+		return form.profile
 	elseif row == "trigger" then
 		return form.trigger
 	elseif row == "on_event" then
@@ -121,6 +123,10 @@ local function apply_choice(state: State, row: string, value: string)
 		form.catch_up = value
 	elseif row == "approval" then
 		form.approval = value
+	elseif row == "profile" then
+		form.profile = value
+		form.extra.role = nil
+		Folder.api.refresh_roles(state) -- the role list is the profile's
 	elseif row == "stop" then
 		form.stop_s = tonumber(value) or form.stop_s
 	elseif row == "c_outside" then
@@ -189,7 +195,7 @@ local function reset_row(state: State, row: string)
 	if row == "role" then
 		form.role = default_for(form, "role") :: string
 		form.touched.role = true
-	elseif row == "catch_up" or row == "approval" then
+	elseif row == "catch_up" or row == "approval" or row == "profile" then
 		apply_choice(state, row, default_for(form, row) :: string)
 	elseif row == "stop" then
 		apply_choice(state, row, tostring(default_for(form, row)))

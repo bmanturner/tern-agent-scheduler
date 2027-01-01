@@ -326,7 +326,7 @@ local ADD_DOC =
 carly.ADD_DOC = ADD_DOC
 
 local EDIT_DOC =
-	"Changes one job. `name` is matched like job_run. `changes` fields: name, when and on (as in job_add; one replaces the other, on=false goes back to `when`), role, quiet_ok, notify_results, paused (true or false) apply at once, as do a lower or new max_cost and untrusted_project=true. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s, catch_up (\"within\", \"always\", \"skip\"), a higher max_cost, max_cost=false (no cap) and untrusted_project=false need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened and the job's link. `host`: an attached host's name, needed only when two hosts have a job of that name."
+	"Changes one job. `name` is matched like job_run. `changes` fields: name, when and on (as in job_add; one replaces the other, on=false goes back to `when`), role, profile (an omp profile name), quiet_ok, notify_results, paused (true or false) apply at once, as do a lower or new max_cost and untrusted_project=true. prompt, folder, approval (\"Hands-off\", \"Ask before commands\", \"Ask for everything\"), only_when (as in job_add), max_runtime_s, catch_up (\"within\", \"always\", \"skip\"), a higher max_cost, max_cost=false (no cap) and untrusted_project=false need the user: the manager opens with the change filled in and nothing is saved until they save. Confirm with the user first. Returns what happened and the job's link. `host`: an attached host's name, needed only when two hosts have a job of that name."
 carly.EDIT_DOC = EDIT_DOC
 
 -- Carly gets the request context with every request, but reads export docs only through help(), whose
@@ -356,7 +356,7 @@ carly.DRAFT_TEXT = "Opened the New job form, filled in. Nothing is saved until t
 
 function carly.job_add(...: any): any
 	local a, cx, call = split_args(...)
-	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host", "max_cost", "untrusted_project", "draft", "notify_results", "on" })
+	a = named_args(a, { "name", "prompt", "when", "folder", "role", "only_when", "quiet_ok", "host", "max_cost", "untrusted_project", "draft", "notify_results", "on", "profile" })
 	local name = str(a[1]) or ""
 	local prompt = a[2]
 	local when = str(a[3])
@@ -373,6 +373,10 @@ function carly.job_add(...: any): any
 	local draft: any = a[11]
 	local notify_results: any = a[12]
 	local on: any = a[13]
+	local profile = str(a[14])
+	if a[14] ~= nil and type(a[14]) ~= "string" then
+		return fail(call, "profile must be text.")
+	end
 	if only_when ~= nil and type(only_when) ~= "table" then
 		return fail(call, "only_when must be a table of fields.")
 	end
@@ -445,6 +449,9 @@ function carly.job_add(...: any): any
 	end
 	if role ~= "" then
 		payload.role = role
+	end
+	if profile ~= nil and profile ~= "" then
+		payload.profile = profile
 	end
 	if only_when ~= nil then
 		payload.only_when = only_when
@@ -687,6 +694,7 @@ local EDIT_KEYS: { [string]: string } = {
 	name = "name",
 	when = "when",
 	role = "role",
+	profile = "profile",
 	quiet_ok = "quiet_ok",
 	notify_results = "notify_results",
 	paused = "enabled",
@@ -706,6 +714,7 @@ local EDIT_TYPES: { [string]: string } = {
 	name = "string",
 	when = "string",
 	role = "string",
+	profile = "string",
 	quiet_ok = "boolean",
 	notify_results = "boolean",
 	enabled = "boolean",
@@ -734,7 +743,7 @@ function carly.edit_changes(t: any): ({ [string]: any }?, string?)
 	for _, k in keys do
 		local field = EDIT_KEYS[k]
 		if field == nil then
-			return nil, string.format("Unknown field “%s” in changes. Use name, when, on, role, quiet_ok, notify_results, paused, prompt, folder, approval, only_when, max_runtime_s, catch_up, max_cost or untrusted_project.", k)
+			return nil, string.format("Unknown field “%s” in changes. Use name, when, on, role, profile, quiet_ok, notify_results, paused, prompt, folder, approval, only_when, max_runtime_s, catch_up, max_cost or untrusted_project.", k)
 		end
 		local v = t[k]
 		local want = EDIT_TYPES[field]
@@ -912,12 +921,12 @@ function carly.register()
 	}, carly.jobs_list)
 
 	tern.carly.export("job_add", {
-		sig = "(name: string?, prompt: string, when: string?, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?, on: {event: string, job: string?, outcome: string?, pattern: string?, min_ms: number?, scope: string?, cooldown_s: number?}?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}",
+		sig = "(name: string?, prompt: string, when: string?, folder: string?, role: string?, only_when: {new_commits: boolean?, branch: string?, folders: {string}?, days: string?, from: string?, to: string?, quiet_hours: boolean?, max_runs: number?, max_usd: number?, per: string?, ask: string?, ask_model: string?}?, quiet_ok: boolean?, host: string?, max_cost: number?, untrusted_project: boolean?, draft: boolean?, notify_results: boolean?, on: {event: string, job: string?, outcome: string?, pattern: string?, min_ms: number?, scope: string?, cooldown_s: number?}?, profile: string?) -> {name: string, when: string, next: string, folder: string, role: string, approval: string, only_when: string, quiet_ok: boolean, notify_results: boolean?, host: string, link: string?} | {draft: boolean, host: string, text: string}",
 		doc = fit(ADD_DOC),
 	}, carly.job_add)
 
 	tern.carly.export("job_edit", {
-		sig = "(name: string, changes: {name: string?, when: string?, on: ({[string]: any} | false)?, role: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}",
+		sig = "(name: string, changes: {name: string?, when: string?, on: ({[string]: any} | false)?, role: string?, profile: string?, quiet_ok: boolean?, notify_results: boolean?, paused: boolean?, prompt: string?, folder: string?, approval: string?, only_when: {[string]: any}?, max_runtime_s: number?, catch_up: string?, max_cost: (number | false)?, untrusted_project: boolean?}, host: string?) -> {text: string, link: string?}",
 		doc = fit(EDIT_DOC),
 	}, carly.job_edit)
 

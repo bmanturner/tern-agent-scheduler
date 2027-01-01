@@ -11,7 +11,7 @@ type State = C.State
 
 local expand = Model.expand
 
--- Reads the roles of the form's folder (cached by the runner) when the folder changed.
+-- Reads the roles of the form's folder under its omp profile (cached by the runner) when either changed.
 function M.refresh_roles(state: State)
 	local form = state.form
 	if form == nil then
@@ -24,14 +24,16 @@ function M.refresh_roles(state: State)
 		form.roles_err = nil
 		return
 	end
-	if form.roles_for == cwd then
+	local profile: string? = if form.profile ~= "default" then form.profile else nil
+	local key = if profile ~= nil then profile .. "|" .. cwd else cwd
+	if form.roles_for == key then
 		return
 	end
-	form.roles_for = cwd
+	form.roles_for = key
 	form.roles = nil
 	form.roles_err = nil
 	runner.roles(cwd, function(list, err)
-		if state.form ~= form or form.roles_for ~= cwd then
+		if state.form ~= form or form.roles_for ~= key then
 			return
 		end
 		if list ~= nil then
@@ -42,7 +44,7 @@ function M.refresh_roles(state: State)
 			form.roles_err = err or "Couldn't read your omp roles."
 		end
 		C.render(state)
-	end)
+	end, profile)
 end
 
 -- Reads the branches of the form's folder when the Only when page is shown and the folder changed (or the last read failed).

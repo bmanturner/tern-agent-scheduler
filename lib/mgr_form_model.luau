@@ -21,6 +21,8 @@ export type Seed = {
 	when: string?,
 	cwd: string?,
 	role: string?,
+	profile: string?, -- the omp profile ("default" or nil: omp's default)
+	overlap: string?, -- skip | queue | parallel (no row yet: a job file's or the saved job's, kept)
 	enabled: boolean?,
 	catch_up: string?,
 	approval: string?,
@@ -80,6 +82,8 @@ local function snapshot_of(form: Form): { [string]: any }
 		when = form.when.text,
 		folder = form.folder.text,
 		role = form.role,
+		profile = form.profile,
+		overlap = form.overlap,
 		catch_up = form.catch_up,
 		approval = form.approval,
 		stop_s = form.stop_s,
@@ -156,6 +160,8 @@ function M.new(seed: Seed, id: string?, title: string): Form
 		when = textfield.new(seed.when or "weekdays 09:00"),
 		folder = textfield.new(if seed.cwd ~= nil and seed.cwd ~= "" then C.tilde(seed.cwd) else nil),
 		role = seed.role or (type(d.role) == "string" and d.role) or "default",
+		profile = if type(seed.profile) == "string" and seed.profile ~= "" then seed.profile else "default",
+		overlap = seed.overlap or (type(d.overlap) == "string" and d.overlap) or "skip",
 		catch_up = seed.catch_up or (type(d.catch_up) == "string" and d.catch_up) or "within",
 		approval = seed.approval or (type(d.approval) == "string" and d.approval) or "yolo",
 		stop_s = seed.stop_s or (type(d.max_runtime_s) == "number" and d.max_runtime_s) or const.MAXRUN_DEFAULT_S,
@@ -222,6 +228,8 @@ local function default_for(form: Form, row: string): any
 	local d = defaults()
 	if row == "role" then
 		return (type(d.role) == "string" and d.role) or "default"
+	elseif row == "profile" then
+		return "default"
 	elseif row == "catch_up" then
 		return (type(d.catch_up) == "string" and d.catch_up) or "within"
 	elseif row == "approval" then
@@ -248,6 +256,8 @@ local function saved_seed(job_id: string): Seed?
 		on = on,
 		cwd = job.cwd,
 		role = job.role,
+		profile = if type(job.profile) == "string" then job.profile else nil,
+		overlap = job.overlap,
 		enabled = job.enabled ~= false,
 		only_when = conditions.to_input(job.conditions),
 		quiet_ok = job.quiet_ok == true,

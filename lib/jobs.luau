@@ -11,6 +11,7 @@ local meta = require("./meta")
 local policy = require("./policy")
 local store = require("./store")
 local validate = require("./validate")
+local profiles = require("./profiles")
 local trigger_text = require("./trigger_text")
 
 local jobs = {}
@@ -669,6 +670,7 @@ local function validation_ctx(self_id: string?, now: number, creating: boolean):
 		home = home(),
 		creating = creating,
 		defaults = settings_tbl.defaults,
+		profile_exists = profiles.exists,
 	}
 end
 

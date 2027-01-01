@@ -1,0 +1,8 @@
+PASS profile: name rule, exists, default stored as absent, requires lists it
+PASS argv: env OMP_PROFILE=<p> omp --profile <p> for a named profile; unchanged without one
+PASS a run, its record and Tern's reopen carry the profile
+PASS APPEND_SYSTEM.md: the profile's agent dir
+PASS roles per profile: cached apart, create refused, run blocked
+PASS a missing profile blocks the run: Blocked: there's no omp profile named work any more. Edit the job and pick another profile.
+PASS the AI check runs under the job's profile
+PASS no errors

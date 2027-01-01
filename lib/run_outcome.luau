@@ -35,6 +35,7 @@ local CONFIG_BLOCKS: { [string]: boolean } = {
 	prompt_empty = true,
 	prompt_too_large = true,
 	role_missing = true,
+	profile_missing = true,
 	invalid_job = true,
 	omp_missing = true,
 	omp_too_old = true,

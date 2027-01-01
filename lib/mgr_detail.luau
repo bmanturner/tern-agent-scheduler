@@ -306,7 +306,7 @@ function D.view(state: State, embedded: boolean?, frame_now: number?): (Node, No
 	local facts = {
 		kv("When", jobs.describe(job)),
 		kv("Folder", C.tilde(job.cwd)),
-		kv("Agent", "@" .. tostring(job.role) .. " · " .. C.approval_label(job.approval) .. " · stops after " .. C.span_text(job.max_runtime_s or 1800)),
+		kv("Agent", (if type(job.profile) == "string" then job.profile .. " · " else "") .. "@" .. tostring(job.role) .. " · " .. C.approval_label(job.approval) .. " · stops after " .. C.span_text(job.max_runtime_s or 1800)),
 		kv(
 			"Only when",
 			if type(job.conditions) == "table" and #job.conditions > 0

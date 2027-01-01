@@ -229,7 +229,7 @@ print("PASS script_create without source")
 
 local count_s = #jobs.list()
 local bad = {
-	{ "sssssssssss3", { approval = "always_ask", name = "x1", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" }, "Unknown field \u{201C}approval\u{201D}." },
+	{ "sssssssssss3", { overlap = 5, name = "x1", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" }, "overlap must be text." },
 	{ "sssssssssss4", { name = "x2", prompt = "p", when = "daily 09:00", cwd = "/home/u/proj" }, "Unknown field \u{201C}cwd\u{201D}." },
 	{ "sssssssssss5", { name = 5, prompt = "p", when = "daily 09:00", folder = "/home/u/proj" }, "name must be text." },
 	{ "sssssssssss6", { source = "ci bot", name = "x3", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" }, "source: use 1 to 24 letters, digits, - or _." },
@@ -241,6 +241,40 @@ for _, c in ipairs(bad) do
 end
 assert(#jobs.list() == count_s, "no job made from a refused request")
 print("PASS script_create refuses unknown and mistyped fields")
+
+-- profile, approval and overlap: set by the request, approval no looser than the user's default
+do
+	fake.dirs["/home/u/.omp/profiles/work/agent"] = true
+	local r = script("pppppppppp01", { name = "in-profile", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", profile = "work", approval = "write", overlap = "queue" })
+	assert(r and r.ok == true and r.profile == "work" and r.overlap == "queue" and r.approval == "Ask before commands", "reply fields: " .. tern.json.encode(r))
+	local j = jobs.get(r.job_id)
+	assert(j.profile == "work" and j.approval == "write" and j.overlap == "queue", "job fields")
+	assert(type(j.requires) == "table" and table.find(j.requires, "profile") ~= nil, "requires lists profile")
+	local d = script("pppppppppp02", { name = "default-profile", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", profile = "default" })
+	assert(d and d.ok == true and d.profile == nil and d.overlap == "skip" and jobs.get(d.job_id).profile == nil and jobs.get(d.job_id).requires == nil, "default profile stored as absent: " .. tern.json.encode(d))
+	local before = #jobs.list()
+	for _, c in ipairs({
+		{ "pppppppppp03", { profile = "nope" }, "There's no omp profile named nope." },
+		{ "pppppppppp04", { profile = "Bad Name" }, "Profile names use lowercase letters, numbers, ., - and _." },
+		{ "pppppppppp05", { overlap = "sometimes" }, "Pick skip, queue or parallel." },
+	}) do
+		local req = { name = "refused-" .. c[1], prompt = "p", when = "daily 09:00", folder = "/home/u/proj" }
+		for k, v in pairs(c[2]) do
+			req[k] = v
+		end
+		local rr = script(c[1], req)
+		assert(rr and rr.ok == false and rr.error == c[3], "refused " .. c[1] .. ": " .. tern.json.encode(rr))
+	end
+	assert(jobs.set_settings({ defaults = { approval = "write" } }))
+	local loose = script("pppppppppp06", { name = "too-loose", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", approval = "yolo" })
+	assert(loose and loose.ok == false and loose.error == "approval can't be looser than your default, write.", "looser refused: " .. tern.json.encode(loose))
+	local strict = script("pppppppppp07", { name = "stricter", prompt = "p", when = "daily 09:00", folder = "/home/u/proj", approval = "always_ask" })
+	assert(strict and strict.ok == true and jobs.get(strict.job_id).approval == "always_ask", "stricter accepted: " .. tern.json.encode(strict))
+	assert(jobs.set_settings({ defaults = { approval = "yolo" } }))
+	assert(#jobs.list() == before + 1, "only the stricter one made")
+	count_s = #jobs.list()
+end
+print("PASS script_create sets profile, approval and overlap; approval no looser than the default")
 
 local s8 = script("sssssssssss8", { expires = os.time() - 1, name = "late", prompt = "p", when = "daily 09:00", folder = "/home/u/proj" })
 assert(s8 and s8.ok == false and s8.error == "Timed out before Agent Scheduler could create it.", "expired copy: " .. tern.json.encode(s8))

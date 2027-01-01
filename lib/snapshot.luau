@@ -93,6 +93,7 @@ local function job_entries(paused_all: boolean, home: string): ({ any }, { id: s
 			kind = j.schedule.kind,
 			next_run = next_run,
 			role = j.role,
+			profile = j.profile, -- a named omp profile only
 			folder = validate.tilde(tostring(j.cwd), home),
 			enabled = enabled,
 			paused_reason = (not enabled) and st.paused_reason or nil,

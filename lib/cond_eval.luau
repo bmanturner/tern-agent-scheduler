@@ -7,6 +7,7 @@ local jobs = require("./jobs")
 local ledger = require("./ledger")
 local store = require("./store")
 local bins = require("./bins")
+local roles = require("./roles")
 local conditions = require("./conditions")
 local session_tail = require("./session_tail")
 local untrusted = require("./untrusted")
@@ -841,10 +842,14 @@ local function eval_ask(job: Job, c: { [string]: any }, opts: { [string]: any },
 				end
 				return finish(unstarted("couldn't start the AI check"))
 			end
-			local argv = {
-				omp, "-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
+			-- under the job's omp profile, as its runs (roles.omp_head)
+			local argv = roles.omp_head(omp, if type(job.profile) == "string" then job.profile else nil)
+			for _, a in ipairs({
+				"-p", "--mode", "json", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
 				"--model", "@" .. tostring(c.role or "smol"), "--approval-mode", "always-ask",
-			}
+			}) do
+				table.insert(argv, a)
+			end
 			if untrusted_project then
 				for _, a in ipairs({ "--untrusted-project", "--cwd", tostring(job.cwd) }) do
 					table.insert(argv, a)

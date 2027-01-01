@@ -7,6 +7,7 @@ local P = require("./mgr_prefs")
 local validate = require("./validate")
 local platform = require("./platform")
 local bins = require("./bins")
+local profiles = require("./profiles")
 local Rows = require("./mgr_form_rows")
 local Model = require("./mgr_form_model")
 local When = require("./mgr_form_when")
@@ -81,7 +82,11 @@ function M.sections(state: State, errs: { [string]: string }?): { P.Section }
 	local role_hint = "Resolved each time the job runs."
 	if form.roles_for ~= nil then
 		if form.roles ~= nil then
-			role_hint = string.format("%d roles in this folder. Enter picks one. Resolved each time the job runs.", #form.roles)
+			role_hint = string.format(
+				"%d roles in this folder%s. Enter picks one. Resolved each time the job runs.",
+				#form.roles,
+				if form.profile ~= "default" then " under profile " .. form.profile else ""
+			)
 		elseif form.roles_err ~= nil then
 			role_hint = "Couldn't read your omp roles. Jobs still run, but role names aren't checked first."
 		else
@@ -111,6 +116,15 @@ function M.sections(state: State, errs: { [string]: string }?): { P.Section }
 		table.insert(stop_options, { value = tostring(o.s), label = o.label })
 	end
 	local role_options: { any } = { { value = form.role, label = "@" .. form.role } }
+	-- omp's default profile first, then the named ones (~/.omp/profiles); the job's own stays listed when it's gone
+	local profile_options: { any } = {}
+	local known_profiles = profiles.list()
+	for _, p in known_profiles do
+		table.insert(profile_options, { value = p, label = if p == "default" then "Default" else p })
+	end
+	if table.find(known_profiles, form.profile) == nil then
+		table.insert(profile_options, { value = form.profile, label = form.profile .. " (missing)" })
+	end
 
 	local approval_hint: string?
 	local approval_warning: string? = warn("approval")
@@ -188,6 +202,15 @@ function M.sections(state: State, errs: { [string]: string }?): { P.Section }
 			hint = folder_hint,
 			warning = folder_warning,
 			control = { k = "text", value = form.folder.text, placeholder = "Pick a project folder.", mono = true },
+		},
+		{
+			id = "profile",
+			label = ROW_LABEL.profile,
+			hint = "The omp profile runs use: its logins, settings and roles. Default is omp's own.",
+			warning = warn("profile"),
+			changed = form.profile ~= "default",
+			defaultLabel = "Default",
+			control = { k = "choice", value = form.profile, options = profile_options, style = "menu" },
 		},
 		{
 			id = "role",

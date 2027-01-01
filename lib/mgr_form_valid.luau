@@ -4,6 +4,7 @@
 local C = require("./mgr_common")
 local validate = require("./validate")
 local jobs = require("./jobs")
+local profiles = require("./profiles")
 local Rows = require("./mgr_form_rows")
 local Model = require("./mgr_form_model")
 local When = require("./mgr_form_when")
@@ -32,6 +33,8 @@ function M.input(form: Form): validate.JobInput
 		new_time = if event then nil else Model.new_time(form),
 		on = if event then When.on_input(form) elseif form.id ~= nil and form.orig.trigger == "event" then false else nil,
 		role = form.role,
+		profile = form.profile,
+		overlap = form.overlap,
 		cwd = form.folder.text,
 		approval = form.approval,
 		max_runtime_s = form.stop_s,
@@ -56,6 +59,7 @@ function M.errors(state: State): { [string]: string }
 		now = C.now(),
 		home = C.home(),
 		creating = form.id == nil,
+		profile_exists = profiles.exists,
 	})
 	local out: { [string]: string } = {}
 	for field, msg in errs do
@@ -104,7 +108,8 @@ function M.errors(state: State): { [string]: string }
 		for _, r in form.roles do
 			table.insert(names, "@" .. r)
 		end
-		out.role = string.format("No role @%s here. Roles: %s", form.role, table.concat(names, ", "))
+		local under = if form.profile ~= "default" then " in omp profile " .. form.profile else ""
+		out.role = string.format("No role @%s%s here. Roles: %s", form.role, under, table.concat(names, ", "))
 	end
 	return out
 end

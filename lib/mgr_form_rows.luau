@@ -23,6 +23,7 @@ local ROW_ORDER = {
 	"only_when",
 	"catch_up",
 	"folder",
+	"profile",
 	"role",
 	"approval",
 	"stop",
@@ -66,6 +67,7 @@ local ROW_LABEL: { [string]: string } = {
 	-- Tern's prefs rows lowercase a label after its first letter, so "Mac" goes in the hint, not here
 	catch_up = "Missed runs",
 	folder = "Folder",
+	profile = "Profile",
 	role = "Role",
 	approval = "Approval",
 	stop = "Stop after",
@@ -148,7 +150,7 @@ local TEXT_ROWS: { [string]: boolean } = { name = true, prompt = true, when = tr
 -- top of the page, so only rows near the top may use it.
 local MULTI_ROWS: { [string]: boolean } = { prompt = true }
 
-local MENU_ROWS: { [string]: boolean } = { catch_up = true, approval = true, stop = true, on_event = true, on_job = true, on_outcome = true }
+local MENU_ROWS: { [string]: boolean } = { catch_up = true, profile = true, approval = true, stop = true, on_event = true, on_job = true, on_outcome = true }
 
 -- The On event rows, shown instead of the schedule's while When is On event.
 local ON_ROWS: { [string]: boolean } = { on_event = true, on_job = true, on_pattern = true, on_outcome = true, on_long = true, on_scope = true }

@@ -459,9 +459,9 @@ function runner.ack_failed(run_id: string)
 	notify.seen(run_id) -- its failure banner is taken back
 end
 
--- cb(list) or cb(nil, why). Cache first, then omp.
-function runner.roles(cwd: string, cb: ({ string }?, string?) -> ())
-	local cached = roles.cached(cwd)
+-- cb(list) or cb(nil, why): `cwd`'s roles under omp profile `profile` (nil: the default). Cache first, then omp.
+function runner.roles(cwd: string, cb: ({ string }?, string?) -> (), profile: string?)
+	local cached = roles.cached(cwd, nil, profile)
 	if cached ~= nil then
 		return cb(cached, nil)
 	end
@@ -469,7 +469,7 @@ function runner.roles(cwd: string, cb: ({ string }?, string?) -> ())
 	if omp == nil then
 		return cb(nil, "omp_missing")
 	end
-	roles.list(omp, cwd, cb)
+	roles.list(omp, cwd, cb, profile)
 end
 
 -- cb(list) or cb(nil, why): local branch names of the git repo in cwd.

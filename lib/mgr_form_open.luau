@@ -84,6 +84,14 @@ local function apply_changes(seed: Seed, changes: { [string]: any })
 	if role ~= nil and C.trim(role) ~= "" then
 		seed.role = (string.gsub(C.trim(role), "^@", ""))
 	end
+	local profile = text("profile")
+	if profile ~= nil then
+		seed.profile = if C.trim(profile) == "" then "default" else C.trim(profile)
+	end
+	local overlap = text("overlap")
+	if overlap == "skip" or overlap == "queue" or overlap == "parallel" then
+		seed.overlap = overlap
+	end
 	local approval = text("approval")
 	if approval ~= nil then
 		seed.approval = APPROVAL_WORDS[string.lower(C.trim(approval))] or seed.approval
@@ -140,6 +148,7 @@ local CHANGE_ROWS: { { string } } = {
 	{ "c_", "only_when" },
 	{ "catch_up", "catch_up" },
 	{ "folder", "folder" },
+	{ "profile", "profile" },
 	{ "role", "role" },
 	{ "approval", "approval" },
 	{ "stop_s", "stop" },

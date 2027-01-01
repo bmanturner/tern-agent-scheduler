@@ -9,6 +9,8 @@ local const = {
 	DISPLAY_NAME = "Agent Scheduler",
 	SESSION_NAME_DEFAULT = "Scheduled runs",
 	FIXED_POSITIONAL = "Run the scheduled job described in the attached file.",
+	-- omp under a named profile starts through `env OMP_PROFILE=<p>`: Tern's `tern new` passes no environment
+	ENV_BIN = "/usr/bin/env",
 	-- The Tern release this version is built and tested on, and the oldest it loads on. plugin.toml's
 	-- min_tern_version, README's "Built and tested on Tern" line and tern.d.luau match it (`bun run check`).
 	TESTED_TERN = "1.0.8",

@@ -37,6 +37,8 @@ export type Form = {
 	page: string,
 	folder: textfield.Field,
 	role: string,
+	profile: string, -- the omp profile runs use; "default" for omp's default profile
+	overlap: string, -- skip | queue | parallel; no row yet, kept from the job or a job file
 	catch_up: string,
 	approval: string,
 	stop_s: number,
@@ -93,7 +95,7 @@ export type Form = {
 	-- Extra (async) errors by row: folder existence, role missing.
 	extra: { [string]: string },
 	roles: { string }?,
-	roles_for: string?,
+	roles_for: string?, -- the folder (and, for a named profile, "<profile>|" before it) the roles were read for
 	roles_err: string?,
 	folder_ok: { path: string, ok: boolean }?,
 	orig: { [string]: any },

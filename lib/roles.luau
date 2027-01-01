@@ -1,12 +1,30 @@
 --!strict
 -- lib/roles.luau : LA §6. omp model roles per job folder (`omp config get modelRoles --json` run IN that
--- folder so project overlays apply), cached per cwd in cache.json (`roles[cwd] = {at, list, map}`). Also the
--- folder's own omp approval allows that a run's overlay neutralises (roles.approvals), cached per cwd in memory.
+-- folder so project overlays apply), cached per folder and omp profile in cache.json (`roles[key] = {at, list,
+-- map}`, key the folder, or `<profile>|<folder>` for a named profile). Also the folder's own omp approval allows
+-- that a run's overlay neutralises (roles.approvals), cached the same way in memory.
 local const = require("./const")
 local bins = require("./bins")
 local platform = require("./platform")
 
 local roles = {}
+
+-- The cache key of `cwd`'s roles under omp profile `profile` (nil: the default profile, keyed by the folder alone).
+local function key(cwd: string, profile: string?): string
+	if profile == nil or profile == "" or profile == "default" then
+		return cwd
+	end
+	return profile .. "|" .. cwd
+end
+
+-- `omp`'s argv head for `profile`: the binary alone for the default profile, else `env OMP_PROFILE=<p> omp --profile
+-- <p>` (the same selection a run's pane gets, lib/launcher.luau).
+function roles.omp_head(omp: string, profile: string?): { string }
+	if profile == nil or profile == "" or profile == "default" then
+		return { omp }
+	end
+	return { const.ENV_BIN, "OMP_PROFILE=" .. profile, omp, "--profile", profile }
+end
 
 -- A project `tools.approval` entry that neither asks nor blocks, with the user's global value for that tool (nil: none).
 export type ProjectAllow = { tool: string, global: string? }
@@ -73,6 +91,7 @@ local ROLE_CACHE_HEADROOM = 1024
 -- ROLE_CACHE_HEADROOM to spare. The entry just read always stays; if it alone doesn't fit, the write is refused and
 -- the roles stay in memory.
 local function store_entry(cwd: string, list: { string }, map: { [string]: string })
+	-- `cwd` is the cache key (key(cwd, profile))
 	local c = bins.cache()
 	local all = c.roles
 	if type(all) ~= "table" then
@@ -104,13 +123,13 @@ local function store_entry(cwd: string, list: { string }, map: { [string]: strin
 	bins.cache_save()
 end
 
--- Fresh cached list for `cwd` (default max age ROLE_CACHE_S), else nil.
-function roles.cached(cwd: string, max_age: number?): { string }?
+-- Fresh cached list for `cwd` under omp profile `profile` (default max age ROLE_CACHE_S), else nil.
+function roles.cached(cwd: string, max_age: number?, profile: string?): { string }?
 	local all = bins.cache().roles
 	if type(all) ~= "table" then
 		return nil
 	end
-	local e = all[cwd]
+	local e = all[key(cwd, profile)]
 	if type(e) ~= "table" or type(e.at) ~= "number" or type(e.list) ~= "table" then
 		return nil
 	end
@@ -121,20 +140,21 @@ function roles.cached(cwd: string, max_age: number?): { string }?
 end
 
 -- Cached selector ("anthropic/claude-opus-5-5:medium") for a role, when known.
-function roles.selector(cwd: string, role: string): string?
+function roles.selector(cwd: string, role: string, profile: string?): string?
 	local all = bins.cache().roles
-	local e = type(all) == "table" and all[cwd] or nil
+	local e = type(all) == "table" and all[key(cwd, profile)] or nil
 	if type(e) == "table" and type(e.map) == "table" then
 		return e.map[role]
 	end
 	return nil
 end
 
--- Drops the cached list for a cwd (a role_missing block, a manual refresh).
-function roles.invalidate(cwd: string)
+-- Drops the cached list for a cwd under omp profile `profile` (a role_missing block, a manual refresh).
+function roles.invalidate(cwd: string, profile: string?)
+	local k = key(cwd, profile)
 	local all = bins.cache().roles
-	if type(all) == "table" and all[cwd] ~= nil then
-		all[cwd] = nil
+	if type(all) == "table" and all[k] ~= nil then
+		all[k] = nil
 		bins.cache_save()
 	end
 end
@@ -167,8 +187,8 @@ end
 -- Runs `omp <args…>` IN `cwd`, so the folder's own omp settings apply. `process.run` takes a `cwd` option; if it
 -- raises on it, the same command runs through a login shell that cds first. done(result), or failed(why) when
 -- nothing could be started.
-local function omp_in(omp: string, cwd: string, args: { string }, done: (any) -> (), failed: (string) -> ())
-	local argv: { string } = { omp }
+local function omp_in(omp: string, cwd: string, args: { string }, done: (any) -> (), failed: (string) -> (), profile: string?)
+	local argv: { string } = roles.omp_head(omp, profile)
 	for _, a in ipairs(args) do
 		table.insert(argv, a)
 	end
@@ -191,8 +211,8 @@ local function omp_in(omp: string, cwd: string, args: { string }, done: (any) ->
 	end
 end
 
--- Reads the roles for `cwd` through omp. cb(list) or cb(nil, why).
-function roles.list(omp: string, cwd: string, cb: ({ string }?, string?) -> ())
+-- Reads the roles for `cwd` under omp profile `profile` (nil: the default) through omp. cb(list) or cb(nil, why).
+function roles.list(omp: string, cwd: string, cb: ({ string }?, string?) -> (), profile: string?)
 	local function done(r: any)
 		if r.timed_out then
 			return cb(nil, "omp took too long")
@@ -204,12 +224,12 @@ function roles.list(omp: string, cwd: string, cb: ({ string }?, string?) -> ())
 		if list == nil or map == nil then
 			return cb(nil, err)
 		end
-		store_entry(cwd, list, map)
+		store_entry(key(cwd, profile), list, map)
 		cb(list, nil)
 	end
 	omp_in(omp, cwd, { "config", "get", "modelRoles", "--json" }, done, function(err)
 		cb(nil, err)
-	end)
+	end, profile)
 end
 
 -- ---------- approval allows ----------
@@ -218,7 +238,7 @@ end
 local approvals_cache: { [string]: { at: number, list: { ProjectAllow } } } = {}
 
 -- `omp config list --scope <scope> --json` in `cwd`: the keys that one layer sets, as written. cb(settings) or cb(nil, why).
-local function layer(omp: string, cwd: string, scope: string, cb: (any?, string?) -> ())
+local function layer(omp: string, cwd: string, scope: string, cb: (any?, string?) -> (), profile: string?)
 	omp_in(omp, cwd, { "config", "list", "--scope", scope, "--json" }, function(r: any)
 		if r.timed_out then
 			return cb(nil, "omp took too long")
@@ -238,7 +258,7 @@ local function layer(omp: string, cwd: string, scope: string, cb: (any?, string?
 		cb(j, nil)
 	end, function(err)
 		cb(nil, err)
-	end)
+	end, profile)
 end
 
 local function approval_map(settings: any): { [any]: any }
@@ -251,9 +271,10 @@ end
 
 -- The `tools.approval` entries `cwd`'s own omp config sets to anything but prompt or deny, sorted by tool, each with
 -- the user's global value for that tool (read only when there is such an entry). Cached per folder for
--- ROLE_CACHE_S. cb(list) or cb(nil, why).
-function roles.approvals(omp: string, cwd: string, cb: ({ ProjectAllow }?, string?) -> ())
-	local hit = approvals_cache[cwd]
+-- ROLE_CACHE_S. `profile` as for roles.list. cb(list) or cb(nil, why).
+function roles.approvals(omp: string, cwd: string, cb: ({ ProjectAllow }?, string?) -> (), profile: string?)
+	local k = key(cwd, profile)
+	local hit = approvals_cache[k]
 	if hit ~= nil and os.time() - hit.at <= const.ROLE_CACHE_S then
 		return cb(hit.list, nil)
 	end
@@ -270,7 +291,7 @@ function roles.approvals(omp: string, cwd: string, cb: ({ ProjectAllow }?, strin
 		end
 		table.sort(tools)
 		local function done(list: { ProjectAllow })
-			approvals_cache[cwd] = { at = os.time(), list = list }
+			approvals_cache[k] = { at = os.time(), list = list }
 			cb(list, nil)
 		end
 		if #tools == 0 then
@@ -287,8 +308,8 @@ function roles.approvals(omp: string, cwd: string, cb: ({ ProjectAllow }?, strin
 				table.insert(list, { tool = tool, global = if type(v) == "string" and utf8.len(v) ~= nil then v else nil })
 			end
 			done(list)
-		end)
-	end)
+		end, profile)
+	end, profile)
 end
 
 return roles

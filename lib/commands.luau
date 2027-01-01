@@ -208,6 +208,7 @@ function commands.run_items(jobs: { any }, inflight: { any }, host: any?, host_n
 			when = tostring(j.when), -- an event job's trigger sentence
 			on = if type(j.on) == "table" then j.on else nil,
 			role = tostring(j.role),
+			profile = if type(j.profile) == "string" then j.profile else nil,
 			folder = tostring(j.folder),
 			run_id = if run ~= nil then tostring(run.run_id) else nil,
 			host = host or "local",
@@ -406,7 +407,7 @@ function commands.change_items(job: any): { PickItem }
 		if job.on ~= nil
 			then { label = "Change trigger", what = "form", detail = tostring(job.when) }
 			else { label = "Change schedule", what = "when", detail = tostring(job.when) },
-		{ label = "Change role", what = "role", detail = "@" .. tostring(job.role) },
+		{ label = "Change role", what = "role", detail = (if type(job.profile) == "string" then job.profile .. " " else "") .. "@" .. tostring(job.role) },
 		{ label = "Allow quiet results", what = "quiet_on", detail = "A run with nothing to report ends silently" },
 		{ label = "Don't allow quiet results", what = "quiet_off", detail = "Every run reports" },
 	}
@@ -432,6 +433,8 @@ local function changed_text(label: string, changes: { [string]: any }): string
 		return "Renamed " .. label .. " to " .. tostring(changes.name)
 	elseif changes.when ~= nil then
 		return label .. " now runs " .. tostring(changes.when)
+	elseif changes.profile ~= nil then
+		return label .. " now uses @" .. tostring(changes.role) .. " in omp profile " .. tostring(changes.profile)
 	elseif changes.role ~= nil then
 		return label .. " now uses @" .. tostring(changes.role)
 	elseif changes.quiet_ok == true then
@@ -463,7 +466,7 @@ end
 local PROMPTS: { [string]: { placeholder: string, icon: string } } = {
 	name = { placeholder = "New name", icon = "pencil" },
 	when = { placeholder = "When: weekdays 9am, every 2h, 0 9 * * 1-5…", icon = "timer" },
-	role = { placeholder = "Role: @default, @smol…", icon = "sparkles" },
+	role = { placeholder = "Role: @default, @smol… (an omp profile first: work @smol)", icon = "sparkles" },
 }
 
 local function change_field(cx: WindowCx, job: any, choice: any)
@@ -478,13 +481,26 @@ local function change_field(cx: WindowCx, job: any, choice: any)
 		commands.send_edit(cx, job, { notify_results = what == "notify_on" })
 	else
 		local p = PROMPTS[what]
-		local value = if what == "name" then tostring(job.label) elseif what == "role" then "@" .. tostring(job.role) else tostring(job.when)
+		local profile = if type(job.profile) == "string" then job.profile else "default"
+		local value = if what == "name"
+			then tostring(job.label)
+			elseif what == "role" then (if profile ~= "default" then profile .. " " else "") .. "@" .. tostring(job.role)
+			else tostring(job.when)
 		cx:prompt({ value = value, placeholder = p.placeholder, icon = p.icon, action = "save" }):next(function(text, _err, cx3)
 			if type(text) ~= "string" or cx3 == nil then
 				return
 			end
 			local v = text:match("^%s*(.-)%s*$") or ""
 			if what == "role" then
+				-- "work @smol": the omp profile, then the role
+				local p2, r2 = v:match("^(%S+)%s+@?(%S+)$")
+				if p2 ~= nil and r2 ~= nil and p2:sub(1, 1) ~= "@" then
+					if p2 == profile and r2 == job.role then
+						return
+					end
+					commands.send_edit(cx3, job, { profile = p2, role = r2 })
+					return
+				end
 				v = (string.gsub(v, "^@", ""))
 			end
 			if v == "" or v == value or (what == "role" and v == job.role) then

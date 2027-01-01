@@ -28,6 +28,7 @@ local fake = {
 	blocks = {},
 	next_id = 18043157610500,
 	roles_json = '{"key":"modelRoles","value":{"default":"anthropic/claude-opus-5-5:medium","smol":"anthropic/claude-haiku-5-5:low","tiny":"anthropic/claude-haiku-5-5","judge":"x/y"},"type":"record"}',
+	profile_roles = {}, -- omp profile -> its `config get modelRoles` output (else roles_json)
 }
 fake.live_panes = {} -- pane ids (strings) reported by tern.pane.list()
 -- Open windows' keys; the first is the "first window" commands without --window act on. Sessions carry `window`.
@@ -835,6 +836,22 @@ local function find_tab(id)
 end
 
 local function respond(argv, opts)
+	-- `env OMP_PROFILE=<p> omp --profile <p> …` (a named omp profile): answered as the omp command it runs; the call
+	-- keeps the whole argv, with the profile
+	local full, profile = argv, nil
+	if argv[1]:match("([^/]+)$") == "env" then
+		local i = 2
+		while argv[i] ~= nil and argv[i]:find("^[%w_]+=") do
+			i += 1
+		end
+		argv = table.move(argv, i, #argv, 1, {})
+	end
+	if argv[1]:match("([^/]+)$") == "omp" and argv[2] == "--profile" then
+		profile = argv[3]
+		local rest = { argv[1] }
+		table.move(argv, 4, #argv, 2, rest)
+		argv = rest
+	end
 	local base = argv[1]:match("([^/]+)$")
 	local key
 	if argv[2] == "--version" then
@@ -861,7 +878,7 @@ local function respond(argv, opts)
 			end
 		end
 	end
-	fake.calls[#fake.calls + 1] = { argv = argv, opts = opts, key = key, window = window }
+	fake.calls[#fake.calls + 1] = { argv = full, opts = opts, key = key, window = window, profile = profile }
 	local custom = fake.override[key]
 	if custom then
 		local r = custom(args, opts, window)
@@ -958,6 +975,9 @@ local function respond(argv, opts)
 	elseif key == "config" then
 		if argv[3] == "list" then
 			return omp_config_list(argv, opts)
+		end
+		if profile ~= nil and fake.profile_roles[profile] ~= nil then
+			return ok(fake.profile_roles[profile])
 		end
 		return ok(fake.roles_json)
 	elseif key == "test" then

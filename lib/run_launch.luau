@@ -8,6 +8,7 @@ local jobs = require("./jobs")
 local ledger = require("./ledger")
 local bins = require("./bins")
 local roles = require("./roles")
+local profiles = require("./profiles")
 local launcher = require("./launcher")
 local cond_eval = require("./cond_eval")
 local keepawake = require("./keepawake")
@@ -77,6 +78,10 @@ local function preflight(run: Run, job: { [string]: any }, done: (string?, PreRe
 				return done("prompt_too_large", nil)
 			end
 			local role = tostring(job.role or "default")
+			local profile: string? = if type(job.profile) == "string" then job.profile else nil
+			if profile ~= nil and not profiles.exists(profile) then
+				return done("profile_missing", nil)
+			end
 			local function with_list(list: { string }?)
 				local unverified = list == nil
 				if list ~= nil then
@@ -87,19 +92,19 @@ local function preflight(run: Run, job: { [string]: any }, done: (string?, PreRe
 						end
 					end
 					if not present then
-						roles.invalidate(cwd)
+						roles.invalidate(cwd, profile)
 						return done("role_missing", nil)
 					end
 				end
 				done(nil, { bins = b, prompt = prompt, role_unverified = unverified })
 			end
-			local cached = roles.cached(cwd, ROLE_FIRE_CACHE_S)
+			local cached = roles.cached(cwd, ROLE_FIRE_CACHE_S, profile)
 			if cached ~= nil then
 				return with_list(cached)
 			end
 			roles.list(b.omp, cwd, function(list)
 				with_list(list)
-			end)
+			end, profile)
 		end)
 	end
 	bins.resolve(settings, function(b, berr)
@@ -388,6 +393,7 @@ end
 local function take_job(run: Run, job: { [string]: any })
 	run.job_name = job.name
 	run.role = job.role
+	run.profile = if type(job.profile) == "string" then job.profile else nil
 	run.cwd = job.cwd
 	run.allow_home = job.allow_home == true
 	run.approval = job.approval

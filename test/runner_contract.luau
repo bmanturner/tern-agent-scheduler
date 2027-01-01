@@ -438,7 +438,7 @@ request(1, {
 local ok_reply = fake.reply("contract0001")
 assert(ok_reply and ok_reply.ok == true, "script_create ok: " .. tern.json.encode(ok_reply))
 print("script_create reply " .. table.concat(sorted_keys(ok_reply), " "))
-request(2, { format = 1, kind = "script_create", reply = "contract0002", prompt = "p", when = "daily 09:00", folder = "~/proj", approval = "yolo" })
+request(2, { format = 1, kind = "script_create", reply = "contract0002", prompt = "p", when = "daily 09:00", folder = "~/proj", cwd = "~/proj" })
 local bad_reply = fake.reply("contract0002")
 assert(bad_reply and bad_reply.ok == false, "unknown field refused")
 print("script_create error reply " .. table.concat(sorted_keys(bad_reply), " ") .. ": " .. tostring(bad_reply.error))

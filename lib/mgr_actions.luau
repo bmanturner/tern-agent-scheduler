@@ -69,6 +69,8 @@ function A.duplicate(state: State, job_id: string)
 		when = if type(sched) == "table" and type(sched.input) == "string" then sched.input else "manual",
 		cwd = job.cwd,
 		role = job.role,
+		profile = if type(job.profile) == "string" then job.profile else nil,
+		overlap = job.overlap,
 		enabled = false,
 		catch_up = job.catch_up,
 		approval = job.approval,

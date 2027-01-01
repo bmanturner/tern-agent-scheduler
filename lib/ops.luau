@@ -14,6 +14,7 @@ local jobs = require("./jobs")
 local ledger = require("./ledger")
 local manifest = require("./manifest")
 local notify = require("./notify")
+local profiles = require("./profiles")
 local roles = require("./roles")
 local snapshot = require("./snapshot")
 local store = require("./store")
@@ -53,7 +54,7 @@ local FIELD_ORDER = {
 	"name", "prompt", "when", "on.job", "on.pattern", "on",
 	"only_when.branch", "only_when.folders", "only_when.days", "only_when.hours", "only_when.limits", "only_when.script",
 	"only_when.ask", "only_when.ask_role",
-	"role", "cwd", "approval", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
+	"role", "profile", "cwd", "approval", "overlap", "max_runtime_s", "catch_up", "max_cost", "untrusted_project",
 }
 
 local NOTICE_OUTCOMES: { [string]: boolean } = { posted = true, toasted = true, skipped = true, removed = true }
@@ -76,6 +77,7 @@ local EDIT_TYPES: { [string]: string } = {
 	name = "string",
 	when = "string",
 	role = "string",
+	profile = "string",
 	quiet_ok = "boolean",
 	notify_results = "boolean",
 }
@@ -84,6 +86,7 @@ local EDIT_TYPE_COPY: { [string]: string } = {
 	name = "name must be text.",
 	when = "when must be text.",
 	role = "role must be text.",
+	profile = "profile must be text.",
 	quiet_ok = "quiet_ok must be true or false.",
 	notify_results = "notify_results must be true or false.",
 }
@@ -155,9 +158,10 @@ local function first_error(errs: { [string]: string }, fallback: string): (strin
 	return fallback, nil
 end
 
--- "No role @x here. Roles: …" when `cwd`'s roles are known and `role` isn't one of them.
-local function role_problem(cwd: string, role: string): string?
-	local known = roles.cached(cwd)
+-- "No role @x here. Roles: …" when `cwd`'s roles under omp profile `profile` (nil: the default) are known and `role`
+-- isn't one of them. A named profile is named in the sentence.
+local function role_problem(cwd: string, role: string, profile: string?): string?
+	local known = roles.cached(cwd, nil, profile)
 	if known == nil or table.find(known, role) ~= nil then
 		return nil
 	end
@@ -165,8 +169,14 @@ local function role_problem(cwd: string, role: string): string?
 	for _, r in ipairs(known) do
 		table.insert(list, "@" .. r)
 	end
+	if profile ~= nil then
+		return string.format("No role @%s in omp profile %s here. Roles: %s", role, profile, table.concat(list, ", "))
+	end
 	return string.format("No role @%s here. Roles: %s", role, table.concat(list, ", "))
 end
+
+-- How much a run may do without asking, by approval mode: always_ask < write < yolo.
+local APPROVAL_RANK: { [string]: number } = { always_ask = 1, write = 2, yolo = 3 }
 
 local function invalid_entry(id: string): { [string]: any }?
 	for _, bad in ipairs(jobs.invalid()) do
@@ -320,7 +330,8 @@ end
 type Creator = { created_by: string, source: string?, who: string }
 
 -- The creation both kinds share. f: name, prompt, when, folder, role (strings, may be ""), on, only_when, quiet_ok,
--- notify_results, max_cost, untrusted_project (raw request values). A job with `on` runs on that event instead of a
+-- notify_results, max_cost, untrusted_project, profile, approval, overlap (raw request values). `approval` may be no
+-- looser than the user's default approval. A job with `on` runs on that event instead of a
 -- schedule, so its `when` stays empty. Always answers, now or once the folder check returns.
 local function create_job(f: { [string]: any }, creator: Creator, respond: Respond, h: Handlers)
 	local function failed(err: any)
@@ -377,12 +388,23 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 			end
 			input[k] = v
 		end
+		input.profile = f.profile
+		input.overlap = f.overlap
+		if f.approval ~= nil then
+			local default = tostring((jobs.settings().defaults or {}).approval or "yolo")
+			local rank = APPROVAL_RANK[tostring(f.approval)]
+			if rank ~= nil and rank > (APPROVAL_RANK[default] or 1) then
+				return respond(fail("invalid", string.format("approval can't be looser than your default, %s.", default)))
+			end
+			input.approval = f.approval
+		end
 		local vok, errs, norm = validate.job(input, {
 			jobs = jobs.list(),
 			now = now,
 			home = home(),
 			creating = true,
 			defaults = jobs.settings().defaults,
+			profile_exists = profiles.exists,
 		})
 		if not vok or norm == nil then
 			return respond(fail("invalid", (first_error(errs, "Couldn't create the job."))))
@@ -395,7 +417,7 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 					if r.status ~= 0 then
 						return respond(fail("no_folder", "That folder doesn't exist: " .. folder))
 					end
-					local bad_role = role_problem(cwd, role)
+					local bad_role = role_problem(cwd, role, if type(norm.profile) == "string" then norm.profile else nil)
 					if bad_role ~= nil then
 						return respond(fail("no_role", bad_role))
 					end
@@ -432,7 +454,9 @@ local function create_job(f: { [string]: any }, creator: Creator, respond: Respo
 						on = on, -- only for an event job
 						folder = folder_label,
 						role = "@" .. tostring(job.role),
+						profile = job.profile, -- only for a named omp profile
 						approval = approval,
+						overlap = job.overlap,
 						only_when = if #conditions.describe(job.conditions) > 0 then conditions.describe(job.conditions) else "always",
 						quiet_ok = job.quiet_ok == true,
 						notify_results = if job.notify_results == true then true else nil, -- only when on
@@ -559,6 +583,15 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 			input.role = role
 		end
 	end
+	if changes.profile ~= nil then
+		local profile = trim(changes.profile)
+		if profile == "" then
+			profile = "default"
+		end
+		if profile ~= (job.profile or "default") then
+			input.profile = profile
+		end
+	end
 	if changes.quiet_ok ~= nil and changes.quiet_ok ~= (job.quiet_ok == true) then
 		input.quiet_ok = changes.quiet_ok
 	end
@@ -583,9 +616,14 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 			now = now,
 			home = home(),
 			defaults = jobs.settings().defaults,
+			profile_exists = profiles.exists,
 		})
-		if verrs.role == nil and input.role ~= nil and input.role ~= "default" then
-			verrs.role = role_problem(tostring(job.cwd), input.role :: string) :: any -- a role the folder doesn't have, when known
+		local p_raw: any = if input.profile ~= nil then input.profile else job.profile
+		local profile: string? = if type(p_raw) == "string" and p_raw ~= "default" then p_raw else nil
+		local role_now = input.role or (if input.profile ~= nil then job.role else nil)
+		if verrs.role == nil and verrs.profile == nil and role_now ~= nil and role_now ~= "default" then
+			-- a role the folder doesn't have under the job's profile, when known
+			verrs.role = role_problem(tostring(job.cwd), role_now :: string, profile) :: any
 		end
 		local errs: { [string]: string }? = verrs
 		local saved: any = nil
@@ -782,6 +820,7 @@ local OPS: { [string]: Op } = {
 			when = str(p.when, 200) or "",
 			folder = str(p.folder, 1100) or "",
 			role = str(p.role, 100) or "",
+			profile = str(p.profile, 100),
 			on = p.on,
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
@@ -819,6 +858,9 @@ local OPS: { [string]: Op } = {
 			when = p.when or "",
 			folder = p.folder or "",
 			role = p.role or "",
+			profile = p.profile,
+			approval = p.approval,
+			overlap = p.overlap,
 			on = p.on,
 			only_when = p.only_when,
 			quiet_ok = p.quiet_ok,
