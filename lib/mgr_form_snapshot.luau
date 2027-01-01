@@ -85,13 +85,14 @@ function M.snapshot(form: Form): { [string]: any }
 		draft_path = form.draft_path,
 		draft_seed = form.draft_seed,
 		was_done = form.was_done,
+		when_picked = form.when_picked == true,
 		when_default = form.when_default,
 		return_to = form.return_to,
 		orig = form.orig,
 		-- Saved state v2 (0.14 ignores these): the focused row, the text row being edited with its text when the
 		-- edit began, and each text field's caret (byte offset).
 		focus = form.focus,
-		editing = if form.editing ~= nil then { row = form.editing.row, initial = form.editing.initial } else nil,
+		editing = if form.editing ~= nil then { row = form.editing.row, initial = form.editing.initial, picked = form.editing.picked } else nil,
 		carets = carets_of(form),
 	}
 end
@@ -110,6 +111,7 @@ local function restore_editing(state: State, form: Form, s: { [string]: any })
 		local edit = form.editing
 		if edit ~= nil and type(e.initial) == "string" then
 			edit.initial = e.initial
+			edit.picked = if edit.row == "when" then e.picked == true else nil
 		end
 	elseif type(s.focus) == "string" and P.find(sections, s.focus) ~= nil then
 		form.focus = s.focus
@@ -258,6 +260,7 @@ function M.restore(state: State, saved: any): boolean
 	form.draft_path = str(s.draft_path)
 	form.draft_seed = str(s.draft_seed)
 	form.was_done = s.was_done == true
+	form.when_picked = s.when_picked == true
 	form.when_default = str(s.when_default)
 	start(state, form)
 	form.return_to = str(s.return_to)

@@ -85,7 +85,7 @@ export type Form = {
 	enabled: boolean,
 	focus: string?,
 	-- Text row being edited (name, prompt, when, folder) and its text when editing began.
-	editing: { row: string, initial: string }?,
+	editing: { row: string, initial: string, picked: boolean? }?, -- picked: when_picked as the When edit began
 	-- Choice row whose menu is open.
 	menu: { row: string, option: string }?,
 	touched: { [string]: boolean },
@@ -106,6 +106,9 @@ export type Form = {
 	draft_seed: string?,
 	-- The job being edited is a finished one-shot: changing When re-activates it.
 	was_done: boolean?,
+	-- When was picked in this form: chosen from presets, or its text changed while editing (Esc puts it back). Save then
+	-- reads a one-time When again (mgr_form_model new_time).
+	when_picked: boolean?,
 	-- The Schedule text a New job was seeded with, while untouched: typing onto it replaces it.
 	when_default: string?,
 	-- Job id whose Detail the form returns to on close (opened from Detail).

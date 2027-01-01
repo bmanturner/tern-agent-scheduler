@@ -29,6 +29,7 @@ function M.input(form: Form): validate.JobInput
 		prompt = form.prompt.text,
 		-- An event job has no schedule; switching an edited event job back to a schedule clears its trigger.
 		when = if event then nil else form.when.text,
+		new_time = if event then nil else Model.new_time(form),
 		on = if event then When.on_input(form) elseif form.id ~= nil and form.orig.trigger == "event" then false else nil,
 		role = form.role,
 		cwd = form.folder.text,

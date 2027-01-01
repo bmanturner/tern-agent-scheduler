@@ -87,7 +87,7 @@ end
 -- The job input fields each form value (a snapshot_of key) saves; the c_ keys all save only_when.
 local SAVE_FIELDS: { [string]: { string } } = {
 	name = { "name" },
-	when = { "when" },
+	when = { "when", "new_time" },
 	folder = { "cwd", "allow_home" },
 	role = { "role" },
 	catch_up = { "catch_up", "catch_up_window_s" },
@@ -99,7 +99,7 @@ local SAVE_FIELDS: { [string]: { string } } = {
 	max_cost = { "max_cost" },
 	untrusted = { "untrusted_project" },
 	-- Schedule ↔ On event saves both: the new one, and the old one cleared.
-	trigger = { "when", "on" },
+	trigger = { "when", "on", "new_time" },
 	on_event = { "on" },
 	on_job = { "on" },
 	on_outcome = { "on" },
@@ -159,6 +159,9 @@ local function commit(state: State, form: Form, run_now: boolean, acks: { [strin
 	local edit_id = form.id
 	if edit_id ~= nil then
 		local mine = differing(form.orig, snapshot_of(form))
+		if form.trigger ~= "event" and Model.new_time(form) then
+			mine.when = true -- picked again (or a finished one-shot made active): the same words are a new time
+		end
 		local seed = saved_seed(edit_id)
 		local theirs = if seed ~= nil then differing(form.orig, snapshot_of(Model.new(seed, edit_id, ""))) else {}
 		local full: any = input

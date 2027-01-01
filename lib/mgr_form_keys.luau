@@ -110,6 +110,9 @@ local function key_text(state: State, k: Key): boolean
 			textfield.set(f, "")
 			textfield.record(f, text0, cur0, nil)
 			form.touched[e.row] = true
+			if e.row == "when" then
+				form.when_picked = true
+			end
 			return true
 		end
 	end
@@ -117,6 +120,9 @@ local function key_text(state: State, k: Key): boolean
 	local changed = textfield.key(f, k, multi)
 	if changed then
 		form.touched[e.row] = true
+		if e.row == "when" and f.text ~= before then
+			form.when_picked = true -- a caret move changes nothing
+		end
 		replace_default(form, e.row, f, before)
 	end
 	return changed or pending

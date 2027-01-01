@@ -539,8 +539,13 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 	elseif on ~= nil and not (had_on and same_on(job.on, on)) then
 		input.on = on
 	end
-	if changes.when ~= nil and trim(changes.when) ~= trim(tostring(job.schedule.input or "")) then
+	-- the same words on a finished one-shot mean a new time ("tomorrow 9am" again)
+	local finished_once = job.schedule.kind == "once" and st.done == true
+	if changes.when ~= nil and (finished_once or trim(changes.when) ~= trim(tostring(job.schedule.input or ""))) then
 		input.when = changes.when
+		if finished_once then
+			input.new_time = true
+		end
 		if had_on and on == nil then
 			input.on = false
 		end
@@ -586,7 +591,12 @@ local function job_edit(p: { [string]: any }, _origin: Origin, respond: Respond,
 		local saved: any = nil
 		if next(verrs) == nil then
 			local who = if p.who == "carly" then "carly" else "palette"
-			saved, errs = jobs.update(job.id, input :: any, nil, now, { who = who, at = now, keys = sorted_keys(input) })
+			local keys = sorted_keys(input)
+			local nt = table.find(keys, "new_time")
+			if nt ~= nil then
+				table.remove(keys, nt)
+			end
+			saved, errs = jobs.update(job.id, input :: any, nil, now, { who = who, at = now, keys = keys })
 		end
 		if saved == nil then
 			local text, field = first_error(errs or {}, "Couldn't save the job. Check the data folder is writable.")

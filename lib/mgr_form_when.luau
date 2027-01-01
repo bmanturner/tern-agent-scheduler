@@ -13,6 +13,7 @@ local K = require("./mgr_keys")
 local trigger_text = require("./trigger_text")
 local Rows = require("./mgr_form_rows")
 local Model = require("./mgr_form_model")
+local validate = require("./validate")
 
 local M = {}
 
@@ -110,7 +111,14 @@ function M.preview(form: Form): string
 	if text == "" then
 		return "For example weekdays 9am, every 2h, in 30m, or a cron like 0 9 * * 1-5."
 	end
-	local rec = schedule.parse(text, now)
+	-- an edited job's stored schedule while Save keeps it: its time, not a new reading of the words
+	local job: any = if form.id ~= nil then jobs.get(form.id) else nil
+	local rec: any
+	if job ~= nil and validate.keeps_schedule(job.schedule, form.when.text, Model.new_time(form)) then
+		rec = job.schedule
+	else
+		rec = schedule.parse(text, now)
+	end
 	if rec == nil then
 		return if schedule.parse_event(text) ~= nil then "An event, not a schedule: Enter turns When to On event." else ""
 	end
@@ -122,7 +130,7 @@ function M.preview(form: Form): string
 		return string.format("Once · %s (%s) · runs one time, then stays here as finished · %s", C.abs(at), C.in_text(at, now), tz)
 	elseif rec.kind == "interval" then
 		local secs: number = rec.secs or 0
-		local anchor = now - now % 60
+		local anchor: number = rec.anchor_at or now - now % 60
 		local ups: { number } = {}
 		local t = now
 		for _ = 1, 3 do

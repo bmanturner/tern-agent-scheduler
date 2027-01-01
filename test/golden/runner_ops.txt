@@ -17,4 +17,5 @@ PASS unknown_op and bad_request
 PASS a raising op answers error: Agent Scheduler couldn't do that. Try again.
 PASS carly_create answers once, later; check_conditions answers
 PASS stop_run no_run: That run has already ended.
+PASS job_edit re-arms a finished one-shot given the same words
 PASS no errors

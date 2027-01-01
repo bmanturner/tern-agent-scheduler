@@ -69,7 +69,7 @@ local function start_edit(state: State, row: string)
 	end
 	form.focus = row
 	form.menu = nil
-	form.editing = { row = row, initial = f.text }
+	form.editing = { row = row, initial = f.text, picked = if row == "when" then form.when_picked == true else nil }
 	-- The view's editor card focuses the field (C.follow_field); undo starts with this edit.
 	textfield.forget(f)
 end
@@ -102,6 +102,9 @@ local function stop_edit(state: State, revert: boolean)
 	local f = field_of(form, e.row)
 	if f ~= nil and revert then
 		textfield.set(f, e.initial)
+		if e.row == "when" then
+			form.when_picked = e.picked == true -- Esc: as picked as before this edit
+		end
 	end
 	form.editing = nil
 	if f ~= nil then
@@ -147,6 +150,9 @@ function M.edit_event(state: State, ev: UiEvent)
 		form.esc_at = nil
 		if f.text ~= before then
 			form.touched[e.row] = true
+			if e.row == "when" then
+				form.when_picked = true
+			end
 			replace_default(form, e.row, f, before)
 		end
 	end

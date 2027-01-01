@@ -265,6 +265,12 @@ end
 M.window_s = window_s
 M.expand = expand
 M.sorted_days = sorted_days
+
+-- Whether the form's one-time When is read again on Save: it was picked again, or a finished one-shot is made active.
+function M.new_time(form: Form): boolean
+	return form.when_picked == true or (form.was_done == true and form.enabled == true)
+end
+
 M.snapshot_of = snapshot_of
 M.sync_draft = sync_draft
 M.default_for = default_for

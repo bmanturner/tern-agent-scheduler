@@ -368,3 +368,49 @@ fake.run_until(function() return st2.mode ~= "form" end, 5000)
 tst = saved_toasts[#saved_toasts]
 assert(tst.sub == "Press space to resume it.", "plain save toast: " .. tostring(tst.sub))
 print("PASS a save with no change elsewhere keeps its usual toast")
+
+-- A one-shot's When: the hint shows the stored time until the words are picked again; Save then stores a new time,
+-- also for a finished one-shot picked again with the same words.
+do
+	local C = __mods.mgr_common
+	local function hint_has(form, at)
+		return F.preview(form):find(C.abs(at), 1, true) ~= nil
+	end
+	local soon = assert(jobs.create({ name = "Soon once", when = "in 2h", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local stored = soon.schedule.run_at
+	fake.jump_wall(3600)
+	local s = manager.init(scx, { "edit", "/home/u/proj", soon.id, "{}" }, nil)
+	assert(hint_has(s.form, stored) and F.input(s.form).new_time == false, "stored time: " .. F.preview(s.form))
+	F.set_when(s, "in 2h")
+	assert(hint_has(s.form, stored + 3600) and F.input(s.form).new_time == true, "picked again: " .. F.preview(s.form))
+	local back = { cx = s.cx }
+	assert(F.restore(back, F.snapshot(s.form)) and hint_has(back.form, stored + 3600), "kept across a reload")
+	print("PASS a one-shot's When hint shows the time Save stores")
+	jobs.pause(soon.id, nil)
+	jobs.state(soon.id).done = true
+	fake.jump_wall(2 * 3600)
+	local s2 = manager.init(scx, { "edit", "/home/u/proj", soon.id, "{}" }, nil)
+	assert(hint_has(s2.form, stored) and F.input(s2.form).new_time == false, "finished: its past time")
+	-- moving the caret picks nothing, and Esc puts back both the text and the pick
+	s2.form.focus = "when"
+	F.key(s2, { name = "enter" })
+	assert(s2.form.editing ~= nil and s2.form.editing.row == "when", "When is being edited")
+	F.key(s2, { name = "left" })
+	F.key(s2, { name = "home" })
+	F.key(s2, { name = "enter" })
+	assert(s2.form.editing == nil and F.input(s2.form).new_time ~= true, "caret moves pick nothing")
+	F.key(s2, { name = "enter" })
+	F.key(s2, { name = "x", text = "x" })
+	assert(F.input(s2.form).new_time == true, "typing picks")
+	F.key(s2, { name = "escape" })
+	assert(s2.form.when.text == "in 2h" and F.input(s2.form).new_time ~= true, "Esc puts back the text and the pick")
+	print("PASS moving the caret in When, or Esc, picks no new time")
+	F.set_when(s2, "in 2h")
+	F.save(s2, false)
+	fake.run_until(function()
+		return s2.mode ~= "form"
+	end, 5000)
+	local j: any = jobs.get(soon.id)
+	assert(j.schedule.run_at > os.time() and j.enabled ~= false and jobs.state(soon.id).done ~= true, "armed again: " .. tostring(j.schedule.run_at))
+end
+print("PASS a finished one-shot picked again with the same words runs again")

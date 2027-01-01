@@ -12,6 +12,7 @@ export type JobInput = {
 	name: string?,
 	prompt: string?,
 	when: string?,
+	new_time: boolean?, -- read a one-time `when` again even when its words are the stored ones (never stored)
 	only_when: conditions.Input?,
 	check_acks: { [string]: string }?,
 	quiet_ok: boolean?,
@@ -299,6 +300,18 @@ function validate.trigger_loop(list: { any }, self_id: string?, self_name: strin
 	return nil
 end
 
+-- True when saving `when` keeps the stored schedule: the same words on a cron, interval or Manual only schedule, or
+-- on a one-shot whose time wasn't picked again (`new_time`). The same words can mean another time later ("in 2h").
+function validate.keeps_schedule(old: any, when: string?, new_time: boolean?): boolean
+	if old == nil or old.input ~= when then
+		return false
+	end
+	if old.kind == "once" then
+		return new_time ~= true
+	end
+	return old.kind == "cron" or old.kind == "interval" or old.kind == "manual"
+end
+
 -- Returns ok, errors_by_field, normalized partial job (only the supplied fields; `schedule` is the record).
 function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string }, { [string]: any }?)
 	local errs: { [string]: string } = {}
@@ -380,11 +393,7 @@ function validate.job(fields: JobInput, ctx: Ctx): (boolean, { [string]: string 
 	if not on_table and (fields.when ~= nil or creating or (fields.on == false and had_on)) then
 		local text = trim(fields.when or "")
 		local old = existing and existing.schedule
-		if
-			old ~= nil
-			and old.input == fields.when
-			and (old.kind == "cron" or old.kind == "interval" or old.kind == "manual" or old.kind == "once")
-		then
+		if validate.keeps_schedule(old, fields.when, fields.new_time) then
 			out.schedule = old
 		elseif text == "" then
 			errs.when = "Enter a schedule, e.g. “weekdays 9am”."

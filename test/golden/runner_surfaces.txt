@@ -22,3 +22,6 @@ PASS edit args open the Edit form with the change filled in, unsaved, focus when
 PASS edit args for a job that's gone show the list and say so
 PASS Saved Digest v2 (paused): It was also changed by Carly; those changes were kept.
 PASS a save with no change elsewhere keeps its usual toast
+PASS a one-shot's When hint shows the time Save stores
+PASS moving the caret in When, or Esc, picks no new time
+PASS a finished one-shot picked again with the same words runs again

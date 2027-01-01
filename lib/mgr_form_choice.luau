@@ -233,6 +233,7 @@ function M.set_when(state: State, phrase: string)
 	textfield.set(form.when, phrase)
 	form.trigger = "schedule"
 	form.touched.when = true
+	form.when_picked = true
 	form.extra.when = nil
 	if form.was_done == true then
 		form.enabled = true

@@ -195,5 +195,22 @@ local stop_none = send("stop_run", { run_id = "r_nothing_1" })
 assert(stop_none and stop_none.code == "no_run", "no such run")
 print("PASS stop_run " .. stop_none.code .. ": " .. stop_none.error)
 
+-- job_edit: the same words on a finished one-shot mean a new time; on a pending one they keep it.
+do
+	local o = assert(jobs.create({ name = "once-edit", prompt = "x", when = "in 2h", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	local at = o.schedule.run_at
+	fake.jump_wall(600)
+	local k = send("job_edit", { job_id = o.id, changes = { when = "in 2h" }, who = "carly" })
+	assert(k and k.ok == true and jobs.get(o.id).schedule.run_at == at, "pending: the stored time stays: " .. show(k))
+	jobs.pause(o.id, nil)
+	jobs.state(o.id).done = true
+	fake.jump_wall(3 * 3600)
+	local r = send("job_edit", { job_id = o.id, changes = { when = "in 2h" }, who = "carly" })
+	local j = jobs.get(o.id)
+	assert(r and r.ok == true and j.schedule.run_at > os.time() and j.enabled ~= false and jobs.state(o.id).done ~= true, "finished: runs again: " .. show(r))
+	assert(table.find(j.changed_by.keys, "new_time") == nil, "new_time isn't recorded as a changed field")
+end
+print("PASS job_edit re-arms a finished one-shot given the same words")
+
 assert(#fake.errors == 0, "no errors: " .. table.concat(fake.errors, "\n"))
 print("PASS no errors")
