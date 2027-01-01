@@ -24,8 +24,8 @@ local sorted_runs = run_state.sorted_runs
 local mark = run_state.mark
 local rt_of = run_state.rt_of
 local awake_s = run_state.awake_s
-local proc = run_state.proc
 local tern_bin = run_state.tern_bin
+local close_pane = run_state.close_pane
 local run_window = run_state.run_window
 local close_block = run_state.close_block
 local remove_inflight = run_state.remove_inflight
@@ -491,10 +491,7 @@ local function drop_deleted()
 			S.rt[id] = nil
 			if run.block ~= nil then
 				S.by_block[tostring(run.block)] = nil
-				local b = tern_bin()
-				if b ~= nil then
-					proc(tern_state.with_window({ b, "close", tostring(run.block) }, run_window(run)), { timeout_ms = 8000 }, function() end)
-				end
+				close_pane(tostring(run.block), run_window(run))
 			end
 			remove_inflight(id)
 			mark(nil)

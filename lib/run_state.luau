@@ -224,22 +224,61 @@ local function note_window(window: string?)
 	end)
 end
 
--- Closes a run's pane (`tern close`), noting that it was asked for and when it closed.
-local function close_block(run: Run, cb: (() -> ())?)
-	local b, block = tern_bin(), run.block
-	if b == nil or block == nil then
+-- `tern close` for one pane; cb(closed). A `--window` key that is gone is retried without it (the first window), and
+-- a close that timed out is tried once more: "no block" on that second try means the first one closed it. A close
+-- that fails is logged. cb(false) when the tern binary is unknown.
+local function close_pane(block: string, window: string?, cb: ((boolean) -> ())?)
+	local b = tern_bin()
+	if b == nil then
 		if cb then
-			cb()
+			cb(false)
+		end
+		return
+	end
+	local bin: string = b
+	local timed_out = false
+	local function attempt(win: string?)
+		proc(tern_state.with_window({ bin, "close", block }, win), { timeout_ms = 8000 }, function(r)
+			local closed = r.status == 0
+			if not closed and win ~= nil and tern_state.window_gone(r) then
+				return attempt(nil)
+			elseif not closed and r.timed_out and not timed_out then
+				timed_out = true
+				return attempt(win)
+			elseif not closed and timed_out then
+				closed = tostring(r.stderr):find("no block is called", 1, true) ~= nil
+			end
+			if not closed then
+				log_warn("runner: couldn't close pane", block, clip(tostring(r.stderr), 200))
+			end
+			if cb then
+				cb(closed)
+			end
+		end)
+	end
+	attempt(window)
+end
+
+-- Closes a run's pane: `at` when given (a block the latest tern state lists for it), else its recorded block. Notes
+-- that the close was asked for, and pane_closed_at only once Tern closed it. cb(closed) is optional; cb(false) when
+-- the run has no block.
+local function close_block(run: Run, at: string?, cb: ((boolean) -> ())?)
+	local block = at or run.block
+	if block == nil then
+		if cb then
+			cb(false)
 		end
 		return
 	end
 	run.close_requested = true
 	pcall(ledger.save, run)
-	proc(tern_state.with_window({ b, "close", tostring(block) }, run_window(run)), { timeout_ms = 8000 }, function()
-		run.pane_closed_at = wall()
-		pcall(ledger.save, run)
+	close_pane(tostring(block), block_window(block, nil) or run_window(run), function(closed)
+		if closed then
+			run.pane_closed_at = wall()
+			pcall(ledger.save, run)
+		end
 		if cb then
-			cb()
+			cb(closed)
 		end
 	end)
 end
@@ -273,6 +312,7 @@ return {
 	run_window = run_window,
 	origin_window = origin_window,
 	note_window = note_window,
+	close_pane = close_pane,
 	close_block = close_block,
 	remove_inflight = remove_inflight,
 }

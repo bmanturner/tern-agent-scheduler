@@ -8,7 +8,6 @@ local jobs = require("./jobs")
 local ledger = require("./ledger")
 local bins = require("./bins")
 local roles = require("./roles")
-local tern_state = require("./tern_state")
 local launcher = require("./launcher")
 local cond_eval = require("./cond_eval")
 local keepawake = require("./keepawake")
@@ -29,8 +28,8 @@ local sorted_runs = run_state.sorted_runs
 local mark = run_state.mark
 local rt_of = run_state.rt_of
 local proc = run_state.proc
-local tern_bin = run_state.tern_bin
 local block_window = run_state.block_window
+local close_pane = run_state.close_pane
 local alert = run_outcome.alert
 local transition = run_outcome.transition
 local miss_if_late = run_due.miss_if_late
@@ -180,10 +179,7 @@ local function start_launch(run: Run, rt: RT)
 		if S.runs[tostring(run.run_id)] == nil then
 			-- cancelled or dropped while waiting: do not leave a stray pane behind
 			if res ~= nil then
-				local tb = tern_bin()
-				if tb ~= nil then
-					proc(tern_state.with_window({ tb, "close", res.block }, res.window), { timeout_ms = 8000 }, function() end)
-				end
+				close_pane(res.block, res.window)
 			end
 			return
 		end
@@ -191,10 +187,7 @@ local function start_launch(run: Run, rt: RT)
 			if run.state ~= "launching" then
 				-- never close the run's own pane (a duplicate attempt may have adopted the same block)
 				if res.block ~= tostring(run.block) then
-					local tb = tern_bin()
-					if tb ~= nil then
-						proc(tern_state.with_window({ tb, "close", res.block }, res.window), { timeout_ms = 8000 }, function() end)
-					end
+					close_pane(res.block, res.window)
 				end
 				return
 			end
