@@ -1,0 +1,4 @@
+PASS outside its hours a job starts no process
+PASS a broken folder isn't reported while the job is outside its hours
+PASS inside its hours it runs
+PASS no errors

@@ -302,17 +302,36 @@ local function fold_skip(run: Run)
 	end
 end
 
-local function evaluate_run(run: Run, rt: RT, job: { [string]: any })
+-- `first`: only the conditions that read nothing outside the plugin (hours, limits), before the preflight starts any
+-- process. A run they let through goes on to the preflight and, once ready, is checked in full.
+local function evaluate_run(run: Run, rt: RT, job: { [string]: any }, first: boolean?)
+	local checked = job
+	if first then
+		local list: { any } = {}
+		for _, c in ipairs(job.conditions) do
+			if c.type == "window" or c.type == "budget" then
+				table.insert(list, c)
+			end
+		end
+		if #list == 0 then
+			return
+		end
+		checked = table.clone(job)
+		checked.conditions = list
+	end
 	local others: { Run } = {}
 	for _, r in pairs(S.runs) do
 		if r ~= run and r.job_id == run.job_id then
 			table.insert(others, r)
 		end
 	end
-	cond_eval.evaluate(job, { dry = false, trigger = run.trigger, event = run.trigger_event, slot = run.slot, now = wall(), others = others }, function(v: any)
+	cond_eval.evaluate(checked, { dry = false, trigger = run.trigger, event = run.trigger_event, slot = run.slot, now = wall(), others = others }, function(v: any)
 		local id = tostring(run.run_id)
 		if S.runs[id] == nil or run.state ~= "scheduled" then
 			return
+		end
+		if first and v.ok then
+			return -- on to the preflight; the full check follows once ready
 		end
 		local st = jobs.state(job.id)
 		cond_eval.apply_baselines(job, v)
@@ -402,6 +421,14 @@ local function advance_scheduled(now: number)
 				-- itself off (`done`) as soon as its run is claimed; that run must still go ahead.
 				transition(run, "cancelled", "user_stop", {})
 			elseif rt.stage == nil then
+				-- hours and limits read nothing outside the plugin: checked before the preflight starts any process
+				local conds = type(job.conditions) == "table" and #job.conditions > 0 and run.trigger ~= "test" and run.cond_bypass == nil
+				if conds and (job.overlap == "parallel" or not others_active(run)) then
+					evaluate_run(run, rt, job, true)
+					if run.state ~= "scheduled" then
+						continue
+					end
+				end
 				rt.stage = "checking"
 				preflight(run, job, function(code, pre)
 					if S.runs[tostring(run.run_id)] == nil or run.state ~= "scheduled" then
