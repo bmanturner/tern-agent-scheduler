@@ -280,3 +280,42 @@ do
  assert(T.result(fst, fill_row, false, t0).p.label[1].t == "↷ Filler", "a skipped group keeps the skipped glyph")
 end
 print("PASS a folded row's latest outcome matches the job's newest result")
+
+-- Run now with conditions: "Run anyway?" opens only where the key was pressed; anywhere else the answer is a notice.
+do
+	local R = __mods.mgr_run
+	local cj = jobs.create({ name = "Checked", when = "manual", cwd = "/home/u/proj" }, "review", "user", now)
+	cj.conditions = { { type = "window" } }
+	local answer
+	local check = runner.check_conditions
+	runner.check_conditions = function(_id, cb) answer = cb end
+	local function ask(s)
+		s.sheet, s.notice = nil, nil
+		R.run_now(s, cj.id, { toast = true })
+	end
+	local no = { ok = false, code = "cond_window", text = "outside its hours" }
+	local function fresh_state()
+		return { mode = "list", sel = { sec = "upcoming", key = cj.id }, cx = { pane = 1, render = function() end } }
+	end
+	local s = fresh_state()
+	ask(s)
+	s.sel = { sec = "rest", key = cj.id } -- redrawn: the same row, now in another section
+	answer(no)
+	assert(s.sheet ~= nil and s.sheet.kind == "run_anyway", "same place: asks")
+	for what, move in {
+		form = function(x) x.mode = "form" end,
+		sheet = function(x) x.sheet = { kind = "help" } end,
+		selection = function(x) x.sel = { sec = "upcoming", key = "j_other" } end,
+		detail = function(x) x.mode, x.detail = "detail", { job_id = "j_other" } end,
+	} do
+		s = fresh_state()
+		ask(s)
+		move(s)
+		local before = s.sheet
+		answer(no)
+		assert(s.sheet == before, what .. ": no dialog over what the user moved to")
+		assert(s.notice == "Checked didn't start: outside its hours.", what .. ": says why, got " .. tostring(s.notice))
+	end
+	runner.check_conditions = check
+end
+print("PASS a late condition answer never takes the keyboard")

@@ -14,3 +14,4 @@ PASS manager block mirrors unacknowledged failures
 PASS a backdrop press closes dialogs but never answers the stop confirm
 PASS an event job waits in Next runs after the timed runs
 PASS a folded row's latest outcome matches the job's newest result
+PASS a late condition answer never takes the keyboard
