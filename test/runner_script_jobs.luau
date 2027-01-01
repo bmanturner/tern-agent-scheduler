@@ -209,11 +209,41 @@ local stopping = request("script_pause", "nnnnnnnnnn07", { job_id = b1.id, sourc
 assert(stopping and stopping.ok == true and ids(stopping.stopped) == rn.run_id, "stop_running stops it: " .. show(stopping))
 assert(ledger.get(rn.run_id).state == "cancelled", "cancelled: " .. ledger.get(rn.run_id).state)
 fake.advance(5000)
+-- stop_running also stops the runs of jobs it leaves as they are: a one-shot that finished while its run goes on, and
+-- a job the user paused while it ran. They stay under skipped with their reason.
+local shot = assert(jobs.create({ name = "bridge-once", prompt = "x", when = "in 2h", cwd = "/home/u/proj" }, "x", "script", os.time(), "bridge"))
+local held_by_user = make("bridge-held", "bridge")
+local started_n = 30
+local function start(job)
+	started_n += 1
+	local r = request("script_run_now", "nnnnnnnnnn" .. started_n, { job_id = job.id, source = "bridge" })
+	assert(r and r.ok == true, "started: " .. show(r))
+	assert(fake.run_until(function()
+		local rec = ledger.get(r.run_id)
+		return rec ~= nil and rec.state == "running"
+	end, 30000, 500), "running")
+	return r.run_id
+end
+local shot_run, held_run = start(shot), start(held_by_user)
+jobs.pause(shot.id, nil :: any) -- as a one-shot finishes once its run is claimed
+jobs.state(shot.id).done = true
+jobs.pause(held_by_user.id, "user")
+local stop2 = request("script_pause", "nnnnnnnnnn20", { source = "bridge", stop_running = true })
+assert(stop2 and stop2.ok == true, "ok: " .. show(stop2))
+local skipped2 = {}
+for _, s in stop2.skipped do
+	skipped2[s.job_id] = s.reason
+end
+assert(skipped2[shot.id] == "finished" and skipped2[held_by_user.id] == "user", "left as they are: " .. show(stop2.skipped))
+assert(table.find(stop2.stopped, shot_run) ~= nil and table.find(stop2.stopped, held_run) ~= nil, "their runs stopped: " .. show(stop2.stopped))
+assert(ledger.get(shot_run).state == "cancelled" and ledger.get(held_run).state == "cancelled", "cancelled")
+assert(jobs.state(held_by_user.id).paused_reason == "user" and jobs.state(shot.id).done == true, "their pauses unchanged")
+fake.advance(5000)
 jobs.set_paused_all(true)
 local held = request("script_run_now", "nnnnnnnnnn08", { job_id = b1.id, source = "bridge" })
 assert(held and held.ok == false and held.error == "All jobs are paused. Resume them to run this one.", "Pause all: " .. show(held))
 jobs.set_paused_all(false)
-print("PASS script_run_now answers with the run id and run_now's refusals; stop_running stops runs in progress")
+print("PASS script_run_now answers with the run id and run_now's refusals; stop_running stops runs in progress, also of jobs it leaves as they are")
 
 -- script_info: this version, format 1, every kind this version applies and each kind's exact field set
 fake.write("plugin.toml", 'id = "tern-agent-scheduler"\nversion = "0.21.0"\n')

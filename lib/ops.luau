@@ -999,8 +999,9 @@ local OPS: { [string]: Op } = {
 	end,
 
 	-- Pauses the source's jobs (own_jobs) with reason "script", the source kept as paused_by: the manager shows
-	-- "Paused by <source>" and its Resume undoes it. A job already paused for another reason is left as it is.
-	-- stop_running: also stops their runs in progress, as the manager's Stop does.
+	-- "Paused by <source>" and its Resume undoes it. A job already paused for another reason (or a finished one-shot)
+	-- is left paused as it is. stop_running: also stops the runs in progress of every one of those jobs, skipped ones
+	-- included (a one-shot's run goes on after the job finished), as the manager's Stop does.
 	script_pause = function(p, _origin, respond, h)
 		local list, refused = own_jobs(p)
 		if list == nil then
@@ -1016,15 +1017,15 @@ local OPS: { [string]: Op } = {
 			end
 			if mine then
 				table.insert(paused, job.id)
-				if p.stop_running == true then
-					for _, run_id in ipairs(started_runs(job.id)) do
-						if h.stop(run_id) then
-							table.insert(stopped, run_id)
-						end
-					end
-				end
 			else
 				table.insert(skipped, { job_id = job.id, reason = left_because(job) })
+			end
+			if p.stop_running == true then
+				for _, run_id in ipairs(started_runs(job.id)) do
+					if h.stop(run_id) then
+						table.insert(stopped, run_id)
+					end
+				end
 			end
 		end
 		h.changed()

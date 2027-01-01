@@ -172,7 +172,7 @@ From 0.21, four more kinds act on the jobs a script made. `script_list` reads an
 | Kind | Fields | Reply (`{"format":1,"ok":true,...}`) |
 | --- | --- | --- |
 | `script_list` | `job_id` and `source`, both optional: one job, the jobs `source` made (both: that job, only if that source made it), or, with neither, every job. | `jobs`: at most 200, in the manager's order. |
-| `script_pause` | `job_id` or `source` (one of them or both); `stop_running`: `true` also stops their runs in progress, as the manager's **Stop** does. | `paused`: the job ids now paused by you (a job you had already paused too); `skipped`: `{job_id, reason}` for each job left as it was; `stopped`: with `stop_running`, the run ids stopped. |
+| `script_pause` | `job_id` or `source` (one of them or both); `stop_running`: `true` also stops their runs in progress, as the manager's **Stop** does, including runs of jobs it skips (a one-shot's run goes on after the job has finished, and a job the user paused may still have a run going). | `paused`: the job ids now paused by you (a job you had already paused too); `skipped`: `{job_id, reason}` for each job left as it was; `stopped`: with `stop_running`, the run ids stopped. |
 | `script_resume` | `job_id` or `source`. | `resumed`: the job ids resumed; `skipped`: `{job_id, reason}` for each job left as it was. |
 | `script_run_now` | `job_id`, required; `source`. | `run_id`: the run just started, as `script_runs` lists it. |
 

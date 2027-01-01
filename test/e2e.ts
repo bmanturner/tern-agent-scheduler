@@ -593,11 +593,12 @@ try {
 		scriptCreate({ name: "e2e-ext", prompt: prompt("ext"), when: "in 1m", folder: project, extensions: [extFile] }),
 	]);
 	const notifyMissing = notifyJob.ok !== true && /notify_results/.test(String(notifyJob.error));
-	// 0.21: a job with its own runs session (held until a script_pause stops it, and left paused by the script through
-	// the downgrade), and two jobs a script pauses before their slots: the first slot passes without a launch, and
-	// script_resume before the second lets that one run.
+	// 0.21: a recurring job with its own runs session, its run started by script_run_now (its first slot is hours away)
+	// and held until a script_pause stops it, leaving the job paused by the script through the downgrade; and two jobs a
+	// script pauses before their slots: the first slot passes without a launch, and script_resume before the second
+	// lets that one run.
 	const [ownSession, ctlFirst, ctlSecond] = await Promise.all([
-		scriptCreate({ name: "e2e-own-session", prompt: prompt("own-session", true), when: "in 1m", folder: project, source: "e2e-session", session: "E2E own runs" }),
+		scriptCreate({ name: "e2e-own-session", prompt: prompt("own-session", true), when: "every 6h", folder: project, source: "e2e-session", session: "E2E own runs" }),
 		scriptCreate({ name: "e2e-ctl-first", prompt: prompt("ctl-first"), when: "in 1m", folder: project, source: "e2e-ctl" }),
 		scriptCreate({ name: "e2e-ctl-second", prompt: prompt("ctl-second"), when: "in 3m", folder: project, source: "e2e-ctl" }),
 	]);
@@ -674,14 +675,17 @@ try {
 
 	await step("script_create with a session: its run opens in that session", async () => {
 		check(ownSession.ok === true, `request refused: ${ownSession.error}`);
-		await waitFor(() => runOf(ownSession.job_id)?.state === "running", waitMs, 1000);
+		const started = await scriptRequest<{ ok?: boolean; error?: string; run_id?: string }>("script_run_now", { job_id: ownSession.job_id, source: "e2e-session" });
+		check(started.ok === true && started.run_id, `script_run_now: ${JSON.stringify(started)}`);
+		await waitFor(() => runOf(ownSession.job_id)?.state === "running", 60_000, 1000);
 		const r = runOf(ownSession.job_id);
+		check(r?.run_id === started.run_id, `the job's run ${r?.run_id} isn't the one script_run_now answered, ${started.run_id}`);
 		check(r?.state === "running", `run ${r?.state}: ${r?.reason ?? ""} ${r?.detail ?? ""}`);
 		check(r.session_name === "E2E own runs", `the run record's session_name ${JSON.stringify(r.session_name)}`);
 		const name = await sessionOf(r.block);
 		check(name === "E2E own runs", `its pane ${r.block} is in session ${JSON.stringify(name)}`);
 		const stop = await scriptRequest<CtlReply>("script_pause", { source: "e2e-session", stop_running: true });
-		check(stop.ok === true && stop.paused?.[0] === ownSession.job_id, `script_pause: ${JSON.stringify(stop)}`);
+		check(stop.ok === true && stop.paused?.[0] === ownSession.job_id && stop.skipped?.length === 0, `script_pause: ${JSON.stringify(stop)}`);
 		check(stop.stopped?.[0] === r.run_id, `stop_running didn't stop ${r.run_id}: ${JSON.stringify(stop.stopped)}`);
 		await waitFor(() => runOf(ownSession.job_id)?.state === "cancelled", 20_000, 500);
 		check(runOf(ownSession.job_id)?.state === "cancelled", `after stop_running: ${runOf(ownSession.job_id)?.state}`);
