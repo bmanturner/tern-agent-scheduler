@@ -604,6 +604,17 @@ function ledger.spent(job_id: string): { [string]: Spent }
 	return days
 end
 
+-- Ids of the blocks the job's runs were launched in (Tern keeps a block's id across a daemon restart).
+function ledger.blocks(job_id: string): { string }
+	local out: { string } = {}
+	for _, item in ipairs(load_file(job_id).items) do
+		if item.run ~= nil and item.run.block ~= nil then
+			table.insert(out, tostring(item.run.block))
+		end
+	end
+	return out
+end
+
 -- Newest first. job_id nil = every job (ledger/_drafts included).
 function ledger.recent(job_id: string?, n: number): { Run }
 	local out: { Run } = {}

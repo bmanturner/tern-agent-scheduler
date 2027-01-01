@@ -62,6 +62,7 @@ local const = {
 	PANE_QUIET_S = 1800, -- a finished run's pane the user wrote in this recently (after the run ended) is in use
 	CAP_RECHECK_S = 300, -- the pane cap (and a deleted job's files) looks again this often while held back
 	CAP_STREAM_WAIT_S = 60, -- after a load the pane cap waits at most this long for the event stream's first replay
+	PURGE_SETTLE_S = 300, -- a deleted job's files go once two Tern listings this far apart both showed none of its panes
 	-- storage / intents
 	INTENT_RETRY_S = 60,
 	INTENT_MAX_BYTES = 16384,

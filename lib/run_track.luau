@@ -46,7 +46,7 @@ local refresh_live_one = run_live.refresh_live_one
 
 -- ---------- the pane cap ----------
 
-type CapPane = { block: tern_state.Block, run: Run, key: number }
+type CapPane = { block: tern_state.Block, run: Run, deleted: boolean, key: number }
 
 -- The pane cap (and a deleted job's files) looks again `secs` from now, unless a look is due sooner.
 local function recheck_in(secs: number)
@@ -57,15 +57,22 @@ local function recheck_in(secs: number)
 	end
 end
 
--- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest first. Only a pane nobody uses is
--- closed (run_panes.in_use); while one the cap would close is in use it looks again after CAP_RECHECK_S. A close that
--- fails ends the pass (a newer pane is never closed in its place) and it looks again then too. A pane whose omp moved
--- on to another conversation is the user's: neither counted nor closed. One pass at a time (S.cap_busy): each pane is
--- checked, then closed, before the next.
+-- EN §6.9: at most settings.max_finished_panes finished run panes stay open, oldest first, and the panes of a deleted
+-- job go whatever the limit once its undo window is over. Only a pane nobody uses is closed (run_panes.in_use); while
+-- one the cap would close is in use it looks again after CAP_RECHECK_S. A close that fails ends the pass (a newer pane
+-- is never closed in its place) and it looks again then too. A pane whose omp moved on to another conversation is the
+-- user's: neither counted nor closed. One pass at a time (S.cap_busy): each pane is checked, then closed, before the
+-- next.
 local function enforce_cap(st: tern_state.State)
 	local limit = tonumber(jobs.settings().max_finished_panes) or const.MAX_FINISHED_PANES
+	local gone: { [string]: boolean } = {}
+	for _, r in ipairs(jobs.removed()) do
+		if not r.undo then
+			gone[r.id] = true
+		end
+	end
 	local list: { CapPane } = {}
-	local count = 0
+	local count, deleted_n = 0, 0
 	for id, blk in pairs(st.blocks) do
 		local key = blk.run_key
 		local run_id = if key ~= nil then key:match("/(r_[%w_]+)$") else nil
@@ -75,15 +82,25 @@ local function enforce_cap(st: tern_state.State)
 			-- the run's own pane: a copy someone reopened from its session is theirs. A pane Tern lists is open, whatever
 			-- the record says (0.18.2 recorded a failed close as closed).
 			if run ~= nil and tostring(run.block) == id then
+				local deleted = gone[tostring(run.job_id)] == true
 				count += 1
-				if const.TERMINAL[tostring(run.state)] == true then
-					table.insert(list, { block = blk, run = run, key = tonumber(run.ended) or tonumber(run.created) or 0 })
+				if deleted then
+					deleted_n += 1
+				end
+				-- a deleted job's run dropped while in flight (drop_deleted) is never terminal: it goes too
+				if deleted or const.TERMINAL[tostring(run.state)] == true then
+					table.insert(list, {
+						block = blk,
+						run = run,
+						deleted = deleted,
+						key = if deleted then 0 else tonumber(run.ended) or tonumber(run.created) or 0,
+					})
 				end
 			end
 		end
 	end
 	local over = count - limit
-	if over <= 0 then
+	if over <= 0 and deleted_n == 0 then
 		return
 	end
 	table.sort(list, function(a: CapPane, b: CapPane)
@@ -106,9 +123,10 @@ local function enforce_cap(st: tern_state.State)
 	step = function()
 		i += 1
 		local p = list[i]
-		if p == nil or over <= 0 then
+		-- deleted jobs' panes sort first (key 0): past them, only the limit is left to meet
+		if p == nil or (over <= 0 and not p.deleted) then
 			S.cap_busy = false
-			if held and over > 0 then
+			if held then
 				recheck_in(const.CAP_RECHECK_S)
 			end
 			return
@@ -134,6 +152,70 @@ local function enforce_cap(st: tern_state.State)
 		end)
 	end
 	guarded(step)
+end
+
+-- ---------- a deleted job's files (F54) ----------
+
+-- True when a pane may still need deleted job `job_id`'s files: a block its runs were launched in is still listed
+-- (Tern keeps the id across a daemon restart, also for a pane that comes back as a bare shell), or a pane's run key,
+-- omp session file or command lies in its run folder (a tab Open run resumed the chat in included).
+local function job_in_use(st: tern_state.State, job_id: string): boolean
+	for _, id in ipairs(ledger.blocks(job_id)) do
+		if st.blocks[id] ~= nil then
+			return true
+		end
+	end
+	local folder = "/runs/" .. job_id .. "/"
+	local prefix = job_id .. "/"
+	for _, b in pairs(st.blocks) do
+		local key = b.run_key
+		if key ~= nil and key:sub(1, #prefix) == prefix then
+			return true
+		end
+		if type(b.omp_session_file) == "string" and b.omp_session_file:find(folder, 1, true) ~= nil then
+			return true
+		end
+		if type(b.args) == "table" then
+			for _, a in ipairs(b.args) do
+				if type(a) == "string" and a:find(folder, 1, true) ~= nil then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Removes the files of deleted jobs no pane needs any more. A job's files go once two listings at least PURGE_SETTLE_S
+-- apart, both asked for after its undo window and each listing some pane, showed none of its panes: a session daemon
+-- that has just started lists its panes late, or none at all. While any is left, the cap's recheck looks again.
+local function purge_removed(st: tern_state.State, asked: number)
+	local removed = jobs.removed()
+	if #removed == 0 then
+		return
+	end
+	local now = wall()
+	local listed = next(st.blocks) ~= nil
+	for _, r in ipairs(removed) do
+		local since = S.purge_clear[r.id]
+		if r.undo then
+			S.purge_clear[r.id] = nil
+			recheck_in(const.UNDO_DELETE_S + 1)
+		elseif r.at >= asked or not listed or job_in_use(st, r.id) then
+			S.purge_clear[r.id] = nil
+			recheck_in(const.CAP_RECHECK_S)
+		elseif since == nil then
+			S.purge_clear[r.id] = now
+			recheck_in(const.PURGE_SETTLE_S)
+		elseif now - since >= const.PURGE_SETTLE_S then
+			S.purge_clear[r.id] = nil
+			if not jobs.purge_removed(r.id) then
+				recheck_in(const.CAP_RECHECK_S) -- data blocked: try again later
+			end
+		else
+			recheck_in(const.PURGE_SETTLE_S - (now - since))
+		end
+	end
 end
 
 -- ---------- tern state: liveness and reconcile (EN §5.4, LA §8.2) ----------
@@ -278,6 +360,7 @@ local function refresh_state(cb: ((tern_state.State?) -> ())?)
 					S.cap_check_due = false
 					S.cap_recheck = nil -- this look decides whether another one is due
 				end
+				purge_removed(st, asked)
 				if full then
 					enforce_cap(st)
 				end

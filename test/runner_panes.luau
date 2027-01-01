@@ -351,5 +351,139 @@ do
 end
 print("PASS a replied chat waiting on the user stays")
 
+-- ---------- a deleted job's panes and files ----------
+
+-- A shell pane of the user's own stays listed from here on: a deleted job's files go only after Tern listings that
+-- show some pane (reset() leaves it, as its command isn't a run's).
+do
+	local r = finished_run(job)
+	fake.split(tonumber(r.block))
+	fake.remove_block(tonumber(r.block))
+end
+
+-- Deleting a job closes its finished panes nobody uses once the undo window is over; its files stay while a pane
+-- still shows one of its runs, and go once none does.
+reset(20)
+do
+	local gone = jobs.create({ name = "gone", prompt = "x", when = "manual", cwd = "/home/u/proj", overlap = "parallel" }, "do it", "user", os.time())
+	local a, b = finished_run(gone), finished_run(gone)
+	user_says(b)
+	assert(jobs.delete(gone.id, os.time()))
+	runner.changed()
+	fake.advance(5000)
+	assert(open(a), "kept during the undo window")
+	fake.advance(30000)
+	assert(not open(a) and open(b), "the idle pane goes after the undo window, the one in use stays")
+	local ledger_file, sfile = "/d/ledger/" .. gone.id .. ".jsonl", session_dir(b) .. "/s_1.jsonl"
+	fake.advance(20 * MIN)
+	assert(open(b) and fake.files[ledger_file] ~= nil and fake.files[sfile] ~= nil, "its record and session stay with the pane")
+	fake.advance(15 * MIN)
+	assert(not open(b), "closed once nobody uses it")
+	fake.advance(12 * MIN)
+	assert(fake.files[ledger_file] == nil and fake.files[sfile] == nil and #jobs.removed() == 0, "and its files go")
+	local inspects = #fake.calls_of("inspect")
+	fake.advance(20 * MIN)
+	assert(#fake.calls_of("inspect") == inspects, "nothing to do: no polling")
+end
+print("PASS deleting a job closes its idle finished panes")
+
+-- A deleted job's pane in use is closed once it no longer is.
+reset(20)
+do
+	local g2 = jobs.create({ name = "gone-2", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	local a = finished_run(g2)
+	local ledger_file, sfile = "/d/ledger/" .. g2.id .. ".jsonl", session_dir(a) .. "/s_1.jsonl"
+	fake.set_working(tonumber(a.block))
+	assert(jobs.delete(g2.id, os.time()))
+	runner.changed()
+	fake.advance(20 * MIN)
+	assert(open(a) and fake.files[ledger_file] ~= nil and fake.files[sfile] ~= nil, "working: kept, with its files")
+	fake.set_working(tonumber(a.block), false)
+	fake.advance(7 * MIN)
+	assert(not open(a), "closed once idle")
+	fake.advance(12 * MIN)
+	assert(fake.files[ledger_file] == nil and fake.files[sfile] == nil, "then its files go")
+end
+print("PASS a deleted job's pane is still closed later")
+
+-- A tab Open run resumed a deleted job's run in keeps the job's files; the cap never closes it (not the run's block).
+reset(20)
+do
+	local g3 = jobs.create({ name = "gone-3", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	local a = finished_run(g3)
+	local ledger_file, sfile = "/d/ledger/" .. g3.id .. ".jsonl", session_dir(a) .. "/s_1.jsonl"
+	assert(record(a).session_file ~= nil, "the run has a session")
+	fake.remove_block(tonumber(a.block))
+	runner.open_run(a.run_id, function() end)
+	fake.advance(2000)
+	local tab = fake.next_id
+	assert(fake.blocks[tab] ~= nil, "resumed in a new tab")
+	assert(jobs.delete(g3.id, os.time()))
+	runner.changed()
+	fake.advance(15 * MIN)
+	assert(fake.files[ledger_file] ~= nil and fake.files[sfile] ~= nil and fake.blocks[tab] ~= nil, "the resumed tab keeps them")
+	fake.close_by_window(tab, 1)
+	fake.advance(12 * MIN)
+	assert(fake.files[ledger_file] == nil and fake.files[sfile] == nil, "they go once it is closed")
+end
+print("PASS a tab Open run resumed keeps a deleted job's files")
+
+-- A listing with no pane at all (a session daemon that has just started) purges nothing.
+reset(20)
+do
+	finished_run(job)
+	local g4 = jobs.create({ name = "gone-4", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	local a = finished_run(g4)
+	local ledger_file, sfile = "/d/ledger/" .. g4.id .. ".jsonl", session_dir(a) .. "/s_1.jsonl"
+	fake.remove_block(tonumber(a.block))
+	assert(jobs.delete(g4.id, os.time()))
+	runner.changed()
+	local saved = fake.sessions
+	fake.sessions = {}
+	fake.advance(15 * MIN)
+	assert(fake.files[ledger_file] ~= nil and fake.files[sfile] ~= nil, "nothing listed: kept")
+	fake.sessions = saved
+	fake.advance(12 * MIN)
+	assert(fake.files[ledger_file] == nil and fake.files[sfile] == nil, "purged once a listing shows panes and none of its")
+end
+print("PASS nothing is purged while Tern lists no pane")
+
+-- A reload inside the undo window: the cap waits for the event stream's replay, and the job's files still go.
+reset(20)
+do
+	local w = finished_run(job)
+	add_entry(w, { role = "assistant", content = { { type = "text", text = "Done." } } })
+	fake.advance(MIN)
+	user_says(w)
+	fake.set_status(tonumber(w.block), "waiting_input")
+	local keep_pane = finished_run(job)
+	local g5 = jobs.create({ name = "gone-5", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	local a = finished_run(g5)
+	local ledger_file, sfile = "/d/ledger/" .. g5.id .. ".jsonl", session_dir(a) .. "/s_1.jsonl"
+	fake.remove_block(tonumber(a.block))
+	fake.advance(31 * MIN)
+	assert(jobs.set_settings({ max_finished_panes = 1 }))
+	assert(jobs.delete(g5.id, os.time()))
+	fake.settle()
+	fake.events = {}
+	for _, name in ipairs({ "jobs", "ledger", "store", "snapshot", "bins", "roles", "runner", "launcher", "intents", "notify", "tern_state", "session_tail", "validate", "ids", "cond_eval", "untrusted", "daemon_events", "run_state", "run_outcome", "run_finish", "run_live", "run_track", "run_launch", "run_due", "run_clock", "run_house", "run_setup", "run_focus", "run_panes" }) do
+		rawset(__mods, name, nil)
+	end
+	jobs, runner, ledger = __mods.jobs, __mods.runner, __mods.ledger
+	runner.load()
+	fake.advance(1000)
+	assert(open(w), "the load's own read doesn't run the cap")
+	fake.advance(30000)
+	assert(open(w) and not open(keep_pane), "once the stream replayed: the pane whose agent waits stays, the idle one goes")
+	print("PASS the cap waits for the event stream after a load")
+	for _, r in ipairs(ledger.recent(nil, 80)) do
+		assert(r.job_id ~= g5.id, "the deleted job's runs stay hidden after the reload")
+	end
+	assert(fake.files[ledger_file] ~= nil, "its ledger is still there")
+	fake.advance(12 * MIN)
+	assert(fake.files[ledger_file] == nil and fake.files[sfile] == nil and #jobs.removed() == 0, "purged after the reload")
+end
+print("PASS a reload right after a delete still purges the job's files")
+
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

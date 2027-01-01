@@ -27,6 +27,9 @@ local inflight_ids: { string } = {}
 local seq = 0
 local settings_tbl: { [string]: any } = {}
 local deleted: { job: Job, state: JobState?, prompt: string, at: number, trash: string }? = nil
+-- Deleted jobs whose ledger and run folders are still on disk (F54): id -> unix time of the delete. Saved in
+-- state.json `removed`; the runner removes the files once no pane needs them (run_track purge_removed).
+local removed_at: { [string]: number } = {}
 local spec_cache: { [string]: any } = {}
 -- raw state.json entries of jobs that aren't loaded; written back unchanged (F24)
 local kept_state: { [string]: any } = {}
@@ -192,6 +195,7 @@ function jobs.save_state(): boolean
 		jobs = merged,
 		inflight = array(inflight_ids),
 		triggers = if next(trigger_q.pending) ~= nil or next(trigger_q.waits) ~= nil then trigger_q else nil,
+		removed = if next(removed_at) ~= nil then removed_at else nil,
 	}, const.CAP_STATE)
 	return ok
 end
@@ -232,12 +236,8 @@ end
 -- Loads settings, jobs and state, then notes which Agent Scheduler last used the data (backing it up on an upgrade);
 -- returns store health ("ok"|"data_unwritable"|"newer"|"damaged").
 function jobs.load(now: number): string
-	if deleted ~= nil then
-		local d = deleted
-		deleted = nil
-		ledger.remove_job(d.job.id)
-		store.remove("runs/" .. tostring(d.job.id))
-	end
+	deleted = nil -- a reload ends the undo window; the job's files stay listed in state.json `removed`
+	removed_at = {}
 	job_list, invalid_list, state_tbl, inflight_ids, seq = {}, {}, {}, {}, 0
 	trigger_q = { pending = {}, waits = {} }
 
@@ -311,6 +311,13 @@ function jobs.load(now: number): string
 		for id, e in pairs(sj) do
 			if state_tbl[id] == nil and type(e) == "table" and (jobs_blocked or invalid_ids[id] == true) then
 				kept_state[id] = e
+			end
+		end
+		-- deleted jobs whose files are still on disk (F54); an id that is a job again (jobs.json restored) is not
+		for id, at in pairs(type(st.removed) == "table" and st.removed or {}) do
+			if type(id) == "string" and id:match("^j_[a-z0-9]+$") ~= nil and type(at) == "number" and not id_taken(id) then
+				removed_at[id] = at
+				ledger.hide_job(id)
 			end
 		end
 		for _, id in ipairs(type(st.inflight) == "table" and st.inflight or {}) do
@@ -809,33 +816,49 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 	return job, nil
 end
 
-local function purge_deleted_files(d: { job: Job, state: JobState?, prompt: string, at: number, trash: string })
-	local id = d.job.id :: string
-	ledger.remove_job(id)
-	store.remove("runs/" .. id)
-end
-
--- Removes the ledger and run folders of a deleted job once its undo window has passed (F54).
-function jobs.purge_deleted(now: number)
+-- Ends the undo window of a delete (F54). The job's ledger and run folders stay listed in removed_at until the runner
+-- has seen that no pane needs them (jobs.purge_removed).
+function jobs.end_undo(now: number)
 	local d = deleted
 	if d ~= nil and now - d.at > const.UNDO_DELETE_S then
 		deleted = nil
-		purge_deleted_files(d)
 	end
 end
 
--- EN §2.5: prompt copy to trash/, then remove prompt and state. The ledger and run folders stay until the
--- undo window ends so jobs.undo_delete restores the history too; keeps the job for undo.
+-- Deleted jobs whose files are still on disk, by id; `undo`: the delete can still be undone.
+function jobs.removed(): { { id: string, at: number, undo: boolean } }
+	local out: { { id: string, at: number, undo: boolean } } = {}
+	local d = deleted
+	for id, at in pairs(removed_at) do
+		table.insert(out, { id = id, at = at, undo = d ~= nil and d.job.id == id and os.time() - d.at <= const.UNDO_DELETE_S })
+	end
+	table.sort(out, function(a: { id: string, at: number, undo: boolean }, b: { id: string, at: number, undo: boolean }): boolean
+		return a.id < b.id
+	end)
+	return out
+end
+
+-- Removes a deleted job's ledger and run folders (F54). Only for a caller that has seen no pane needs them. False,
+-- removing nothing, while the data can't be changed (damaged, or saved by a newer version) or `id` isn't pending.
+function jobs.purge_removed(id: string): boolean
+	if data_blocked() or removed_at[id] == nil then
+		return false
+	end
+	ledger.remove_job(id)
+	store.remove("runs/" .. id)
+	removed_at[id] = nil
+	jobs.save_state()
+	return true
+end
+
+-- EN §2.5: prompt copy to trash/, then remove prompt and state. The ledger and run folders stay (removed_at) until the
+-- runner has seen no pane needs them, so jobs.undo_delete restores the history too; keeps the job for undo.
 function jobs.delete(id: string, now: number): boolean
 	local i = find_index(id)
 	if i == nil or data_blocked() then
 		return false
 	end
-	local pending = deleted
-	if pending ~= nil then
-		deleted = nil
-		purge_deleted_files(pending) -- only one undo slot: the older delete is final
-	end
+	deleted = nil -- one undo slot: an older delete can't be undone any more; its files wait in removed_at
 	local job = job_list[i]
 	local prompt = jobs.prompt(id) or ""
 	-- The deletion time is in the name (tern.fs has no mtime) so housekeeping can age it out.
@@ -860,6 +883,7 @@ function jobs.delete(id: string, now: number): boolean
 		return false
 	end
 	deleted = { job = job, state = state_tbl[id], prompt = prompt, at = now, trash = trash }
+	removed_at[id] = now
 	state_tbl[id] = nil
 	for k = #inflight_ids, 1, -1 do
 		if ids.job8(id) == (inflight_ids[k]:match("^r_([a-z0-9]+)_")) then
@@ -870,7 +894,7 @@ function jobs.delete(id: string, now: number): boolean
 	jobs.save_state()
 	pcall(function()
 		(tern :: any).timer((const.UNDO_DELETE_S + 1) * 1000, function()
-			jobs.purge_deleted(os.time())
+			jobs.end_undo(os.time())
 		end)
 	end)
 	return true
@@ -880,10 +904,7 @@ end
 function jobs.undo_delete(now: number): Job?
 	local d = deleted
 	if d == nil or now - d.at > const.UNDO_DELETE_S then
-		if d ~= nil then
-			deleted = nil
-			purge_deleted_files(d)
-		end
+		deleted = nil
 		return nil
 	end
 	if data_blocked() then
@@ -913,6 +934,7 @@ function jobs.undo_delete(now: number): Job?
 		return nil
 	end
 	deleted = nil
+	removed_at[job.id] = nil
 	state_tbl[job.id] = d.state or fresh_state(now)
 	arm(job, now)
 	ledger.restore_job(job.id)
