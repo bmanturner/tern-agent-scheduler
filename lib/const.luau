@@ -54,6 +54,7 @@ local const = {
 	MAX_CONCURRENT_DEFAULT = 2,
 	CAP_WAIT_S_DEFAULT = 600,
 	CATCHUP_SPACING_S_DEFAULT = 30,
+	RECHECK_AFTER_S = 600, -- a run still waiting this long after its checks passed checks its hours, limits and preflight again
 	-- panes
 	MAX_FINISHED_PANES = 5,
 	MAX_FINISHED_PANES_MIN = 1,

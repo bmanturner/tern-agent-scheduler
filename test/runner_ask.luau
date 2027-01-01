@@ -279,6 +279,41 @@ settle_until(function()
 end, 60000)
 print("PASS an event run's AI check is told which event started it")
 
+-- 7b. A run checked again after its job changed keeps the first AI check's spend: both count toward Limits.
+do
+	for _, r in ipairs(runner.inflight()) do
+		runner.stop(r.run_id)
+	end
+	fake.advance(5000)
+	local cap0 = jobs.settings().max_concurrent
+	assert(jobs.set_settings({ max_concurrent = 1 }))
+	local hold = assert(jobs.create({ name = "ask-hold", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	assert(runner.run_now(hold.id))
+	settle_until(function()
+		return newest(hold).state == "running"
+	end, 30000)
+	omp.text, omp.cost = "ANSWER: run\nREASON: yes", 0.001
+	local cj = assert(jobs.create({ name = "ask-twice", prompt = "x", when = "manual", cwd = "/home/u/proj", only_when = { ask = { prompt = QUESTION } } }, "x", "user", os.time()))
+	local calls0 = omp_calls()
+	assert(runner.run_now(cj.id))
+	settle_until(function()
+		return newest(cj).reason_code == "waiting_cap"
+	end, 60000)
+	assert(omp_calls() == calls0 + 1, "asked once")
+	omp.cost = 0.002
+	assert(jobs.update(cj.id, { approval = "write" }, nil, os.time()))
+	runner.stop(newest(hold).run_id)
+	settle_until(function()
+		return newest(cj).state == "running"
+	end, 60000)
+	assert(omp_calls() == calls0 + 2, "asked again after the edit")
+	assert(math.abs(tonumber(newest(cj).cond_cost) - 0.003) < 1e-9, "both checks' spend: " .. tostring(newest(cj).cond_cost))
+	runner.stop(newest(cj).run_id)
+	fake.advance(5000)
+	assert(jobs.set_settings({ max_concurrent = cap0 }))
+end
+print("PASS a run checked again keeps the first AI check's spend")
+
 -- 8. unload ends an AI check still running
 omp.timed_out = true
 local before8 = omp_calls()

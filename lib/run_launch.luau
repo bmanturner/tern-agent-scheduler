@@ -258,6 +258,18 @@ local function run_admission(run: Run, rt: RT, now: number)
 		end
 		return
 	end
+	-- A run reads its job again before it launches (EN §6.3). After an edit it is checked again in full; after a long
+	-- wait its hours, limits and preflight are (the other conditions keep their pass).
+	if run.trigger ~= "test" then
+		if rt.job_rev ~= jobs.revision(job.id) then
+			rt.stage, rt.cond_done, rt.cond_context = nil, nil, nil
+			return
+		end
+		if now - (rt.checked_at or now) >= const.RECHECK_AFTER_S then
+			rt.stage = nil
+			return
+		end
+	end
 	-- catch-up spacing (EN §5.6 step 7)
 	if run.trigger == "catchup" then
 		local spacing = tonumber(settings.catchup_spacing_s) or const.CATCHUP_SPACING_S_DEFAULT
@@ -344,7 +356,7 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any }, first: boo
 			run.cursor_next = if next(v.proposals) ~= nil then v.proposals else nil
 			rt.cond_context = v.context
 			rt.cond_done = true
-			rt.stage = "ready"
+			rt.stage, rt.checked_at = "ready", wall()
 			mark(run)
 			jobs.save_state()
 		elseif v.code == "cond_error" then
@@ -376,6 +388,19 @@ local function evaluate_run(run: Run, rt: RT, job: { [string]: any }, first: boo
 			jobs.save_state()
 		end
 	end)
+end
+
+-- The job's launch options a run carries, as ledger.new copies them when the run is claimed. Taken again each time the
+-- run reads its job (stage nil), so an edit made while it waited applies to its launch.
+local function take_job(run: Run, job: { [string]: any })
+	run.job_name = job.name
+	run.role = job.role
+	run.cwd = job.cwd
+	run.allow_home = job.allow_home == true
+	run.approval = job.approval
+	run.max_runtime_s = job.max_runtime_s
+	run.max_cost = if type(job.max_cost) == "number" then job.max_cost else nil
+	run.untrusted_project = if job.untrusted_project == true then true else nil
 end
 
 local function advance_scheduled(now: number)
@@ -421,6 +446,11 @@ local function advance_scheduled(now: number)
 				-- itself off (`done`) as soon as its run is claimed; that run must still go ahead.
 				transition(run, "cancelled", "user_stop", {})
 			elseif rt.stage == nil then
+				-- the run reads its job now: an edit made since it was claimed applies (EN §6.3)
+				rt.job_rev = jobs.revision(job.id)
+				if run.trigger ~= "test" then
+					take_job(run, job)
+				end
 				-- hours and limits read nothing outside the plugin: checked before the preflight starts any process
 				local conds = type(job.conditions) == "table" and #job.conditions > 0 and run.trigger ~= "test" and run.cond_bypass == nil
 				if conds and (job.overlap == "parallel" or not others_active(run)) then
@@ -441,10 +471,12 @@ local function advance_scheduled(now: number)
 					rt.bins, rt.prompt = p.bins, p.prompt
 					if p.role_unverified then
 						local notes = type(run.notes) == "table" and run.notes or {}
-						table.insert(notes, "role_unverified")
+						if table.find(notes, "role_unverified") == nil then
+							table.insert(notes, "role_unverified")
+						end
 						run.notes = notes
 					end
-					rt.stage = "ready"
+					rt.stage, rt.checked_at = "ready", wall()
 					mark(run)
 				end)
 			elseif rt.stage == "ready" then

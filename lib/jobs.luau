@@ -34,6 +34,9 @@ local kept_state: { [string]: any } = {}
 -- keeps it
 local trigger_q: { [string]: any } = { pending = {}, waits = {} }
 local SAVE_FAILED_COPY = "Agent Scheduler can't save right now. Check Setup."
+-- Saved edits per job since load (jobs.update): a run waiting to launch compares it to tell that its job changed
+-- (lib/run_launch.luau). Memory only: a reloaded runner reads every job afresh.
+local revisions: { [string]: number } = {}
 
 local function data_blocked(): boolean
 	local h = store.health()
@@ -411,6 +414,11 @@ end
 
 function jobs.prompt(id: string): string?
 	return store.read_text(prompt_rel(id), const.PROMPT_MAX)
+end
+
+-- How many edits of job `id` were saved since load (0 before the first).
+function jobs.revision(id: string): number
+	return revisions[id] or 0
 end
 
 -- ---------- settings ----------
@@ -797,6 +805,7 @@ function jobs.update(id: string, input: validate.JobInput, prompt: string?, now:
 		save_jobs() -- replaces the failed text queued for retry
 		return nil, { name = SAVE_FAILED_COPY }
 	end
+	revisions[id] = (revisions[id] or 0) + 1
 	return job, nil
 end
 

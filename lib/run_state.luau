@@ -35,6 +35,8 @@ export type RT = {
 	cond_done: boolean?,
 	held: boolean?, -- a one-shot's claimed run, held while Pause all is on (not skipped)
 	cap_since: number?, -- when its wait for a free slot (re)started; nil: when the run was created
+	job_rev: number?, -- jobs.revision of its job when the run last read it
+	checked_at: number?, -- wall time its preflight (or its full condition check) last passed
 	cond_context: { any }?,
 }
 

@@ -6,5 +6,6 @@ PASS unclear answer and timeout => blocked/cond_error, one alert
 PASS Limits count AI check spend
 PASS check_conditions calls the model and records nothing
 PASS an event run's AI check is told which event started it
+PASS a run checked again keeps the first AI check's spend
 PASS unload ends a running AI check
 PASS no errors
