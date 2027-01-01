@@ -37,6 +37,7 @@ local const = {
 	NEEDS_INPUT_REMIND_S = 1800,
 	FINISH_CONFIRM_S = 6,
 	TAIL_QUIET_S = 60, -- unobserved: a completed answer with no new reply for this long ends the run
+	TAIL_UNSETTLED_S = 180, -- the same after a model error, an interrupted answer or an injected message: omp may retry or go on
 	LAST_MESSAGE_MAX = 4096,
 	SUMMARY_MAX = 200,
 	-- omp session files (lib/session_tail.luau)

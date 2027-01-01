@@ -435,8 +435,9 @@ local function advance_runs(now: number)
 end
 
 -- The stream says nothing current about a run (it is down, omp was stopped under the run, or omp doesn't report
--- its state): the session tail shows a completed assistant turn that has not grown for TAIL_QUIET_S (EN §7.3 T2).
--- The same read refreshes the run's live facts, so refresh_live skips its own read this round.
+-- its state): the session tail shows a completed assistant turn that has not grown for TAIL_QUIET_S, or
+-- TAIL_UNSETTLED_S when omp may still go on by itself (a failed or cut-off reply, a message injected after it)
+-- (EN §7.3 T2). The same read refreshes the run's live facts, so refresh_live skips its own read this round.
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
 		if run.state == "running" or run.state == "needs_input" then
@@ -454,11 +455,19 @@ local function poll_unobserved(now: number)
 						check_live(run)
 					end
 					if facts ~= nil and (facts.completed_turn or capped(run, facts)) then
-						-- growth is a new reply: side requests after the turn (a title, a prediction) add cost, not turns
-						local sig = string.format("%d|%s|%d", facts.requests, tostring(facts.session_id), #(facts.last_message or ""))
+						-- growth is a new reply or an injected message: side requests after the turn (a title, a
+						-- prediction) add cost, not turns
+						local sig = string.format(
+							"%d|%d|%s|%d",
+							facts.requests,
+							facts.injected,
+							tostring(facts.session_id),
+							#(facts.last_message or "")
+						)
+						local quiet = if facts.unsettled then const.TAIL_UNSETTLED_S else const.TAIL_QUIET_S
 						if rt.tail_sig ~= sig then
 							rt.tail_sig, rt.tail_since = sig, wall()
-						elseif wall() - (rt.tail_since or wall()) >= const.TAIL_QUIET_S then
+						elseif wall() - (rt.tail_since or wall()) >= quiet then
 							finish_with(run, facts, true)
 						end
 					else

@@ -36,6 +36,8 @@ export type Facts = {
 	wait: Wait?, -- what omp waits for now (nil once answered, and after omp exited)
 	model: string?, -- the model of the last assistant reply
 	exit: { reason: string, kind: string }?, -- omp's last `session_exit`, unless the session went on after it
+	unsettled: boolean, -- see Transcript.unsettled
+	injected: number, -- see Transcript.injected
 }
 
 -- `ask`: what the call would wait for as a question (the question text, `ask` calls only); `args`: the argument that
@@ -57,6 +59,8 @@ type Transcript = {
 	last_start: { id: string, detail: string? }?, -- the newest `tool_execution_start`
 	model: string?,
 	exit: { reason: string, kind: string }?,
+	unsettled: boolean, -- omp may go on by itself: the last reply failed or was cut off, or a message was injected after it
+	injected: number, -- `custom_message` entries seen; each one restarts the unobserved quiet wait
 }
 
 -- How far one file has been read, and the cost found in it.
@@ -325,7 +329,7 @@ local PENDING_MAX = 32 -- tool calls kept while they wait for a result; only the
 local HEAD_BYTES = 512 -- a message line's start: omp writes its role (and a tool result's call id) there
 
 local function new_transcript(): Transcript
-	return { pending = {}, tools = 0, requests = 0, last_is_final = false, approvals = {} }
+	return { pending = {}, tools = 0, requests = 0, last_is_final = false, approvals = {}, unsettled = false, injected = 0 }
 end
 
 local function new_file(main: boolean): FileState
@@ -397,10 +401,12 @@ local function on_assistant(t: Transcript, msg: any, at: number?)
 	end
 	t.last_is_final = (not tool) and text ~= ""
 	t.model_error = nil
+	t.unsettled = false
 	if msg.stopReason == "error" or (msg.stopReason == "aborted" and text == "") then
 		local why = type(msg.errorMessage) == "string" and trim(msg.errorMessage) or ""
 		t.model_error = clip(if why ~= "" then why else "the model request failed", const.SUMMARY_MAX)
 		t.last_is_final = false
+		t.unsettled = true -- omp retries a failed request, and after Esc it waits for the user: it may go on
 	end
 end
 
@@ -427,6 +433,7 @@ local function on_message(t: Transcript, role: string?, rid: string?, rname: str
 	end
 	t.last_is_final = false
 	t.model_error = nil
+	t.unsettled = false
 	t.exit = nil
 end
 
@@ -502,6 +509,13 @@ local CUSTOM_ENTRIES: { [string]: boolean } = {
 	session_exit = true,
 }
 
+-- A `custom_message` entry: omp put a message into the conversation itself (a background job's result, an
+-- advisor's note, a message from another agent). It can start another turn, so the last answer may not be the end.
+local function on_injected(t: Transcript)
+	t.unsettled = true
+	t.injected += 1
+end
+
 -- One complete line, text[i..j]. omp writes `{"type":"<kind>"` first, so that prefix tells what a line is and only
 -- lines that can matter are decoded. A tool result (most of a transcript's bytes) is read from its head alone. A
 -- line in another key order is decoded whole.
@@ -534,6 +548,11 @@ local function take(fs: FileState, text: string, i: number, j: number)
 		if ct ~= nil and not CUSTOM_ENTRIES[ct] then
 			return -- an extension's or another subsystem's record
 		end
+	elseif kind == "custom_message" then
+		if t ~= nil then
+			on_injected(t)
+		end
+		return -- its content is not needed: never decoded
 	elseif kind ~= nil and kind ~= "model_usage" and (kind ~= "session" or t == nil) then
 		return -- titles, model changes, …: nothing a run's facts use
 	end
@@ -562,6 +581,8 @@ local function take(fs: FileState, text: string, i: number, j: number)
 		end
 	elseif m.type == "session" and t ~= nil and type(m.id) == "string" then
 		t.session_id = m.id
+	elseif m.type == "custom_message" and t ~= nil then
+		on_injected(t)
 	elseif m.type == "custom" and t ~= nil and type(m.customType) == "string" and CUSTOM_ENTRIES[m.customType] then
 		on_custom(t, m.customType, m.data, if type(m.timestamp) == "string" then fmt.epoch(m.timestamp) else nil)
 	end
@@ -599,6 +620,8 @@ local function facts_from(file: string, t: Transcript, cost: number?, approx: bo
 		wait = wait_of(t),
 		model = t.model,
 		exit = t.exit,
+		unsettled = t.unsettled,
+		injected = t.injected,
 	}
 	local top = t.pending[#t.pending]
 	if top ~= nil then

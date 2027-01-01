@@ -270,6 +270,14 @@ local function unwatched(name)
 	fake.advance(25000) -- past the 20 s the tail rule leaves a new run alone
 	return r
 end
+local function failed()
+	local e = fake.omp_reply(nil, 0)
+	e.message.stopReason, e.message.errorMessage = "error", "429 Too Many Requests"
+	return e
+end
+local function injected(kind)
+	return { type = "custom_message", customType = kind, content = "x", display = false }
+end
 
 -- 13. nobody watching: a completed answer ends the run after TAIL_QUIET_S of nothing new, not sooner
 do
@@ -292,6 +300,44 @@ do
 	assert(finished(r).state == "finished" and finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
 end
 print("PASS an unobserved answer ends the run after a minute of quiet")
+
+-- 14. nobody watching: a failed request omp may retry, or a message injected after the answer, waits TAIL_UNSETTLED_S
+do
+	local r = unwatched("retries")
+	add(failed())
+	fake.advance(100000)
+	assert(r.state == "running", "omp may retry a failed request: " .. r.state)
+	add(failed()) -- the retry failed too: the wait starts over
+	fake.advance(150000)
+	assert(r.state == "running", "a second error starts the wait over: " .. r.state)
+	add(answer("RESULT: recovered"))
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "recovered", "the retry's answer is the outcome: " .. tostring(finished(r).summary))
+
+	r = unwatched("gives-up")
+	add(failed())
+	fake.advance(240000)
+	local rec = finished(r)
+	assert(rec.state == "failed" and rec.reason_code == "agent_failed" and rec.detail == "429 Too Many Requests", "an error nothing follows fails the run: " .. rec.state .. "/" .. tostring(rec.detail))
+
+	r = unwatched("woken")
+	add(answer("Waiting for the background job."))
+	add(injected("async-result"))
+	fake.advance(100000)
+	assert(r.state == "running", "the job's result may start another turn: " .. r.state)
+	add(answer("RESULT: merged"))
+	fake.advance(100000)
+	assert(finished(r).summary == "merged", "the turn it started is the outcome: " .. tostring(finished(r).summary))
+
+	r = unwatched("woken-idle")
+	add(answer("Waiting for the background job."))
+	add(injected("async-result"))
+	fake.advance(100000)
+	assert(r.state == "running", "still waiting: " .. r.state)
+	fake.advance(140000)
+	assert(finished(r).state == "finished" and finished(r).summary == "Waiting for the background job.", "nothing came of it: " .. finished(r).state)
+end
+print("PASS unobserved runs wait out retries and injected messages")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")
