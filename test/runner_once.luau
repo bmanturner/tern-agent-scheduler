@@ -51,3 +51,40 @@ fake.advance(5000)
 local rec = ledger.get(waiting.run_id)
 assert(rec.state == "cancelled" and rec.reason_code == "user_stop", "user pause cancels the waiting run: " .. tostring(rec.state))
 print("PASS user pause cancels a waiting recurring run")
+
+-- Shared by the one-shot tests below.
+runner.stop(runner.inflight()[1].run_id)
+fake.advance(5000)
+assert(jobs.set_settings({ max_concurrent = 3 }))
+local function one_shot(name, when, extra)
+	local input = { name = name, prompt = "x", when = when, cwd = "/home/u/proj" }
+	for k, v in pairs(extra or {}) do
+		input[k] = v
+	end
+	local j = assert(jobs.create(input, "do it", "user", os.time()))
+	runner.changed()
+	return j
+end
+local function runs(j)
+	return ledger.recent(j.id, 10)
+end
+
+-- A claim whose save is refused (state.json over its write cap) leaves the one-shot due; it runs once saving works.
+do
+	local kept = one_shot("claim-refused", "in 2m")
+	local pad = assert(jobs.create({ name = "pad", prompt = "x", when = "manual", cwd = "/home/u/proj" }, "x", "user", os.time()))
+	fake.advance(5000)
+	jobs.state(pad.id).pad = string.rep("x", 250000)
+	for _ = 1, 240 do
+		fake.advance(1000)
+	end
+	assert(#runs(kept) == 0 and jobs.state(kept.id).done ~= true and jobs.get(kept.id).enabled ~= false, "still due after a refused claim")
+	jobs.state(pad.id).pad = nil
+	assert(jobs.save_state(), "state.json fits again")
+	fake.advance(60000)
+	assert(#runs(kept) == 1 and runs(kept)[1].state == "running", "runs once saving works again: " .. tostring(runs(kept)[1] and runs(kept)[1].state))
+	assert(jobs.state(kept.id).done == true, "then it is done")
+	runner.stop(runs(kept)[1].run_id)
+	fake.advance(5000)
+end
+print("PASS a one-shot survives a claim whose save is refused")
