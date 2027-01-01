@@ -104,7 +104,7 @@ print("PASS no working sample in 180 s => failed/no_response")
 -- 4. omp reports no state: the session tail shows a completed turn that stopped growing => finished (unobserved)
 session_text = session("Checked everything.\nRESULT: ok", 0.02)
 local run4 = start_run(job)
-fake.advance(90000)
+fake.advance(120000)
 local rec4 = finished(run4)
 assert(rec4.state == "finished" and rec4.reason_code == "ok_unobserved", "unobserved finish: " .. tostring(rec4.state) .. "/" .. tostring(rec4.reason_code))
 assert(rec4.summary == "ok" and rec4.observed == false, "summary from the tail")
@@ -241,6 +241,57 @@ assert(run12.state == "running", "unknown outcome does not end the run")
 fake.advance(9000)
 assert(finished(run12).state == "finished", "idle hold still finishes it")
 print("PASS unknown outcome waits for the idle hold")
+
+-- ---------- nobody watching (omp reports no state): the session tail decides, blocks 13-16 ----------
+local file
+local function add(e)
+	fake.omp_append(file, { e })
+	return fake.wall()
+end
+local function iso(t)
+	local d = os.date("!*t", t)
+	return string.format("%04d-%02d-%02dT%02d:%02d:%02d.000Z", d.year, d.month, d.day, d.hour, d.min, d.sec)
+end
+local function answer(text, cost)
+	local e = fake.omp_reply(text, cost or 0.01)
+	e.timestamp = iso(fake.wall())
+	return e
+end
+local function user(text, attribution)
+	local e = fake.omp_user(text)
+	e.message.attribution = attribution
+	return e
+end
+local function unwatched(name)
+	local j = jobs.create({ name = name, prompt = "x", when = "manual", cwd = "/home/u/proj" }, "do it", "user", os.time())
+	local r = start_run(j)
+	file = "/d/runs/" .. j.id .. "/" .. r.run_id .. "/session/2026-10-12T10-00-05-000Z_sess0001.jsonl"
+	fake.omp_session(file, { { type = "session", id = "sess0001", cwd = "/home/u/proj" }, user("do it", "user") })
+	fake.advance(25000) -- past the 20 s the tail rule leaves a new run alone
+	return r
+end
+
+-- 13. nobody watching: a completed answer ends the run after TAIL_QUIET_S of nothing new, not sooner
+do
+	local r = unwatched("quiet-minute")
+	add(answer("RESULT: ok"))
+	fake.advance(50000)
+	assert(r.state == "running", "omp may still go on within a minute: " .. r.state)
+	fake.advance(40000)
+	local rec = finished(r)
+	assert(rec.state == "finished" and rec.reason_code == "ok_unobserved" and rec.summary == "ok", "ended a minute after the answer: " .. rec.state)
+
+	-- omp reviews its own answer and goes on well after it
+	r = unwatched("late-turn")
+	add(answer("RESULT: first"))
+	fake.advance(40000)
+	add({ type = "custom_message", customType = "advisor", content = "check the tests", display = false })
+	fake.advance(20000)
+	add(answer("RESULT: second"))
+	fake.advance(100000)
+	assert(finished(r).state == "finished" and finished(r).summary == "second", "the later answer is the outcome: " .. tostring(finished(r).summary))
+end
+print("PASS an unobserved answer ends the run after a minute of quiet")
 
 assert(#fake.errors == 0, "no error logs: " .. table.concat(fake.errors, "; "))
 print("PASS no errors")

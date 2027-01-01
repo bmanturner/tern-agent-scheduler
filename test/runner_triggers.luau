@@ -308,12 +308,12 @@ session_text = "Done.\nRESULT: 3 PRs merged"
 assert(runner.run_now(up.id))
 settle_until(function()
 	return pending(follow) ~= nil
-end, 120000)
+end, 240000)
 assert(pending(follow).depth == 1 and pending(follow).event.text == "upstream reported something", "upstream's run reported: " .. tern.json.encode(pending(follow)))
 settle_until(function()
 	local r = runs(follow)[1]
 	return r ~= nil and const.TERMINAL[r.state] == true
-end, 120000)
+end, 240000)
 local fr = runs(follow)[1]
 assert(fr.trigger == "event" and fr.chain_depth == 1 and fr.trigger_event.kind == "job", "the follower's run carries the depth: " .. tern.json.encode(fr))
 local ftrig = fake.read("/d/runs/" .. follow.id .. "/" .. fr.run_id .. "/trigger.md")
@@ -335,7 +335,7 @@ assert(runner.run_now(up.id))
 settle_until(function()
 	local r = runs(up)[1]
 	return r.trigger == "test" and const.TERMINAL[r.state] == true
-end, 120000)
+end, 240000)
 test_job = nil
 fake.advance(PUMP)
 assert(pending(follow) == nil and jobs.state(follow.id).last_skipped.at == skipped_at, "a test run triggers nothing")

@@ -174,7 +174,7 @@ session_file(a, session("Done.\nRESULT: ok", 0.01))
 fake.blocks[tonumber(b.block)].status = { state = "waiting_input" } -- changed while nobody listened
 assert(fake.run_until(function()
 	return rec(a).state == "finished"
-end, 60000, 1000), "tail fallback finished the run while the stream was down")
+end, 240000, 1000), "tail fallback finished the run while the stream was down")
 assert(rec(a).reason_code == "ok_unobserved" and rec(a).summary == "ok", "finished from the tail: " .. tostring(rec(a).reason_code))
 assert(b.state == "running", "the other run waits: nothing current about it")
 fake.override.events = nil

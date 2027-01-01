@@ -435,7 +435,7 @@ local function advance_runs(now: number)
 end
 
 -- The stream says nothing current about a run (it is down, omp was stopped under the run, or omp doesn't report
--- its state): the session tail shows a completed assistant turn that has not grown for 15 s (EN §7.3 T2).
+-- its state): the session tail shows a completed assistant turn that has not grown for TAIL_QUIET_S (EN §7.3 T2).
 -- The same read refreshes the run's live facts, so refresh_live skips its own read this round.
 local function poll_unobserved(now: number)
 	for _, run in ipairs(sorted_runs()) do
@@ -458,7 +458,7 @@ local function poll_unobserved(now: number)
 						local sig = string.format("%d|%s|%d", facts.requests, tostring(facts.session_id), #(facts.last_message or ""))
 						if rt.tail_sig ~= sig then
 							rt.tail_sig, rt.tail_since = sig, wall()
-						elseif wall() - (rt.tail_since or wall()) >= 15 then
+						elseif wall() - (rt.tail_since or wall()) >= const.TAIL_QUIET_S then
 							finish_with(run, facts, true)
 						end
 					else

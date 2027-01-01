@@ -92,7 +92,7 @@ end
 local function settled(run, state)
 	assert(fake.run_until(function()
 		return ledger.get(run.run_id).state == state
-	end, 120000, 1000), "reached " .. state .. ": " .. ledger.get(run.run_id).state)
+	end, 240000, 1000), "reached " .. state .. ": " .. ledger.get(run.run_id).state)
 end
 -- the block the last `tern <key>` named
 local function last(key)
